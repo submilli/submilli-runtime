@@ -96,7 +96,7 @@ def main(argv=None):
             version,
             parse_checksums(args.checksums.read_text(encoding="utf-8")),
         )
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     if args.output:

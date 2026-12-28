@@ -59,10 +59,15 @@ class Submilli < Formula
   end
 
   def install
-    # Each download is a bare executable named after its release asset.
-    bin.install Dir["submilli-*"].first => "submilli"
+    # Each download is a bare executable named after its release asset, and a
+    # bare download carries no execute bit.
+    cli = Dir["submilli-*"].first
+    chmod 0755, cli
+    bin.install cli => "submilli"
     resource("submilli-server").stage do
-      bin.install Dir["submilli-server-*"].first => "submilli-server"
+      server = Dir["submilli-server-*"].first
+      chmod 0755, server
+      bin.install server => "submilli-server"
     end
   end
 

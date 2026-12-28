@@ -48,7 +48,7 @@ jobs:
             curl -fsS http://127.0.0.1:8080/healthz && break
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8080/mcp \
+          curl -fsS http://127.0.0.1:8080/docs \
             -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -q search_submilli_docs
           docker rm -f docs-mcp

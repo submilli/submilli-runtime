@@ -74,6 +74,16 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual(renderer.main(argv), 1)
             self.assertIn("submilli-server-x86_64-unknown-linux-musl", stderr.getvalue())
 
+    def test_cli_reports_a_missing_checksums_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            argv = ["--version", "0.6.7", "--checksums", str(Path(directory) / "missing")]
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(renderer.main(argv), 1)
+            self.assertIn("error:", stderr.getvalue())
+
+    def test_installs_executables_with_the_execute_bit(self):
+        self.assertEqual(TEMPLATE.count("chmod 0755"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

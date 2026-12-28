@@ -96,11 +96,12 @@ function proxyFor(url, env = process.env) {
   return bypass ? null : new URL(proxy.includes('://') ? proxy : `http://${proxy}`);
 }
 
-// Opens a TLS socket to url's host, through an HTTP CONNECT proxy when configured.
-function connect(url) {
+// Opens a TLS socket to url's host through the configured HTTP CONNECT proxy.
+// Resolves to null when no proxy applies, so https.get connects directly.
+function connectThroughProxy(url) {
   const proxy = proxyFor(url);
-  const port = Number(url.port) || 443;
   if (!proxy) return Promise.resolve(null);
+  const port = Number(url.port) || 443;
   if (proxy.protocol !== 'http:') {
     return Promise.reject(new Error(`Unsupported HTTPS_PROXY scheme ${proxy.protocol} (use an http:// proxy)`));
   }
@@ -134,7 +135,7 @@ function connect(url) {
 async function get(href, redirects = 0) {
   const url = new URL(href);
   if (url.protocol !== 'https:') throw new Error(`Refusing non-HTTPS download URL ${href}`);
-  const socket = await connect(url);
+  const socket = await connectThroughProxy(url);
   const res = await new Promise((resolve, reject) => {
     const options = { headers: { 'User-Agent': 'submilli-npm-launcher' } };
     if (socket) {
@@ -216,6 +217,7 @@ async function ensureBinary() {
       } catch (error) {
         // Windows cannot replace an executable another first run already started.
         if (!fs.existsSync(dest)) throw error;
+        fs.rmSync(temp, { force: true });
       }
       return dest;
     } catch (error) {
@@ -244,7 +246,10 @@ function run(binary, args) {
   child.once('exit', (code, signal) => {
     for (const [name, handler] of Object.entries(handlers)) process.removeListener(name, handler);
     if (signal) {
+      // Re-raise so the caller sees the same signal. Node ignores some signals,
+      // such as SIGPIPE, so fall back to the shell's 128 + signal number.
       process.kill(process.pid, signal);
+      setTimeout(() => process.exit(128 + (os.constants.signals[signal] ?? 0)), 100);
     } else {
       process.exit(code ?? 1);
     }

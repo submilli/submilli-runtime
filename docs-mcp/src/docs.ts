@@ -42,24 +42,40 @@ const CANONICAL_ORIGIN = 'https://submilli.ai';
 const INDEX_LINK = /^- \[((?:\\.|[^\]])+)\]\((\S+?\.md)\)(?::\s*(.*))?$/;
 const FETCH_CONCURRENCY = 8;
 
-/** Reads `llms.txt` and every chapter it lists from `origin`. */
-export async function loadCorpus(origin: string, fetcher: Fetcher, timeoutMs = 15_000): Promise<Chapter[]> {
+/**
+ * Reads `llms.txt` and every chapter it lists from `origin`. A chapter that
+ * fails to load is reported through `onSkipped` and left out, so one broken
+ * page never takes the whole corpus down. Fails only if the index fails or no
+ * chapter loads.
+ */
+export async function loadCorpus(
+	origin: string,
+	fetcher: Fetcher,
+	onSkipped: (path: string, error: unknown) => void = () => {},
+	timeoutMs = 15_000,
+): Promise<Chapter[]> {
 	const base = new URL(origin);
 	const index = await fetchText(new URL('/docs/llms.txt', base).href, fetcher, timeoutMs);
 	const entries = parseIndex(index, base);
 	if (entries.length === 0) throw new Error('The documentation index lists no chapters');
 
-	const chapters: Chapter[] = new Array(entries.length);
+	const loaded: (Chapter | undefined)[] = new Array(entries.length);
 	let next = 0;
 	const worker = async () => {
 		while (next < entries.length) {
 			const position = next++;
 			const entry = entries[position];
-			const markdown = await fetchText(new URL(entry.markdownPath, base).href, fetcher, timeoutMs);
-			chapters[position] = buildChapter(entry, markdown);
+			try {
+				const markdown = await fetchText(new URL(entry.markdownPath, base).href, fetcher, timeoutMs);
+				loaded[position] = buildChapter(entry, markdown);
+			} catch (error) {
+				onSkipped(entry.markdownPath, error);
+			}
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, entries.length) }, worker));
+	const chapters = loaded.filter((chapter): chapter is Chapter => chapter !== undefined);
+	if (chapters.length === 0) throw new Error('No documentation chapter could be loaded');
 	return chapters;
 }
 
@@ -125,7 +141,7 @@ export function htmlPathFor(markdownPath: string): string {
  */
 export function splitSections(markdown: string, title: string): Section[] {
 	const sections: Section[] = [];
-	const anchors = new Map<string, number>();
+	const anchors = new Set<string>();
 	let current: Section = { heading: title, anchor: '', depth: 1, text: '' };
 	const lines: string[] = [];
 	let fence: string | undefined;
@@ -136,11 +152,16 @@ export function splitSections(markdown: string, title: string): Section[] {
 		lines.length = 0;
 	};
 
-	for (const line of markdown.split('\n')) {
-		const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-		if (fenceMatch) {
-			if (fence === undefined) fence = fenceMatch[1][0].repeat(fenceMatch[1].length);
-			else if (fenceMatch[1].startsWith(fence)) fence = undefined;
+	for (const line of stripExportHeader(markdown).split('\n')) {
+		if (fence === undefined) {
+			const opening = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+			if (opening) fence = opening[1];
+		} else {
+			// A closing fence repeats the opening character at least as many times and has no info string.
+			const closing = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+			if (closing && closing[1][0] === fence[0] && closing[1].length >= fence.length) fence = undefined;
+			lines.push(line);
+			continue;
 		}
 		const heading = fence === undefined ? /^(#{2,4})\s+(.+?)\s*#*\s*$/.exec(line) : null;
 		if (heading) {
@@ -149,12 +170,15 @@ export function splitSections(markdown: string, title: string): Section[] {
 			current = { heading: text, anchor: uniqueAnchor(slugify(text), anchors), depth: heading[1].length, text: '' };
 			continue;
 		}
-		// The export starts with `# Title` and a `Source:` line. Both repeat metadata.
-		if (sections.length === 0 && current.depth === 1 && (/^# /.test(line) || /^Source: /.test(line))) continue;
 		lines.push(line);
 	}
 	flush();
 	return sections;
+}
+
+/** The export starts each chapter with `# Title` and a `Source:` line, which repeat metadata. */
+function stripExportHeader(markdown: string): string {
+	return markdown.replace(/^# [^\n]*\n+(?:Source: [^\n]*\n+)?/, '');
 }
 
 /** GitHub-style heading anchors, which Starlight also uses. */
@@ -168,10 +192,12 @@ export function slugify(heading: string): string {
 		.replace(/\s/g, '-');
 }
 
-function uniqueAnchor(anchor: string, seen: Map<string, number>): string {
-	const count = seen.get(anchor) ?? 0;
-	seen.set(anchor, count + 1);
-	return count === 0 ? anchor : `${anchor}-${count}`;
+/** Matches github-slugger, which Starlight uses: `foo`, `foo-1`, `foo-2`, skipping taken names. */
+function uniqueAnchor(anchor: string, seen: Set<string>): string {
+	let candidate = anchor;
+	for (let count = 1; seen.has(candidate); count++) candidate = `${anchor}-${count}`;
+	seen.add(candidate);
+	return candidate;
 }
 
 export function tokenize(text: string): string[] {
@@ -193,8 +219,11 @@ export class DocsIndex {
 	private readonly documentFrequency = new Map<string, number>();
 	private readonly averageLength: number;
 
-	constructor(chapters: Chapter[]) {
+	private readonly origins: Set<string>;
+
+	constructor(chapters: Chapter[], origin: string = CANONICAL_ORIGIN) {
 		this.chapters = chapters;
+		this.origins = new Set([new URL(origin).origin, CANONICAL_ORIGIN]);
 		let totalLength = 0;
 		for (const chapter of chapters) {
 			const titleTokens = tokenize(chapter.title);
@@ -215,7 +244,7 @@ export class DocsIndex {
 		this.averageLength = this.documents.length ? totalLength / this.documents.length : 0;
 	}
 
-	search(query: string, options: { product?: Product; limit?: number } = {}): SearchHit[] {
+	search(query: string, options: { product?: Product; limit: number }): SearchHit[] {
 		const queryTerms = [...new Set(tokenize(query))];
 		if (queryTerms.length === 0) return [];
 		const count = this.documents.length;
@@ -237,31 +266,41 @@ export class DocsIndex {
 			hits.push({ chapter: document.chapter, section: document.section, score, snippet: snippet(document.section.text, queryTerms) });
 		}
 		hits.sort((left, right) => right.score - left.score);
-		return hits.slice(0, options.limit ?? 5);
+		return hits.slice(0, options.limit);
 	}
 
 	/**
-	 * Finds a chapter by a docs URL, a path with or without `.md`, or a slug
-	 * such as `agents/quickstart`. Returns the anchor when the reference has one.
+	 * Finds a chapter by a docs URL on the docs origin, a path with or without
+	 * `.md`, or a slug such as `agents/quickstart`. Returns the anchor, in
+	 * lower case, when the reference has one.
 	 */
 	find(reference: string): { chapter: Chapter; anchor?: string } | undefined {
 		const trimmed = reference.trim();
 		if (!trimmed) return undefined;
-		let path: string;
-		let anchor: string | undefined;
+		let url: URL;
 		try {
-			const url = new URL(trimmed, 'https://docs.invalid');
-			path = url.pathname;
-			anchor = url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined;
+			url = new URL(trimmed, `${RELATIVE_BASE}/`);
 		} catch {
 			return undefined;
 		}
-		path = path.replace(/\/+$/, '').replace(/\.md$/, '');
-		if (!path.startsWith('/docs')) path = `/docs${path.startsWith('/') ? '' : '/'}${path}`;
-		if (path === '/docs') path = '/docs/index';
-		const markdownPath = `${path}.md`;
-		const chapter = this.chapters.find((candidate) => candidate.markdownPath === markdownPath);
-		return chapter ? { chapter, anchor: anchor || undefined } : undefined;
+		if (url.origin !== RELATIVE_BASE && !this.origins.has(url.origin)) return undefined;
+		let path = url.pathname.replace(/\/+$/, '').replace(/\.md$/, '');
+		if (path !== '/docs' && !path.startsWith('/docs/')) path = `/docs${path}`;
+		if (path === '/docs' || path === '/docs/index') path = '/docs/index';
+		const chapter = this.chapters.find((candidate) => candidate.markdownPath === `${path}.md`);
+		if (!chapter) return undefined;
+		const anchor = decodeAnchor(url.hash.slice(1)).toLowerCase();
+		return { chapter, anchor: anchor || undefined };
+	}
+}
+
+const RELATIVE_BASE = 'https://relative.invalid';
+
+function decodeAnchor(anchor: string): string {
+	try {
+		return decodeURIComponent(anchor);
+	} catch {
+		return anchor;
 	}
 }
 

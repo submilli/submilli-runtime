@@ -21,8 +21,8 @@ against that release's `SHA256SUMS`.
 - **Homebrew** — `scripts/render_homebrew_formula.py` fills the formula
   template with the release version and checksums. The formula installs both
   `submilli` and `submilli-server` for macOS (Apple Silicon, Intel) and Linux
-  x86_64; its Linux arm64 block is included only when the release publishes
-  `aarch64-unknown-linux-musl` executables, which it currently does not.
+  x86_64 and arm64. Older releases lack Linux arm64 executables, so
+  the renderer drops that block when `SHA256SUMS` does not list them.
 
 ## Publication
 

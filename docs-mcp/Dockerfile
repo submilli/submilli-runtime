@@ -1,7 +1,8 @@
 # Submilli Docs MCP: a stateless Streamable HTTP MCP server for the public docs.
 FROM node:22-alpine
 WORKDIR /app
-ENV NODE_ENV=production PORT=8080 MCP_PATH=/mcp
+# /docs matches the registry URL, https://mcp.submilli.ai/docs.
+ENV NODE_ENV=production PORT=8080 MCP_PATH=/docs
 COPY package.json ./
 COPY src ./src
 USER node

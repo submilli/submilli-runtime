@@ -52,3 +52,34 @@ test('honors HTTPS_PROXY and NO_PROXY', () => {
   assert.equal(launcher.proxyFor(url, { https_proxy: 'http://p:1', NO_PROXY: 'example.com,.github.com' }), null);
   assert.equal(launcher.proxyFor(url, { HTTPS_PROXY: 'http://p:1', NO_PROXY: 'notgithub.com' }).hostname, 'p');
 });
+
+// SUBMILLI_BINARY skips the download, so these run the real launcher offline.
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+
+function runWithBinary(script) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'submilli-launcher-'));
+  const binary = path.join(dir, 'fake-submilli');
+  fs.writeFileSync(binary, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  try {
+    return spawnSync(process.execPath, [path.join(__dirname, '../bin/submilli.js'), 'a b', '--flag'], {
+      env: { ...process.env, SUBMILLI_BINARY: binary },
+      encoding: 'utf8',
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('passes arguments, output and exit codes through', { skip: process.platform === 'win32' }, () => {
+  const result = runWithBinary('printf "%s|" "$@"; exit 3');
+  assert.equal(result.stdout, 'a b|--flag|');
+  assert.equal(result.status, 3);
+});
+
+test('reports a child killed by a signal', { skip: process.platform === 'win32' }, () => {
+  assert.equal(runWithBinary('kill -TERM $$').signal, 'SIGTERM');
+  // Node ignores SIGPIPE, so the launcher exits 128 + 13 as a shell would.
+  assert.equal(runWithBinary('kill -PIPE $$').status, 141);
+});

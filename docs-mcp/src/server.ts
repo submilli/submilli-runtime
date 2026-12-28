@@ -3,14 +3,20 @@
 // sessions and opens no event streams, so any number of replicas can sit
 // behind a load balancer. All tools are read-only over public documentation.
 
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { DocsIndex, loadCorpus, sectionMarkdown, type Fetcher, type Product } from './docs.ts';
 
 export const SERVER_NAME = 'submilli-docs';
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const WEBSITE_URL = 'https://submilli.ai/docs/';
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_QUERY_LENGTH = 500;
+const MAX_PAGE_LENGTH = 2048;
+const MAX_SECTION_LENGTH = 200;
+const DEFAULT_LIMIT = 5;
+const MAX_LIMIT = 20;
 
 const INSTRUCTIONS = [
 	'Search and read the public documentation for Submilli Agents (the hosted product for business agents)',
@@ -39,33 +45,62 @@ export interface ToolCallEvent {
 	isError: boolean;
 }
 
+type CorpusOptions = Pick<DocsServerOptions, 'origin' | 'fetcher' | 'refreshMs' | 'log'>;
+
+interface JsonRpcRequest {
+	jsonrpc: '2.0';
+	id?: string | number | null;
+	method: string;
+	params?: Record<string, unknown>;
+}
+
+interface ToolResult {
+	content: { type: 'text'; text: string }[];
+	isError?: boolean;
+}
+
+/** A tool's outcome plus the number of pages or sections it returned, for analytics. */
+interface ToolOutcome {
+	result: ToolResult;
+	results: number;
+}
+
+/** Arguments a tool rejects. Reported as a tool error so the model can correct itself. */
+class InvalidArguments extends Error {}
+/** A malformed `tools/call` request, reported as JSON-RPC invalid params. */
+class InvalidParams extends Error {}
+class MethodNotFound extends Error {}
+class BodyTooLarge extends Error {}
+
 /**
  * Holds the current documentation index. A failed refresh keeps serving the
- * last good corpus; only the very first load can fail a request.
+ * last good corpus and is retried after another refresh interval.
  */
 export class Corpus {
 	private index?: DocsIndex;
-	private loadedAt = 0;
+	private nextRefreshAt = 0;
 	private pending?: Promise<DocsIndex>;
-	private readonly options: Pick<DocsServerOptions, 'origin' | 'fetcher' | 'refreshMs' | 'log'>;
+	private readonly options: CorpusOptions;
 
-	constructor(options: Pick<DocsServerOptions, 'origin' | 'fetcher' | 'refreshMs' | 'log'>) {
+	constructor(options: CorpusOptions) {
 		this.options = options;
 	}
 
 	async get(): Promise<DocsIndex> {
 		if (!this.index) return this.refresh();
-		if (Date.now() - this.loadedAt > this.options.refreshMs) {
+		if (Date.now() >= this.nextRefreshAt) {
 			this.refresh().catch((error) => this.options.log?.(`Documentation refresh failed: ${String(error)}`));
 		}
 		return this.index;
 	}
 
 	refresh(): Promise<DocsIndex> {
-		this.pending ??= loadCorpus(this.options.origin, this.options.fetcher)
+		if (this.pending) return this.pending;
+		this.nextRefreshAt = Date.now() + this.options.refreshMs;
+		const skipped = (path: string, error: unknown) => this.options.log?.(`Skipped ${path}: ${String(error)}`);
+		this.pending = loadCorpus(this.options.origin, this.options.fetcher, skipped)
 			.then((chapters) => {
-				this.index = new DocsIndex(chapters);
-				this.loadedAt = Date.now();
+				this.index = new DocsIndex(chapters, this.options.origin);
 				this.options.log?.(`Loaded ${chapters.length} documentation chapters from ${this.options.origin}`);
 				return this.index;
 			})
@@ -95,7 +130,7 @@ export const TOOLS = [
 			properties: {
 				query: { type: 'string', minLength: 1, maxLength: MAX_QUERY_LENGTH, description: 'Words to search for, such as "Slack approval" or "durable execution".' },
 				product: PRODUCT_SCHEMA,
-				limit: { type: 'integer', minimum: 1, maximum: 20, default: 5, description: 'Maximum number of sections to return.' },
+				limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, default: DEFAULT_LIMIT, description: 'Maximum number of sections to return.' },
 			},
 			required: ['query'],
 			additionalProperties: false,
@@ -110,8 +145,8 @@ export const TOOLS = [
 		inputSchema: {
 			type: 'object',
 			properties: {
-				page: { type: 'string', minLength: 1, maxLength: 2048, description: 'Docs URL, path or slug, optionally with a #section anchor.' },
-				section: { type: 'string', maxLength: 200, description: 'Section anchor, such as "troubleshoot-setup". Overrides an anchor in page.' },
+				page: { type: 'string', minLength: 1, maxLength: MAX_PAGE_LENGTH, description: 'Docs URL, path or slug, optionally with a #section anchor.' },
+				section: { type: 'string', minLength: 1, maxLength: MAX_SECTION_LENGTH, description: 'Section anchor, such as "troubleshoot-setup". Overrides an anchor in page.' },
 			},
 			required: ['page'],
 			additionalProperties: false,
@@ -130,21 +165,6 @@ export const TOOLS = [
 		annotations: { title: 'List Submilli docs pages', ...READ_ONLY },
 	},
 ];
-
-interface JsonRpcRequest {
-	jsonrpc: '2.0';
-	id?: string | number | null;
-	method: string;
-	params?: Record<string, unknown>;
-}
-
-interface ToolResult {
-	content: { type: 'text'; text: string }[];
-	structuredContent?: Record<string, unknown>;
-	isError?: boolean;
-}
-
-class InvalidParams extends Error {}
 
 export function createDocsServer(options: DocsServerOptions): { server: Server; corpus: Corpus } {
 	const corpus = new Corpus(options);
@@ -183,7 +203,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
 	}
 
 	const contentType = request.headers['content-type'] ?? '';
-	if (!/^application\/json\b/i.test(contentType)) {
+	if (!/^application\/json\s*(;|$)/i.test(contentType)) {
 		return sendJson(response, 415, rpcError(null, -32600, 'Content-Type must be application/json'));
 	}
 
@@ -211,26 +231,26 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
 }
 
 async function dispatch(message: unknown, options: DocsServerOptions, corpus: Corpus): Promise<object | undefined> {
-	if (!isRequest(message)) {
-		// Responses from the client need no reply; anything else is malformed.
-		if (isObject(message) && message.jsonrpc === '2.0' && ('result' in message || 'error' in message)) return undefined;
-		return rpcError(null, -32600, 'Invalid Request');
-	}
+	if (!isObject(message) || message.jsonrpc !== '2.0') return rpcError(null, -32600, 'Invalid Request');
+	// Responses from the client need no reply.
+	if (!('method' in message) && ('result' in message || 'error' in message)) return undefined;
+	const id = isRequestId(message.id) ? message.id : null;
+	if (typeof message.method !== 'string') return rpcError(id, -32600, 'Invalid Request');
+	if (message.params !== undefined && !isObject(message.params)) return rpcError(id, -32602, 'params must be an object');
+
+	const request = message as unknown as JsonRpcRequest;
 	const isNotification = !('id' in message);
-	const id = message.id ?? null;
 	try {
-		const result = await call(message, options, corpus);
+		const result = await call(request, options, corpus);
 		return isNotification ? undefined : { jsonrpc: '2.0', id, result };
 	} catch (error) {
 		if (isNotification) return undefined;
 		if (error instanceof InvalidParams) return rpcError(id, -32602, error.message);
-		if (error instanceof MethodNotFound) return rpcError(id, -32601, `Method not found: ${message.method}`);
-		options.log?.(`${message.method} failed: ${String(error)}`);
+		if (error instanceof MethodNotFound) return rpcError(id, -32601, `Method not found: ${request.method}`);
+		options.log?.(`${request.method} failed: ${String(error)}`);
 		return rpcError(id, -32603, 'Internal error');
 	}
 }
-
-class MethodNotFound extends Error {}
 
 async function call(message: JsonRpcRequest, options: DocsServerOptions, corpus: Corpus): Promise<object> {
 	const params = message.params ?? {};
@@ -242,7 +262,7 @@ async function call(message: JsonRpcRequest, options: DocsServerOptions, corpus:
 			return {
 				protocolVersion,
 				capabilities: { tools: { listChanged: false } },
-				serverInfo: { name: SERVER_NAME, title: 'Submilli Docs', version: SERVER_VERSION, websiteUrl: 'https://submilli.ai/docs/' },
+				serverInfo: { name: SERVER_NAME, title: 'Submilli Docs', version: SERVER_VERSION, websiteUrl: WEBSITE_URL },
 				instructions: INSTRUCTIONS,
 			};
 		}
@@ -258,73 +278,89 @@ async function call(message: JsonRpcRequest, options: DocsServerOptions, corpus:
 	}
 }
 
+/**
+ * Validates the call, runs the named tool and reports it for analytics.
+ * Argument problems and an unavailable corpus become tool errors, which the
+ * model can read; an unknown tool is a protocol error.
+ */
 async function callTool(params: Record<string, unknown>, options: DocsServerOptions, corpus: Corpus): Promise<ToolResult> {
 	const name = params.name;
 	const args = params.arguments ?? {};
 	if (typeof name !== 'string') throw new InvalidParams('Tool name is required');
-	if (!isObject(args)) throw new InvalidParams('Tool arguments must be an object');
 	const tool = TOOLS.find((candidate) => candidate.name === name);
 	if (!tool) throw new InvalidParams(`Unknown tool: ${name}`);
-	const allowed = Object.keys(tool.inputSchema.properties);
-	const unknown = Object.keys(args).filter((key) => !allowed.includes(key));
-	if (unknown.length) throw new InvalidParams(`Unknown argument: ${unknown.join(', ')}`);
 
-	const product = optionalProduct(args.product);
-	const index = await corpus.get();
 	const origin = options.origin.replace(/\/+$/, '');
-	let result: ToolResult;
-	let results = 0;
-
-	if (name === 'search_submilli_docs') {
-		const query = requiredString(args.query, 'query', MAX_QUERY_LENGTH);
-		const limit = optionalLimit(args.limit);
-		const hits = index.search(query, { product, limit });
-		results = hits.length;
-		const items = hits.map((hit) => ({
-			title: hit.chapter.title,
-			section: hit.section.depth > 1 ? hit.section.heading : undefined,
-			product: hit.chapter.product,
-			url: `${origin}${hit.chapter.htmlPath}${hit.section.anchor ? `#${hit.section.anchor}` : ''}`,
-			markdownUrl: `${origin}${hit.chapter.markdownPath}`,
-			snippet: hit.snippet,
-		}));
-		const text = items.length
-			? items.map((item, position) => `${position + 1}. ${item.title}${item.section ? ` › ${item.section}` : ''}\n   ${item.url}\n   ${item.snippet}`).join('\n\n')
-			: `No documentation matched "${query}". Try fewer or different words, or call list_submilli_docs.`;
-		result = { content: [{ type: 'text', text }], structuredContent: { results: items } };
-	} else if (name === 'read_submilli_doc') {
-		const page = requiredString(args.page, 'page', 2048);
-		const found = index.find(page);
-		if (!found) {
-			result = errorResult(`No documentation page matches "${page}". Use a URL from search_submilli_docs or list_submilli_docs.`);
+	let product: Product | undefined;
+	let outcome: ToolOutcome;
+	try {
+		if (!isObject(args)) throw new InvalidArguments('Tool arguments must be an object');
+		const unknown = Object.keys(args).filter((key) => !(key in tool.inputSchema.properties));
+		if (unknown.length) throw new InvalidArguments(`Unknown argument: ${unknown.join(', ')}`);
+		product = optionalProduct(args.product);
+		if (name === 'search_submilli_docs') outcome = await searchDocs(args, product, corpus, origin);
+		else if (name === 'read_submilli_doc') outcome = await readDoc(args, corpus, origin);
+		else outcome = await listDocs(product, corpus, origin);
+	} catch (error) {
+		if (error instanceof InvalidArguments) {
+			outcome = { result: errorResult(error.message), results: 0 };
 		} else {
-			const anchor = args.section === undefined ? found.anchor : requiredString(args.section, 'section', 200).replace(/^#/, '');
-			const { chapter } = found;
-			const body = anchor ? sectionMarkdown(chapter, anchor) : chapter.markdown;
-			if (body === undefined) {
-				const anchors = chapter.sections.filter((section) => section.anchor).map((section) => section.anchor);
-				result = errorResult(`"${chapter.title}" has no section "${anchor}". Sections: ${anchors.join(', ')}`);
-			} else {
-				results = 1;
-				const url = `${origin}${chapter.htmlPath}${anchor ? `#${anchor}` : ''}`;
-				result = { content: [{ type: 'text', text: anchor ? `# ${chapter.title}\n\nSource: ${url}\n\n${body}` : body }] };
-			}
+			options.log?.(`${name} failed: ${String(error)}`);
+			outcome = { result: errorResult('The documentation is temporarily unavailable. Try again shortly.'), results: 0 };
 		}
-	} else {
-		const chapters = index.chapters.filter((chapter) => !product || chapter.product === product);
-		results = chapters.length;
-		const items = chapters.map((chapter) => ({
-			title: chapter.title,
-			product: chapter.product,
-			url: `${origin}${chapter.htmlPath}`,
-			description: chapter.description,
-		}));
-		const text = items.map((item) => `- [${item.title}](${item.url}) (${item.product}): ${item.description}`).join('\n');
-		result = { content: [{ type: 'text', text }], structuredContent: { pages: items } };
 	}
 
-	options.onToolCall?.({ tool: name, product, results, isError: result.isError === true });
-	return result;
+	options.onToolCall?.({ tool: name, product, results: outcome.results, isError: outcome.result.isError === true });
+	return outcome.result;
+}
+
+async function searchDocs(args: Record<string, unknown>, product: Product | undefined, corpus: Corpus, origin: string): Promise<ToolOutcome> {
+	const query = requiredString(args.query, 'query', MAX_QUERY_LENGTH);
+	const limit = optionalLimit(args.limit);
+	const hits = (await corpus.get()).search(query, { product, limit });
+	if (hits.length === 0) {
+		return { result: textResult(`No documentation matched "${query}". Try fewer or different words, or call list_submilli_docs.`), results: 0 };
+	}
+	const text = hits
+		.map((hit, position) => {
+			const section = hit.section.depth > 1 ? ` › ${hit.section.heading}` : '';
+			const url = `${origin}${hit.chapter.htmlPath}${hit.section.anchor ? `#${hit.section.anchor}` : ''}`;
+			return `${position + 1}. ${hit.chapter.title}${section} (${hit.chapter.product})\n   ${url}\n   ${hit.snippet}`;
+		})
+		.join('\n\n');
+	return { result: textResult(text), results: hits.length };
+}
+
+async function readDoc(args: Record<string, unknown>, corpus: Corpus, origin: string): Promise<ToolOutcome> {
+	const page = requiredString(args.page, 'page', MAX_PAGE_LENGTH);
+	const section = args.section === undefined ? undefined : requiredString(args.section, 'section', MAX_SECTION_LENGTH);
+	const found = (await corpus.get()).find(page);
+	if (!found) {
+		throw new InvalidArguments(`No documentation page matches "${page}". Use a URL from search_submilli_docs or list_submilli_docs.`);
+	}
+	const { chapter } = found;
+	const anchor = section === undefined ? found.anchor : section.replace(/^#/, '').toLowerCase();
+	if (!anchor) return { result: textResult(chapter.markdown), results: 1 };
+
+	const body = sectionMarkdown(chapter, anchor);
+	if (body === undefined) {
+		const anchors = chapter.sections.filter((candidate) => candidate.anchor).map((candidate) => candidate.anchor);
+		throw new InvalidArguments(`"${chapter.title}" has no section "${anchor}". Sections: ${anchors.join(', ')}`);
+	}
+	const url = `${origin}${chapter.htmlPath}#${anchor}`;
+	return { result: textResult(`# ${chapter.title}\n\nSource: ${url}\n\n${body}`), results: 1 };
+}
+
+async function listDocs(product: Product | undefined, corpus: Corpus, origin: string): Promise<ToolOutcome> {
+	const chapters = (await corpus.get()).chapters.filter((chapter) => !product || chapter.product === product);
+	const text = chapters
+		.map((chapter) => `- [${chapter.title}](${origin}${chapter.htmlPath}) (${chapter.product}): ${chapter.description}`)
+		.join('\n');
+	return { result: textResult(text), results: chapters.length };
+}
+
+function textResult(text: string): ToolResult {
+	return { content: [{ type: 'text', text }] };
 }
 
 function errorResult(text: string): ToolResult {
@@ -332,21 +368,21 @@ function errorResult(text: string): ToolResult {
 }
 
 function requiredString(value: unknown, field: string, maxLength: number): string {
-	if (typeof value !== 'string' || !value.trim()) throw new InvalidParams(`${field} must be a non-empty string`);
-	if (value.length > maxLength) throw new InvalidParams(`${field} must be at most ${maxLength} characters`);
+	if (typeof value !== 'string' || !value.trim()) throw new InvalidArguments(`${field} must be a non-empty string`);
+	if (value.length > maxLength) throw new InvalidArguments(`${field} must be at most ${maxLength} characters`);
 	return value.trim();
 }
 
 function optionalProduct(value: unknown): Product | undefined {
 	if (value === undefined) return undefined;
 	if (value === 'agents' || value === 'runtime') return value;
-	throw new InvalidParams('product must be "agents" or "runtime"');
+	throw new InvalidArguments('product must be "agents" or "runtime"');
 }
 
 function optionalLimit(value: unknown): number {
-	if (value === undefined) return 5;
-	if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 20) {
-		throw new InvalidParams('limit must be an integer from 1 to 20');
+	if (value === undefined) return DEFAULT_LIMIT;
+	if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_LIMIT) {
+		throw new InvalidArguments(`limit must be an integer from 1 to ${MAX_LIMIT}`);
 	}
 	return value;
 }
@@ -355,8 +391,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isRequest(value: unknown): value is JsonRpcRequest {
-	return isObject(value) && value.jsonrpc === '2.0' && typeof value.method === 'string' && (value.params === undefined || isObject(value.params));
+function isRequestId(value: unknown): value is string | number {
+	return typeof value === 'string' || typeof value === 'number';
 }
 
 function rpcError(id: JsonRpcRequest['id'], code: number, message: string) {
@@ -376,8 +412,6 @@ function setCors(response: ServerResponse) {
 	response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID');
 	response.setHeader('Access-Control-Max-Age', '86400');
 }
-
-class BodyTooLarge extends Error {}
 
 async function readBody(request: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];

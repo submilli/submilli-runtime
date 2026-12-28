@@ -67,7 +67,8 @@ jobs:
             echo "::error::Release $RELEASE_TAG has no SHA256SUMS yet; wait for the Release workflow to attach its assets."
             exit 1
           fi
-          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          # Before the first stable release there is no latest release (404).
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
           if [ "$(jq -r .isPrerelease <<<"$release")" = true ]; then
             npm_tag=next homebrew=false
           elif [ "$RELEASE_TAG" = "$latest" ]; then
@@ -119,12 +120,17 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      # A version already on npm is not republished, but its dist-tag is moved,
+      # so a dispatch after promoting a prerelease still updates `latest`.
       - name: Skip versions already on npm
         id: existing
         if: steps.token.outputs.skip != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if npm view "submilli@$VERSION" version >/dev/null 2>&1; then
-            echo "::notice::submilli@$VERSION is already on npm."
+            echo "::notice::submilli@$VERSION is already on npm; setting dist-tag $NPM_TAG."
+            npm dist-tag add "submilli@$VERSION" "$NPM_TAG"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
