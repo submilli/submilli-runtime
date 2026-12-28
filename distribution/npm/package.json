@@ -1,0 +1,45 @@
+{
+  "name": "submilli",
+  "version": "0.6.7",
+  "description": "Submilli CLI: run agent-written TypeScript under Blueprint-defined permissions.",
+  "keywords": [
+    "submilli",
+    "cli",
+    "typescript",
+    "sandbox",
+    "agents",
+    "mcp"
+  ],
+  "homepage": "https://submilli.ai",
+  "bugs": {
+    "url": "https://github.com/submilli/submilli-runtime/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/submilli/submilli-runtime.git",
+    "directory": "distribution/npm"
+  },
+  "license": "Apache-2.0",
+  "bin": {
+    "submilli": "bin/submilli.js"
+  },
+  "files": [
+    "bin/submilli.js",
+    "README.md"
+  ],
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -16,6 +16,21 @@ Check a balance from sample charges and see the code that calculated it.](/docs/
 
 Submilli has two products. Submilli Agents is the managed one. It runs on [Submilli Runtime](/docs/runtime/), the open-source runtime for the code your agent writes.
 
+## Get access and sign in
+
+Choose how to start:
+
+- **Hosted workspace.** [Request a workspace](https://submilli.ai/contact/). The free-to-try plan includes 100 trillion CPU operations and requires a credit card up front.
+- **Self-hosted and free.** Run open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0) on your own servers. It needs no Submilli account.
+
+To sign in to a hosted workspace:
+
+1. Open the workspace link in your invitation. It looks like `https://agents.submilli.ai/w/<workspace>/`.
+2. Select **Sign in with Google** or **Sign in with Microsoft** if your workspace offers it.
+3. Choose the account whose email matches your invitation.
+
+Can’t sign in? [Fix sign-in problems](/docs/agents/quickstart/#troubleshoot-setup).
+
 ## At a glance
 
 | Topic | Submilli Agents | Submilli Runtime |

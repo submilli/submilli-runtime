@@ -287,9 +287,8 @@ does not trigger another workflow through a release event.
   `gh run watch <run-id> --exit-status`. Check all jobs. Use bounded polling;
   report queued or stalled runs as pending, not successful.
 - Derive expected assets from the workflow upload step. Currently it uploads both
-  binaries for macOS arm64/x86_64, Linux x86_64 musl, and Windows x86_64, plus
-  `install.sh`, `install.ps1`, and `SHA256SUMS`. Linux arm64 binaries are built for
-  the container but are not currently uploaded as release assets.
+  binaries for macOS arm64/x86_64, Linux x86_64 and arm64 musl, and Windows
+  x86_64, plus `install.sh`, `install.ps1`, and `SHA256SUMS`.
 - Verify assets are present and nonempty. Download them to a temporary directory
   and check their SHA-256 values against `SHA256SUMS`. Smoke-test host-compatible
   binaries with `--version`; do not overwrite the user's installation.
@@ -304,8 +303,18 @@ does not trigger another workflow through a release event.
   OCI install and `helm test` jobs passed. Both chart and image must be public;
   first publication may need package administrator setup as documented in
   `charts/submilli/PUBLISHING.md`. Never overwrite an existing chart version.
-  Report the release URL, commit, tag, checks, and skipped/blocked coverage.
-  Completion requires successful delivery checks.
+- After Release succeeds, the `CLI distribution` workflow
+  (`.github/workflows/cli-distribution.yml`, see `distribution/README.md`)
+  publishes the npm package `submilli` and updates the `submilli/homebrew-tap`
+  formula; the package version comes from the tag, so nothing needs bumping.
+  Watch its run and verify `npm view submilli@X.Y.Z version` and the tap's
+  `Formula/submilli.rb`. A job skipped for a missing `NPM_TOKEN` or
+  `HOMEBREW_TAP_TOKEN` secret is reported as skipped coverage, not success.
+  If Release was dispatched by hand, dispatch `cli-distribution.yml` with
+  `-f tag=$release_tag` as well.
+
+Report the release URL, commit, tag, checks, and skipped/blocked coverage.
+Completion requires successful delivery checks.
 
 ## Resume and failures
 

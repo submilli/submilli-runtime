@@ -1,6 +1,7 @@
 ---
 name: submilli
 description: Install and adopt Submilli, design and build its packages and blueprints, and connect code-writing agents to its governed TypeScript runtime. Use for Submilli questions or implementation, including assessing an existing project for adoption.
+license: Apache-2.0
 ---
 
 # Submilli

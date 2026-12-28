@@ -19,6 +19,8 @@ You need three things:
 - Access to **Submilli assistant** in `system-assistant`.
 - The [Space admin role](/docs/agents/reference/resources/#roles) in a [Space](/docs/agents/reference/concepts/#spaces-and-declarative-yaml) that has a model.
 
+New to Submilli? The free-to-try plan includes 100 trillion CPU operations and requires a credit card up front. To start free without an account, self-host open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0). For a company-wide rollout, see [Enterprise onboarding](#enterprise-onboarding-5000month-minimum).
+
 ## Sign in to your workspace
 
 1. Open the `agents.submilli.ai/w/…` link in your invitation.
@@ -165,3 +167,12 @@ To see repeated work on a schedule, use an **autonomous** agent with a [schedule
 ## Continue the tutorial
 
 Return to [the first agent tutorial](/docs/agents/first-agent/) to finish your checks. To use your own data, [connect a tool](/docs/agents/tools-and-mcp/) and [set its permissions](/docs/agents/permissions-and-approvals/). You can also [review the code an agent proposes for repeat requests](/docs/agents/review-learned-functions/).
+
+## Enterprise onboarding ($5,000/month minimum)
+
+Enterprise has a $5,000/month minimum with no setup fee, metered by compute ([WebAssembly fuel](https://submilli.ai/pricing/)). It adds optional [bring your own cloud (BYOC)](/docs/agents/deploy-byoc/), self-hosted code execution and model-free (deterministic) agents.
+
+1. [Contact Submilli](https://submilli.ai/contact/) and ask for Enterprise. Say whether you want Submilli’s cloud, the default, or your own cloud account.
+2. Agree on terms. See [pricing](https://submilli.ai/pricing/).
+3. For Submilli’s cloud, you get a workspace link like `https://agents.submilli.ai/w/<workspace>/`. For BYOC, follow [Deploy Submilli Agents in your cloud](/docs/agents/deploy-byoc/), including container image access.
+4. Your first Workspace admin [signs in](#sign-in-to-your-workspace) and adds your team under **Workspace settings** → **Users**.

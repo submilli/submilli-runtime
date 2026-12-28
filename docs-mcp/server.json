@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.submilli/submilli-docs",
+  "title": "Submilli Docs",
+  "description": "Search and read the Submilli Agents and open-source Submilli Runtime documentation.",
+  "version": "0.1.0",
+  "websiteUrl": "https://submilli.ai/docs/",
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/submilli/submilli-runtime",
+    "subfolder": "docs-mcp"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.submilli.ai/docs"
+    }
+  ]
+}

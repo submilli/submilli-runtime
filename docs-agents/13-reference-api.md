@@ -11,6 +11,11 @@ sidebar:
 
 Use the HTTP API to manage workspace resources, run agents, and review sessions. Each route below lists the credentials it accepts.
 
+Machine-readable references:
+
+- [OpenAPI description](https://submilli.ai/openapi.json) (`https://submilli.ai/openapi.json`) for generating clients and checking request shapes.
+- [Authentication guide for agents](https://submilli.ai/auth.md) (`https://submilli.ai/auth.md`) for choosing and obtaining a credential.
+
 To inspect your roles, set `WORKSPACE_URL` to the workspace base URL without a trailing slash and use a valid OIDC ID token in `ID_TOKEN`.
 
 ```sh

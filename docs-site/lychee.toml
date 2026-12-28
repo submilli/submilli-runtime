@@ -15,4 +15,9 @@ host_concurrency = 2
 exclude = [
   '^https://github\.com/settings/(applications/new|personal-access-tokens/new)(?:[?#].*)?$',
   '^https://platform\.openai\.com/api-keys(?:[/?#].*)?$',
+  # Temporary: the website adds these two files in submilli/submilli-private
+  # pull request 282, which is not deployed yet. Remove both entries once
+  # https://submilli.ai/openapi.json and https://submilli.ai/auth.md return 200.
+  '^https://submilli\.ai/openapi\.json$',
+  '^https://submilli\.ai/auth\.md$',
 ]

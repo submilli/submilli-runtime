@@ -1,0 +1,26 @@
+name: CLI distribution tests
+
+on:
+  pull_request:
+    paths:
+      - "distribution/**"
+      - "scripts/render_homebrew_formula.py"
+      - "scripts/tests/test_render_homebrew_formula.py"
+      - ".github/workflows/distribution-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm launcher
+        working-directory: distribution/npm
+        run: npm test
+      - name: Homebrew formula renderer
+        run: python3 -m unittest discover -s scripts/tests -p 'test_render_homebrew_formula.py'
