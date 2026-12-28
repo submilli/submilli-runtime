@@ -1,0 +1,17 @@
+{
+  "name": "submilli",
+  "version": "0.6.7",
+  "description": "Skills for adopting Submilli: build packages and blueprints, connect coding agents to the governed TypeScript runtime, and review packages for authority-confinement mistakes.",
+  "author": {
+    "name": "Submilli",
+    "url": "https://submilli.ai"
+  },
+  "homepage": "https://submilli.ai/docs/",
+  "repository": "https://github.com/submilli/submilli-runtime",
+  "license": "Apache-2.0",
+  "keywords": ["submilli", "agents", "mcp", "typescript", "sandbox", "permissions", "security-review"],
+  "skills": [
+    "./skills/submilli",
+    "./skills/submilli-security-review"
+  ]
+}

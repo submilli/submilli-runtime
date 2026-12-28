@@ -1,6 +1,7 @@
 ---
 name: submilli-security-review
 description: Review Submilli packages for authority-confinement mistakes that let generated code exceed its capabilities, including missing checks, confused deputies, untrusted policy facts, and differences between checked values and executed operations. Use for a requested package security review.
+license: Apache-2.0
 ---
 
 # Review package authority confinement
