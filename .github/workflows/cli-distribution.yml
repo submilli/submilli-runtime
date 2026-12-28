@@ -1,0 +1,216 @@
+name: CLI distribution
+
+# Publishes the submilli CLI to npm and to the Homebrew tap for a runtime
+# release. See distribution/README.md.
+#
+# This runs when the Release workflow completes rather than on
+# `release: published`: Release attaches the executables and SHA256SUMS in its
+# last job, after builds, container validation, chart and crate publication
+# (which waits for a reviewer), so no fixed polling window is reliably long
+# enough, and a failed Release must not publish launchers that point at
+# missing assets. `workflow_run` fires exactly when the assets exist, and only
+# a successful run is considered. workflow_dispatch republishes an existing
+# release, e.g. after adding secrets or when Release itself was dispatched.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published runtime release tag (e.g. v0.6.7)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-distribution-${{ inputs.tag || github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+env:
+  # For a release-triggered Release run, head_branch is the release tag.
+  RELEASE_TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+
+jobs:
+  prepare:
+    name: Resolve release
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      version: ${{ steps.release.outputs.version }}
+      npm_tag: ${{ steps.release.outputs.npm_tag }}
+      homebrew: ${{ steps.release.outputs.homebrew }}
+    steps:
+      - name: Check tag, assets, and release channel
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::Invalid runtime release tag: $RELEASE_TAG (expected vX.Y.Z)"
+              exit 1
+            fi
+            # A dispatched Release run reports its branch, not the tag.
+            echo "::notice::Release run for '$RELEASE_TAG' is not a runtime release tag; dispatch this workflow with the tag to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          release=$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,assets)
+          test "$(jq -r .isDraft <<<"$release")" = false
+          if ! jq -e '.assets | any(.name == "SHA256SUMS")' <<<"$release" >/dev/null; then
+            echo "::error::Release $RELEASE_TAG has no SHA256SUMS yet; wait for the Release workflow to attach its assets."
+            exit 1
+          fi
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [ "$(jq -r .isPrerelease <<<"$release")" = true ]; then
+            npm_tag=next homebrew=false
+          elif [ "$RELEASE_TAG" = "$latest" ]; then
+            npm_tag=latest homebrew=true
+          else
+            # An older maintenance release must not move `latest` or the formula.
+            npm_tag=maintenance homebrew=false
+          fi
+          {
+            echo "publish=true"
+            echo "version=${RELEASE_TAG#v}"
+            echo "npm_tag=$npm_tag"
+            echo "homebrew=$homebrew"
+          } >> "$GITHUB_OUTPUT"
+
+  npm:
+    name: Publish npm package
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+    defaults:
+      run:
+        working-directory: distribution/npm
+    steps:
+      - name: Require npm token
+        id: token
+        working-directory: .
+        run: |
+          if [ "$HAS_NPM_TOKEN" != true ]; then
+            echo "::notice::NPM_TOKEN is not configured; skipping npm publication."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.skip != 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        if: steps.token.outputs.skip != 'true'
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Skip versions already on npm
+        id: existing
+        if: steps.token.outputs.skip != 'true'
+        run: |
+          if npm view "submilli@$VERSION" version >/dev/null 2>&1; then
+            echo "::notice::submilli@$VERSION is already on npm."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set the package version from the release tag
+        if: steps.token.outputs.skip != 'true' && steps.existing.outputs.skip != 'true'
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Test the launcher
+        if: steps.token.outputs.skip != 'true' && steps.existing.outputs.skip != 'true'
+        run: npm test
+
+      # Installs the packed tarball and runs it, which downloads and verifies
+      # the real release executable for linux-x64 before anything is published.
+      - name: Smoke test the packed package
+        if: steps.token.outputs.skip != 'true' && steps.existing.outputs.skip != 'true'
+        run: |
+          smoke="$RUNNER_TEMP/npm-smoke"
+          mkdir -p "$smoke"
+          npm pack --pack-destination "$smoke"
+          npm install --global --prefix "$smoke/prefix" "$smoke/submilli-$VERSION.tgz"
+          output=$("$smoke/prefix/bin/submilli" --version)
+          echo "$output"
+          test "$output" = "submilli $VERSION"
+
+      - name: Publish
+        if: steps.token.outputs.skip != 'true' && steps.existing.outputs.skip != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public --tag "$NPM_TAG"
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.homebrew == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAP_REPOSITORY: submilli/homebrew-tap
+      HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+    steps:
+      - name: Require tap token
+        id: token
+        run: |
+          if [ "$HAS_TAP_TOKEN" != true ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; skipping the Homebrew tap update."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.skip != 'true'
+        with:
+          persist-credentials: false
+
+      - name: Render the formula
+        if: steps.token.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern SHA256SUMS --dir "$RUNNER_TEMP/release"
+          python3 scripts/render_homebrew_formula.py --version "$RELEASE_TAG" \
+            --checksums "$RUNNER_TEMP/release/SHA256SUMS" --output "$RUNNER_TEMP/submilli.rb"
+          ruby -c "$RUNNER_TEMP/submilli.rb"
+
+      - name: Push the formula to the tap
+        if: steps.token.outputs.skip != 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          # Supply the token per command through git's environment config, so
+          # it is never written into the clone's .git/config.
+          auth=$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git clone --depth 1 "https://github.com/$TAP_REPOSITORY.git" "$RUNNER_TEMP/tap"
+          cd "$RUNNER_TEMP/tap"
+          mkdir -p Formula
+          cp "$RUNNER_TEMP/submilli.rb" Formula/submilli.rb
+          git add Formula/submilli.rb
+          if git diff --cached --quiet; then
+            echo "::notice::Formula/submilli.rb already matches $RELEASE_TAG."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "submilli $VERSION"
+          git push origin HEAD

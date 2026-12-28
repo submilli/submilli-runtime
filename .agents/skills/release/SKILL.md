@@ -304,8 +304,18 @@ does not trigger another workflow through a release event.
   OCI install and `helm test` jobs passed. Both chart and image must be public;
   first publication may need package administrator setup as documented in
   `charts/submilli/PUBLISHING.md`. Never overwrite an existing chart version.
-  Report the release URL, commit, tag, checks, and skipped/blocked coverage.
-  Completion requires successful delivery checks.
+- After Release succeeds, the `CLI distribution` workflow
+  (`.github/workflows/cli-distribution.yml`, see `distribution/README.md`)
+  publishes the npm package `submilli` and updates the `submilli/homebrew-tap`
+  formula; the package version comes from the tag, so nothing needs bumping.
+  Watch its run and verify `npm view submilli@X.Y.Z version` and the tap's
+  `Formula/submilli.rb`. A job skipped for a missing `NPM_TOKEN` or
+  `HOMEBREW_TAP_TOKEN` secret is reported as skipped coverage, not success.
+  If Release was dispatched by hand, dispatch `cli-distribution.yml` with
+  `-f tag=$release_tag` as well.
+
+Report the release URL, commit, tag, checks, and skipped/blocked coverage.
+Completion requires successful delivery checks.
 
 ## Resume and failures
 
