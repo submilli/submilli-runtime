@@ -20,7 +20,7 @@ Submilli has two products. Submilli Agents is the managed one. It runs on [Submi
 
 Choose how to start:
 
-- **Hosted workspace.** [Request a workspace](https://submilli.ai/contact/). The free-to-try plan includes 100 trillion CPU operations and requires a credit card up front.
+- **Hosted workspace.** [Request a workspace](https://submilli.ai/contact/). The free-to-try plan includes 100 trillion CPU operations.
 - **Self-hosted and free.** Run open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0) on your own servers. It needs no Submilli account.
 
 To sign in to a hosted workspace:
