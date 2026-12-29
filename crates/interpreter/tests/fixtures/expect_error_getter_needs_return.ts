@@ -1,5 +1,6 @@
-// expect-error: getter `C.u` has no `return`; a getter must return a value
-// expect-error: getter `C.v` has no `return`; a getter must return a value
+// expect-error: A 'get' accessor must return a value.
+// expect-help: getter `C.u` has no `return`; a getter must return a value
+// expect-help: getter `C.v` has no `return`; a getter must return a value
 // expect-error-count: 2
 // A getter must return something whatever its declared type (TypeScript's
 // TS2378); `return undefined;` says so explicitly.

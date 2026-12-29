@@ -349,7 +349,7 @@ mod tests {
         let not_found = diags
             .iter()
             .filter(|d| d.severity == Severity::Error)
-            .find(|d| d.message.contains("submilli:test") && d.message.contains("not found"))
+            .find(|d| d.message.contains("Cannot find module 'submilli:test'"))
             .unwrap_or_else(|| {
                 panic!(
                     "expected not-found diagnostic, got: {:?}",

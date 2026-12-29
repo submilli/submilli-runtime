@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  let xs: number[] = [1, 2, 3];\\n  let ys = xs.map<string, number>((x: number) => x.toString());\")"
 ---
-error: method `map` expects 1 type argument(s), got 2
+error: Expected 1 type arguments, but got 2.
  --> test.subm:3:12
   |
 2 |   let xs: number[] = [1, 2, 3];

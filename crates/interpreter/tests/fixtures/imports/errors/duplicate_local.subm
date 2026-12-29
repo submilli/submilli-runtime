@@ -1,4 +1,4 @@
-// expect-error: duplicate declaration of `v4`
+// expect-error: Import declaration conflicts with local declaration of 'v4'.
 import { v4 } from "submilli:uuid";
 import { v4 } from "submilli:uuid";
 

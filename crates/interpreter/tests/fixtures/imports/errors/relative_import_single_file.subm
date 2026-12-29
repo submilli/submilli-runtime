@@ -1,4 +1,5 @@
-// expect-error: this package has no sibling modules
+// expect-error: Cannot find module './util' or its corresponding type declarations.
+// expect-help: this package has no sibling modules
 import { x } from "./util";
 
 function main(): void { }

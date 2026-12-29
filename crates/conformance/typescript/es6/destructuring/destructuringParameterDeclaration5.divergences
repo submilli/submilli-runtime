@@ -1,8 +1,8 @@
 types: 44 of 117 tsc entries compared, 0 differ
 
 errors:
-line 34: ours: expected `Class`, got `number` (tsc accepts)
-line 35: ours: expected `Class`, got `{}` (tsc accepts)
-line 36: ours: expected `Class`, got `string` (tsc accepts)
-line 43: ours: expected `Class`, got `{}` (tsc accepts)
-line 46: ours: expected `D`, got `SubClass` (tsc accepts)
+line 34: ours: Type 'number' is not assignable to type 'Class'. (tsc accepts)
+line 35: ours: Type '{}' is not assignable to type 'Class'. (tsc accepts)
+line 36: ours: Type 'string' is not assignable to type 'Class'. (tsc accepts)
+line 43: ours: Type '{}' is not assignable to type 'Class'. (tsc accepts)
+line 46: ours: Type 'SubClass' is not assignable to type 'D'. (tsc accepts)

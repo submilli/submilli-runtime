@@ -2,11 +2,11 @@
 // back edge, so a read it makes before its own write sees what the body left.
 // Each line below is an error `tsc --strict` reports too.
 // expect-error-count: 11
-// expect-error: cannot read field `toFixed` on non-object type `number | string`
-// expect-error: cannot read field `length` on non-object type `number | string`
-// expect-error: expected `number`, got `string`
-// expect-error: cannot read field `length` on non-object type `number | string`
-// expect-error: expected `string`, got `number | string`
+// expect-error: Property 'toFixed' does not exist on type 'number | string'.
+// expect-error: Property 'length' does not exist on type 'number | string'.
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-error: Type 'number | string' is not assignable to type 'string'.
+// expect-error: Property 'length' does not exist on type '5 | string'.
 
 function flag(): boolean {
   return false;

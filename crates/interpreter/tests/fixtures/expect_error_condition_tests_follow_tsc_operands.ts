@@ -1,10 +1,11 @@
 // tsc tests the operand a condition decides on: the right operand of an `&&`,
 // `||` or `??` condition, and each left operand down a `||` chain. A use
 // anywhere later in the `&&` chain, or in the guarded code, excuses it.
-// expect-error: this condition will always return true since this function is always defined
-// expect-error: right operand of `??` is unreachable because the left operand is never nullish
-// expect-error: `a` is specified more than once, so this value is always overwritten
-// expect-error: optional chain on non-nullable receiver
+// expect-error: This condition will always return true since this function is always defined. Did you mean to call it instead?
+// expect-help: call `isReady(…)` to test what the function returns
+// expect-warning: Right operand of ?? is unreachable because the left operand is never nullish.
+// expect-error: 'a' is specified more than once, so this usage will be overwritten.
+// expect-warning: optional chain on non-nullable receiver `Handlers` is redundant
 // expect-error-count: 6
 interface Handlers {
   ready: () => boolean;

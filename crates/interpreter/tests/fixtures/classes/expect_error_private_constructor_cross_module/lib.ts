@@ -1,5 +1,6 @@
-// expect-error: the constructor of class `Point` is private
-// expect-error: the constructor of class `Labeled` is private
+// expect-error: Cannot extend a class 'Point'. Class constructor is marked as private.
+// expect-error: Constructor of class 'Point' is private and only accessible within the class declaration.
+// expect-error: Constructor of class 'Labeled' is private and only accessible within the class declaration.
 // expect-error-count: 5
 import { Labeled, Point } from "./point";
 import { Point as Pt } from "./point";

@@ -1,4 +1,5 @@
-// expect-error: a call through the inherited method may omit `y`
+// expect-help: a call through the inherited method may omit `y`
+// expect-error: Property 'scale' in type 'Derived' is not assignable to the same property in base type 'Base'.
 // An omitted argument takes the default of the method that runs, so an override
 // that requires `y` would receive undefined through a `Base`-typed call.
 class Base {

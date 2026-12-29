@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `number | string`
+// expect-error: Type 'number | string' is not assignable to type 'number'.
 // expect-error-count: 1
 // A destructured parameter narrows its siblings only while no write reaches
 // it: after `kind` is reassigned, testing it says nothing of `payload`, as in

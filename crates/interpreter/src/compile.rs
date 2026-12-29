@@ -862,11 +862,13 @@ mod parsed_script_tests {
                 typecheck_package_to_typed_ast("test", ModulePath::from("lib"), &modules);
             let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
             assert!(
-                messages.iter().any(|m| m.contains("expected expression")),
+                messages.iter().any(|m| m.contains("Expression expected.")),
                 "{messages:?}"
             );
             assert!(
-                messages.iter().any(|m| m.contains("expected `string`")),
+                messages
+                    .iter()
+                    .any(|m| m.contains("is not assignable to type 'string'.")),
                 "{messages:?}"
             );
             // An unlowered module fails inference as an internal compiler
@@ -1195,8 +1197,9 @@ mod importless_library_tests {
         let _package_not_supplied = pied_piper;
         let errs = compile_errors(source, &[]);
         assert!(
-            errs.iter()
-                .any(|m| m.contains("package `@pied-piper/util` not found")),
+            errs.iter().any(|m| m.contains(
+                "Cannot find module '@pied-piper/util' or its corresponding type declarations."
+            )),
             "expected not-found diagnostic, got: {errs:?}"
         );
     }
@@ -1209,8 +1212,9 @@ mod importless_library_tests {
         "#;
         let errs = compile_errors(source, &[]);
         assert!(
-            errs.iter()
-                .any(|m| m.contains("package `@pied-piper/missing` not found")),
+            errs.iter().any(|m| m.contains(
+                "Cannot find module '@pied-piper/missing' or its corresponding type declarations."
+            )),
             "expected not-found diagnostic, got: {errs:?}"
         );
     }
@@ -1312,7 +1316,8 @@ mod importless_library_tests {
         "#;
         let errs = errors(source, &[&synth]);
         assert!(
-            errs.iter().any(|m| m.contains("unknown type `Widget`")),
+            errs.iter()
+                .any(|m| m.contains("Cannot find name 'Widget'.")),
             "expected unknown-type error for unimported source annotation; got: {errs:?}"
         );
     }

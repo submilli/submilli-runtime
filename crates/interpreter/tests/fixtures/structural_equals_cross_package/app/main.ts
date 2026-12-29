@@ -6,8 +6,10 @@ function main(): void {
   assert(remote === local);
   assert(local === remote);
 
-  assert(makePoint(1, 2) === { x: 1, y: 2 });
-  assert(makePoint(1, 2) !== { x: 1, y: 3 });
+  const typed = { x: 1, y: 2 };
+  const other = { x: 1, y: 3 };
+  assert(makePoint(1, 2) === typed);
+  assert(makePoint(1, 2) !== other);
 
   const renamed: unknown = { x: 1, z: 2 };
   assert(remote !== renamed);

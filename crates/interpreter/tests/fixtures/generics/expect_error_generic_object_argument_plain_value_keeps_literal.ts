@@ -3,10 +3,8 @@
 // function values return to `() => number`, as tsc's common supertype does.
 // A plain value beside one function (a literal, an operator's result)
 // leaves its literal return.
-// expect-error: expected `() => 1`, got `() => number`
-// expect-error: expected `1`, got `2`
-// expect-error: expected `() => 1`, got `() => number`
-// expect-error: expected `() => 1`, got `() => number`
+// expect-error: Type '() => number' is not assignable to type '() => 1'.
+// expect-error: Type '2' is not assignable to type '1'.
 // expect-error-count: 4
 function pick<T>(o: { v: T; w: T | number }): T {
   return o.v;

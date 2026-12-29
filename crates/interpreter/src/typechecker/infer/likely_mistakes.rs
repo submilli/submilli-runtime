@@ -6,6 +6,7 @@
 //! its type, so `if (flag)` on a `true`-typed `flag` stays legal.
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 use crate::{BinOp, ChainPart, ExprId, ExprKind, PostfixOp, Span, Type};
 
 use super::Inferer;
@@ -42,12 +43,12 @@ impl Inferer<'_> {
         match self.syntactic_truthiness(operand)? {
             ALWAYS => self.error_with_help(
                 span,
-                "this kind of expression is always truthy".to_string(),
+                ts::expression_always_truthy(),
                 vec!["the test can never fail; test a value that can change".to_string()],
             ),
             NEVER => self.error_with_help(
                 span,
-                "this kind of expression is always falsy".to_string(),
+                ts::expression_always_falsy(),
                 vec!["the test can never pass; test a value that can change".to_string()],
             ),
             _ => {}
@@ -70,13 +71,11 @@ impl Inferer<'_> {
             .map_err(super::arena_failure)?
             .span;
         match self.syntactic_nullishness(target)? {
-            ALWAYS => self.error(span, "this expression is always nullish".to_string()),
+            ALWAYS => self.error(span, ts::expression_always_nullish()),
             NEVER => self.diagnostics.push(crate::Diagnostic {
                 severity: crate::Severity::Warning,
                 span,
-                message:
-                    "right operand of `??` is unreachable because the left operand is never nullish"
-                        .to_string(),
+                message: ts::nullish_coalescing_unreachable(),
                 help: vec!["remove the `??` and its right operand".to_string()],
                 notes: Vec::new(),
             }),
@@ -258,7 +257,7 @@ impl Inferer<'_> {
             .map_err(super::arena_failure)?
             .span;
         if let Some(value) = self.enum_member_truthiness(tested)? {
-            self.error(span, format!("this condition will always return `{value}`"));
+            self.error(span, ts::condition_is_constant(value));
             return Ok(());
         }
         if !self.function_reads.contains(&tested) {
@@ -270,11 +269,13 @@ impl Inferer<'_> {
         if self.tested_function_is_used(condition, body, &root, &fields)? {
             return Ok(());
         }
+        let call = self
+            .short_source(span)
+            .map_or_else(|| "it".to_string(), |source| format!("`{source}(…)`"));
         self.error_with_help(
             span,
-            "this condition will always return true since this function is always defined"
-                .to_string(),
-            vec!["did you mean to call it instead?".to_string()],
+            ts::uncalled_function_condition(),
+            vec![format!("call {call} to test what the function returns")],
         );
         Ok(())
     }
@@ -518,7 +519,7 @@ impl Inferer<'_> {
                 | ExprKind::OptionalChain { .. }
                 | ExprKind::New { .. }
                 | ExprKind::This
-                | ExprKind::Super => SOMETIMES,
+                | ExprKind::Super { .. } => SOMETIMES,
                 ExprKind::Binary {
                     op: BinOp::NullishCoalesce | BinOp::Or | BinOp::And,
                     ..

@@ -1,6 +1,6 @@
 // An interface whose generic method returns `string` is not assignable to
 // one whose method returns `number`, as tsc reports (TS2345).
-// expect-error: expected `Expected`, got `Actual`
+// expect-error: Argument of type 'Actual' is not assignable to parameter of type 'Expected'.
 // expect-error-count: 1
 interface Expected {
   value<U>(arg: U): number;

@@ -1,4 +1,5 @@
-// expect-error: bigint literal cannot have a fractional or exponent part
+// expect-error: A bigint literal must be an integer.
+// expect-help: remove the fraction or exponent, or drop the `n` suffix
 function main(): void {
   let _: bigint = 3.14n;
 }

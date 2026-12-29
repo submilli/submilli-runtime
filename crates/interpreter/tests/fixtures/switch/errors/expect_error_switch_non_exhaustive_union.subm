@@ -1,4 +1,4 @@
-// expect-error: non-exhaustive
+// expect-error: non-exhaustive `switch`: missing case(s) "rect" for discriminant `.kind`
 function area(
   s: { kind: "circle"; radius: number }
    | { kind: "rect"; w: number; h: number }

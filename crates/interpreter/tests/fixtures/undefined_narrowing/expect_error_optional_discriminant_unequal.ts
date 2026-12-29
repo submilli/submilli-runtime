@@ -1,4 +1,4 @@
-// expect-error: field `y` does not exist
+// expect-error: Property 'y' does not exist on type '{ kind?: "a"; x: number } | { kind: "b"; y: string }'.
 // expect-error-count: 1
 // An optional `kind?: "a"` is `"a"` or missing, so `kind !== "a"` can't rule
 // that member out: a missing `kind` still lands on the unequal side, as in

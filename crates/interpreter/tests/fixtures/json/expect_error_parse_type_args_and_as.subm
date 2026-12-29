@@ -1,5 +1,6 @@
 // Generic `JSON.parse<T>(s)` is no longer supported, even when followed by `as`.
-// expect-error: `JSON.parse` does not take type arguments
+// expect-error: Expected 0 type arguments, but got 1.
+// expect-help: `JSON.parse` does not take type arguments
 
 function main(): void {
   const _ = JSON.parse<number>("1") as string;

@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: render_all(source)
 ---
-error: expected `number`, got `boolean`
+error: Type 'boolean' is not assignable to type 'number'.
   --> test.subm:11:13
    |
 10 | function main(): void {
@@ -10,7 +10,7 @@ error: expected `number`, got `boolean`
    |             ^^^^^^^^^^^^^
 12 |   run({ a: new Box(true), cb: () => { const n: number = "x"; } }, 1);
 ---
-error: expected `number`, got `string`
+error: Type 'string' is not assignable to type 'number'.
   --> test.subm:11:31
    |
 10 | function main(): void {
@@ -18,7 +18,7 @@ error: expected `number`, got `string`
    |                               ^^^^^^^^^^^^
 12 |   run({ a: new Box(true), cb: () => { const n: number = "x"; } }, 1);
 ---
-error: expected `number`, got `string`
+error: Type 'string' is not assignable to type 'number'.
   --> test.subm:12:57
    |
 11 |   pair({ a: new Box(true), b: new Box("s") }, 1);
@@ -26,7 +26,7 @@ error: expected `number`, got `string`
    |                                                         ^^^
 13 | }
 ---
-error: expected `number`, got `boolean`
+error: Type 'boolean' is not assignable to type 'number'.
   --> test.subm:12:12
    |
 11 |   pair({ a: new Box(true), b: new Box("s") }, 1);

@@ -2,6 +2,7 @@ use super::body_walk::{self, Visitor};
 use super::control_flow::{ControlFlow, control_flow};
 use super::declarations::TypeDeclarations;
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 use crate::{Diagnostic, Severity, TypedAst, TypedStmt, TypedStmtKind};
 
 pub(super) fn run(
@@ -49,7 +50,7 @@ impl Visitor for Unreachable<'_, '_> {
         self.diags.push(Diagnostic {
             severity: Severity::Error,
             span,
-            message: "unreachable code".to_string(),
+            message: ts::unreachable_code(),
             help: vec![],
             notes: vec![],
         });
@@ -65,7 +66,7 @@ mod tests {
     fn unreachable_after_return() {
         let diags = run("function f(): number { return 1; let x: number = 2; }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unreachable code");
+        assert_eq!(diags[0].message, "Unreachable code detected.");
     }
 
     #[test]
@@ -74,7 +75,7 @@ mod tests {
             "function f(b: boolean): number { if (b) { return 1; } else { return 2; } let x: number = 3; }",
         );
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unreachable code");
+        assert_eq!(diags[0].message, "Unreachable code detected.");
     }
 
     #[test]
@@ -89,14 +90,14 @@ mod tests {
     fn unreachable_inside_nested_block() {
         let diags = run("function f(): number { { return 1; let x: number = 2; } }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unreachable code");
+        assert_eq!(diags[0].message, "Unreachable code detected.");
     }
 
     #[test]
     fn unreachable_after_throw() {
         let diags = run(r#"function f(): void { throw new Error("x"); let y: number = 1; }"#);
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unreachable code");
+        assert_eq!(diags[0].message, "Unreachable code detected.");
     }
 
     #[test]
@@ -122,7 +123,7 @@ class C {
   }
 }
 ";
-        let unreachable = |line| ("unreachable code".to_string(), line);
+        let unreachable = |line| ("Unreachable code detected.".to_string(), line);
         assert_eq!(
             run_lines(source),
             [

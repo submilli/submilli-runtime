@@ -1,6 +1,6 @@
 // An array element inferred again alone sees the flow from before it, so a read
 // before a write in it sees the variable's type from before the write, as in tsc.
-// expect-error: cannot read field `length` on non-object type `number`
+// expect-error: Property 'length' does not exist on type 'number'.
 // expect-error-count: 1
 function label(n: number, s: string): string {
   return s + n;

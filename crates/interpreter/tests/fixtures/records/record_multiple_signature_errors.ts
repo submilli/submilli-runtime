@@ -1,23 +1,27 @@
-// expect-error: `number` index type `number` is not assignable to `string` index type `string`
-// expect-error: `ab${string}`` index type `string` is not assignable to ``a${string}`` index type `number`
-// expect-error: duplicate index signature for type `string`
-// expect-error: incompatible inherited index signatures for key
-// expect-error: index key `string` does not satisfy
-// expect-error: expected `string`, got `number`
-// expect-error: `number` index type `string` is not assignable to `string` index type `T`
-// expect-error: expected `number`, got `string`
-// expect-error: expected `string`, got `0`
-// expect-error: cannot assign to readonly property `a1`
-// expect-error: expected `{ [key: `a${string}`]: number }`, got `Instance`
-// expect-error: expected `Signatures`, got `Instance`
-// expect-error: index signatures `[key: `a${string}`]` and `[key: `${string}z`]` overlap without one key containing the other
-// expect-error: `[key: `${string}y`]` and `[key: `b${string}`]` overlap
-// expect-error: `[key: `${string}x`]` and `[key: `c${string}`]` overlap
-// expect-error: ``dd${string}`` index type `{ b: string }` is not assignable to ``d${string}`` index type `{ a: number }`
-// expect-error: `[key: `e${number}`]` and `[key: `${string}f`]` overlap
-// expect-error: `[key: `g${string}`]` and `[key: `${string}w`]` overlap
-// expect-error: `[key: `${string}v`]` and `[key: `h${string}`]` overlap
+// expect-error: 'number' index type 'number' is not assignable to 'string' index type 'string'.
+// expect-error: '`ab${string}`' index type 'string' is not assignable to '`a${string}`' index type 'number'.
+// expect-error: Duplicate index signature for type 'string'.
+// expect-error: Interface 'Both' cannot simultaneously extend types 'Numbers' and 'Strings'.
+// expect-help: incompatible inherited index signatures for key
+// expect-error: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'Disjoint'.
+// expect-help: index key `string` does not satisfy
+// expect-error: Type 'number' is not assignable to type 'string'.
+// expect-error: 'number' index type 'string' is not assignable to 'string' index type 'T'.
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-error: Type '0' is not assignable to type 'string'.
+// expect-error: Cannot assign to 'a1' because it is a read-only property.
+// expect-help: cannot assign to readonly property `a1`
+// expect-error: Type 'Instance' is not assignable to type '{ [key: `a${string}`]: number }'.
+// expect-error: Type 'Instance' is not assignable to type 'Signatures'.
+// expect-error: index signatures `[key: `a${string}`]` and `[key: `${string}z`]` overlap without one key containing the other, which is not supported
+// expect-error: index signatures `[key: `${string}y`]` and `[key: `b${string}`]` overlap without one key containing the other, which is not supported
+// expect-error: index signatures `[key: `${string}x`]` and `[key: `c${string}`]` overlap without one key containing the other, which is not supported
+// expect-error: '`dd${string}`' index type '{ b: string }' is not assignable to '`d${string}`' index type '{ a: number }'.
+// expect-error: index signatures `[key: `e${number}`]` and `[key: `${string}f`]` overlap without one key containing the other, which is not supported
+// expect-error: index signatures `[key: `g${string}`]` and `[key: `${string}w`]` overlap without one key containing the other, which is not supported
+// expect-error: index signatures `[key: `${string}v`]` and `[key: `h${string}`]` overlap without one key containing the other, which is not supported
 // expect-error-count: 22
+// expect-error: Type '"s"' is not assignable to type 'number'.
 // Signatures must agree where their keys nest (tsc's TS2413), a key appears
 // once (TS2374), and bases agree on a key they share.
 type Inconsistent = { [k: string]: string; [i: number]: number };

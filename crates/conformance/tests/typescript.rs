@@ -1830,16 +1830,29 @@ fn syntax_and_named_gaps_lack_support_and_other_errors_do_not() {
         "`any`"
     );
     assert_eq!(
-        support_of_first("type D<T, T> = T;\nfunction main(): void {}\n"),
+        support_of_first("function main(): void { const a = 1; a = 2; }\n"),
         Some(case_errors::Support::Supported),
         "a check `tsc` makes too"
     );
-    // Support is judged by the diagnostic itself: TypeScript's own diagnostics
-    // (including syntax diagnostics and TS2410) are supported, while engine
-    // parser gaps and missing-feature messages lack support.
-    for ts_diag in [
+    assert_eq!(
+        support_of_first("type D<T, T> = T;\nfunction main(): void {}\n"),
+        Some(case_errors::Support::Unclear),
+        "a repeated name, which `tsc` takes where it merges declarations"
+    );
+    // Support is judged by the diagnostic itself. A token our parser doesn't take
+    // is a mistake or syntax we lack, by what `tsc` says of the line.
+    for syntax in [
         "Expression expected.",
         "',' expected.",
+        "Unterminated string literal.",
+    ] {
+        assert_eq!(
+            case_errors::support_of_message(syntax),
+            case_errors::Support::Unclear,
+            "{syntax}"
+        );
+    }
+    for ts_diag in [
         "Numeric separators are not allowed here.",
         "Octal literals are not allowed. Use the syntax '0o0'.",
         "Decimals with leading zeros are not allowed.",
@@ -1854,8 +1867,7 @@ fn syntax_and_named_gaps_lack_support_and_other_errors_do_not() {
         );
     }
     for lacking in [
-        "expected expression, found ';'",
-        "invalid assignment target",
+        "Cannot find name 'PromiseLike'.",
         "`any` is not supported",
         "this compiler cannot lower a `return` of a value to the runtime's typed AST yet",
     ] {

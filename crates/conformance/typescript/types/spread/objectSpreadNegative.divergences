@@ -21,8 +21,8 @@ line 58: spreadStr
   ours: {}
 
 errors:
-line 53: ours: field `toFixed` does not exist on `{}` (tsc accepts)
-line 55: ours: field `valueOf` does not exist on `{}` (tsc accepts)
-line 57: ours: field `length` does not exist on `{}` (tsc accepts)
-line 58: ours: field `charAt` does not exist on `{}` (tsc accepts)
+line 53: ours: Property 'toFixed' does not exist on type '{}'. (tsc accepts)
+line 55: ours: Property 'valueOf' does not exist on type '{}'. (tsc accepts)
+line 57: ours: Property 'length' does not exist on type '{}'. (tsc accepts)
+line 58: ours: Property 'charAt' does not exist on type '{}'. (tsc accepts)
 line 60: ours: cannot spread `() => void` into an object literal (tsc accepts)

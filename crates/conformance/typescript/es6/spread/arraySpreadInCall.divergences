@@ -45,9 +45,9 @@ line 11: [5, 6]
   ours: number[]
 
 errors:
-line 6: ours: A spread argument must either have a tuple type or be passed to a rest parameter (tsc accepts)
-line 7: ours: A spread argument must either have a tuple type or be passed to a rest parameter (tsc accepts)
-line 8: ours: A spread argument must either have a tuple type or be passed to a rest parameter (tsc accepts)
-line 9: ours: A spread argument must either have a tuple type or be passed to a rest parameter (tsc accepts)
-line 10: ours: A spread argument must either have a tuple type or be passed to a rest parameter (tsc accepts)
-line 11: ours: A spread argument must either have a tuple type or be passed to a rest parameter (tsc accepts)
+line 6: ours: A spread argument must either have a tuple type or be passed to a rest parameter. (tsc accepts)
+line 7: ours: A spread argument must either have a tuple type or be passed to a rest parameter. (tsc accepts)
+line 8: ours: A spread argument must either have a tuple type or be passed to a rest parameter. (tsc accepts)
+line 9: ours: A spread argument must either have a tuple type or be passed to a rest parameter. (tsc accepts)
+line 10: ours: A spread argument must either have a tuple type or be passed to a rest parameter. (tsc accepts)
+line 11: ours: A spread argument must either have a tuple type or be passed to a rest parameter. (tsc accepts)

@@ -1,4 +1,5 @@
-// expect-error: cannot apply `+` to `unknown`
+// expect-error: 'x' is of type 'unknown'.
+// expect-help: cannot apply `+` to `unknown`
 
 function main(): void {
   const x: unknown = 1;

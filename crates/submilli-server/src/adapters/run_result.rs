@@ -185,6 +185,7 @@ mod tests {
                         line: 1,
                         column: 2,
                         message: "denied here".into(),
+                        help: vec!["ask for the capability".into()],
                         notes: vec![DiagnosticNote {
                             line: 3,
                             column: 4,

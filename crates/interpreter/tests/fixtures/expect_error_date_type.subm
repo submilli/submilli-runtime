@@ -1,3 +1,4 @@
 // expect-error: `Date` is not supported
+// expect-error: `main` must have no parameters
 
 function main(d: Date): void { }

@@ -1,6 +1,6 @@
 // An interface used contravariantly through another interface that names it
 // back is invariant, as tsc measures it: `A<Dog>` is not an `A<Animal>`.
-// expect-error: expected `A<Animal>`, got `A<Dog>`
+// expect-error: Type 'A<Dog>' is not assignable to type 'A<Animal>'.
 // expect-error-count: 1
 interface Animal {
   name: string;

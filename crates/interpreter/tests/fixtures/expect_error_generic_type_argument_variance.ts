@@ -1,11 +1,11 @@
 // A sink whose function-typed property takes a `number` is not a sink of
 // `string | number`: handed a string, its `put` would fail at run time. tsc
 // rejects each assignment below, measuring each type parameter's variance.
-// expect-error: expected `Sink<number | string>`, got `Sink<number>`
-// expect-error: expected `Both<number | string>`, got `Both<number>`
-// expect-error: expected `Both<1>`, got `Both<number>`
-// expect-error: expected `Logger<string>`, got `Logger<number>`
-// expect-error: expected `Handler<number | string>`, got `Handler<number>`
+// expect-error: Type 'Sink<number>' is not assignable to type 'Sink<number | string>'.
+// expect-error: Type 'Both<number>' is not assignable to type 'Both<number | string>'.
+// expect-error: Type 'Both<number>' is not assignable to type 'Both<1>'.
+// expect-error: Type 'Logger<number>' is not assignable to type 'Logger<string>'.
+// expect-error: Type 'Handler<number>' is not assignable to type 'Handler<number | string>'.
 // expect-error-count: 5
 class Sink<A> {
   constructor(public put: (a: A) => string) {}

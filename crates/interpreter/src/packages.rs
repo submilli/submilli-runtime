@@ -5737,7 +5737,7 @@ mod tests {
         )
         .expect_err("a generic method can't stand for a plain one");
         assert!(
-            format!("{errors:?}").contains("expected `Target`, got `Source`"),
+            format!("{errors:?}").contains("Type 'Source' is not assignable to type 'Target'."),
             "{errors:#?}"
         );
     }

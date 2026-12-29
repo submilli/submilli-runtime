@@ -1,4 +1,4 @@
-// expect-error: field `missing` does not exist
+// expect-error: Property 'missing' does not exist on type 'Headers'.
 type Headers = { "content-type": string };
 
 function main(): void {

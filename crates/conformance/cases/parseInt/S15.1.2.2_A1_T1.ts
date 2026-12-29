@@ -1,5 +1,5 @@
 // test262: test/built-ins/parseInt/S15.1.2.2_A1_T1.js
-// expect-error: expected `string`, got `boolean`
+// expect-error: Argument of type 'boolean' is not assignable to parameter of type 'string'.
 //
 // ToString coercion of the argument does not exist: parseInt takes a
 // `string` (spec.md "Numeric globals"), so the standard's

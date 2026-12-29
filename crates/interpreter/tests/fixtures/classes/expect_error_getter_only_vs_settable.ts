@@ -1,8 +1,9 @@
 // A getter-only member against a settable interface property is a mutability
 // mismatch, not a type mismatch — the message must not name the same type twice.
-// expect-error: member `area` is not writable
-// expect-error: set area(value: number)
-// expect-error: declare the interface property `readonly area: number`
+// expect-error: Class 'Base' incorrectly implements interface 'Shape'.
+// expect-help: member `area` is not writable
+// expect-help: set area(value: number)
+// expect-help: declare the interface property `readonly area: number`
 interface Shape {
   area: number;
 }

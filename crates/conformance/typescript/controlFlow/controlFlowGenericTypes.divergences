@@ -115,6 +115,6 @@ line 212: control
 errors:
 line 159: tsc TS18048: 'obj' is possibly 'undefined'. (we accept)
 line 35: ours: type-guard return value does not narrow parameter `x` to `undefined` (tsc accepts)
-line 67: ours: expected `"A"`, got `AB` (tsc accepts)
-line 153: ours: unsupported Record key type `keyof T` (tsc accepts)
-line 158: ours: unsupported Record key type `keyof T` (tsc accepts)
+line 67: ours: Argument of type 'AB' is not assignable to parameter of type '"A"'. (tsc accepts)
+line 153: ours: Type 'keyof T' does not satisfy the constraint 'string | number | symbol'. (tsc accepts)
+line 158: ours: Type 'keyof T' does not satisfy the constraint 'string | number | symbol'. (tsc accepts)

@@ -1,5 +1,5 @@
 // test262: test/built-ins/Boolean/prototype/toString/S15.6.4.2_A1_T2.js
-// expect-error: method `toString` expects 0 argument(s), got 1
+// expect-error: Expected 0 arguments, but got 1.
 //
 // JS ignores extra arguments to toString; our typed signatures reject them
 // at compile time (same divergence as TypeScript itself).

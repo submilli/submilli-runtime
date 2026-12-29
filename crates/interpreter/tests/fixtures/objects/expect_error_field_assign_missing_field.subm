@@ -1,4 +1,4 @@
-// expect-error: no field `missing` on type
+// expect-error: Property 'missing' does not exist on type '{ x: number }'.
 
 function main(): void {
   let o = { x: 1 };

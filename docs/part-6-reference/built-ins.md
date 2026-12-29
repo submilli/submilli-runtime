@@ -150,9 +150,10 @@ error: `Date` is not supported
 help: use `Temporal.Now.instant()` for wall-clock time, or `Temporal.ZonedDateTime` / `Temporal.Instant` for time values. `Date` is intentionally out of scope — see Temporal for a correct, immutable, timezone-aware time API.
 ```
 
-Other absent globals are unresolved identifiers, such as
-``error: unresolved identifier `Symbol` ``, and absent members are missing
-methods, such as ``error: no method `getPrototypeOf` on `ObjectConstructor` ``
+Other absent globals are names the compiler can't find, such as
+`error: Cannot find name 'Symbol'.`, and absent members are missing
+properties, such as
+`error: Property 'getPrototypeOf' does not exist on type 'ObjectConstructor'.`
 followed by the type's declaration.
 
 ## Looking a built-in up

@@ -1,4 +1,5 @@
-// expect-error: string enum member `B` requires an explicit value
+// expect-error: Enum member must have initializer.
+// expect-help: string enum member `B` requires an explicit value
 enum S { A = "a", B }
 
 function main(): void {}

@@ -1,4 +1,5 @@
-// expect-error: non-exhaustive
+// expect-error: non-exhaustive `switch`: missing case(s) "c"
+// expect-error: Function lacks ending return statement and return type does not include 'undefined'.
 
 function classify(s: "a" | "b" | "c"): number {
   switch (s) {

@@ -1,4 +1,5 @@
-// expect-error: cannot read field `length` on `unknown`
+// expect-error: 'x' is of type 'unknown'.
+// expect-help: cannot read field `length` on `unknown`
 
 function main(): void {
   const x: unknown = "hello";

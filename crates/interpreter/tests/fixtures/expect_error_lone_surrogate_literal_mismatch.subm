@@ -1,4 +1,4 @@
-// expect-error: expected `"\uD800"`, got `"\uDC00"`
+// expect-error: Type '"\uDC00"' is not assignable to type '"\uD800"'.
 // expect-error-count: 1
 // A diagnostic prints a lone surrogate in a literal type as its escape.
 function main(): void {

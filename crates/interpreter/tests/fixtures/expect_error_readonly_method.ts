@@ -1,5 +1,5 @@
 // expect-error-count: 5
-// expect-error: `readonly` can only modify a property or index signature
+// expect-error: 'readonly' modifier can only appear on a property declaration or index signature.
 // `readonly` applies to properties and index signatures only (TypeScript's TS1024).
 class K {
   readonly p: number = 1;

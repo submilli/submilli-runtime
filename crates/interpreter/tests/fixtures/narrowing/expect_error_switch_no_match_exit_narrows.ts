@@ -1,4 +1,4 @@
-// expect-error: non-exhaustive `switch`
+// expect-error: non-exhaustive `switch`: missing case(s) "a", "b"
 // expect-error-count: 1
 // The exit where no case matched carries only the unmatched members, so `k`
 // is `"a" | "b"` after the switch and indexing `o` with it is fine. The

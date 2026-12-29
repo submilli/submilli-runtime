@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: render_all(source)
 ---
-error: expected 2 argument(s), got 1
+error: Expected 2 arguments, but got 1.
  --> test.subm:3:3
   |
 2 | function main(): void {

@@ -205,12 +205,14 @@ ts=2026-10-03T17:06:08.482Z level=warn stream=log target=submilli_shared::mcp::d
 A program that imports a Package that was left out doesn't compile:
 
 ```text
-error: MCP server `local` is unavailable — `@mcp/local` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
+error: Cannot find module '@mcp/local' or its corresponding type declarations.
  --> link.ts:1:19
   |
 1 | import local from "@mcp/local";
   |                   ^^^^^^^^^^^^
 2 | 
+  |
+help: MCP server `local` is unavailable — `@mcp/local` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
   |
 help: no MCP servers are currently available; declared servers may need authentication or may have failed discovery
 ```

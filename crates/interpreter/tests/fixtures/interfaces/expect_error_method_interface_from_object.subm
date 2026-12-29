@@ -1,4 +1,4 @@
-// expect-error: expected `Logger`
+// expect-error: Type '{ log: (arg0: string) => void }' is not assignable to type 'Logger'.
 // A structural object *value* is not assignable to a method-bearing interface:
 // the object has no vtable, so a later method call would trap. Only data-only
 // (method-free) interfaces participate in structural assignability.

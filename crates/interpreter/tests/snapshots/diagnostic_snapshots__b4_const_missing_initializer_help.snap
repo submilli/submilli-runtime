@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  const x: number;\")"
 ---
-error: `const` declaration requires an initializer
+error: 'const' declarations must be initialized.
  --> test.subm:2:18
   |
 1 | function main(): void {
@@ -10,5 +10,5 @@ error: `const` declaration requires an initializer
   |                  ^
 3 | }
   |
-help: const x: T = expr;
+help: give it a value: `const name: T = value;`
 ---

@@ -27,9 +27,9 @@ function main(): string {
   assert(computed[key] === 3);
   assert(computed.total === 9);
   const strings: Record<string, string> = { total: "replaced" };
-  const overridden = { total: 1, ...strings };
+  const overridden: Record<string, string | number> = { total: 1, ...strings };
   assert(overridden.total === "replaced");
-  const computedSpread = { ["total"]: 1, ...strings };
+  const computedSpread: Record<string, string | number> = { ["total"]: 1, ...strings };
   assert(computedSpread.total === "replaced");
   const lone = String.fromCharCode(55296);
   values[lone] = 7;

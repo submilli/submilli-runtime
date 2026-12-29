@@ -4,6 +4,10 @@ use crate::type_rendering::write_type;
 use crate::{MangledName, ObjectField, Type};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+/// What a type diff says between the two types when only `readonly` tells them
+/// apart.
+pub(super) const READONLY_FACT: &str = " is `readonly` and cannot be assigned to the mutable type ";
 #[cfg(test)]
 thread_local! {
     static FAIL_RENDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -99,20 +103,7 @@ fn weak_type_note(
     got: &Type,
     types: super::assignable::TypeResolver<'_>,
 ) -> Result<Option<String>, RenderError> {
-    use super::assignable::Signature;
-    if types.has_index_signature(expected)
-        || types.signature_of(expected, Signature::Call).is_some()
-        || types.signature_of(expected, Signature::Construct).is_some()
-    {
-        return Ok(None);
-    }
-    let (Some(expected_fields), Some(got_fields)) = (
-        diagnostic_fields(expected, types),
-        diagnostic_fields(got, types),
-    ) else {
-        return Ok(None);
-    };
-    if !super::assignable::weak_type_rejects(&got_fields, &expected_fields) {
+    if !shares_no_field_with_weak_type(expected, got, types) {
         return Ok(None);
     }
     for ty in [expected, got] {
@@ -130,6 +121,48 @@ fn weak_type_note(
         out.push("` has none of them; as in TypeScript, a value must share at least one field with such a type")
     })
     .map(|rendered| Some(rendered.text))
+}
+
+/// Whether the weak-type rule is what rejects `got`: every field of `expected`
+/// is optional, and `got` has none of them.
+pub(super) fn shares_no_field_with_weak_type(
+    expected: &Type,
+    got: &Type,
+    types: super::assignable::TypeResolver<'_>,
+) -> bool {
+    use super::assignable::Signature;
+    if types.has_index_signature(expected)
+        || types.signature_of(expected, Signature::Call).is_some()
+        || types.signature_of(expected, Signature::Construct).is_some()
+    {
+        return false;
+    }
+    let (Some(expected_fields), Some(got_fields)) = (
+        diagnostic_fields(expected, types),
+        diagnostic_fields(got, types),
+    ) else {
+        return false;
+    };
+    super::assignable::weak_type_rejects(&got_fields, &expected_fields)
+}
+
+/// The required fields of `expected` that an object type `got` doesn't have.
+pub(super) fn missing_required_fields(
+    expected: &Type,
+    got: &Type,
+    types: super::assignable::TypeResolver<'_>,
+) -> Vec<String> {
+    let (Some(expected_fields), Some(got_fields)) = (
+        diagnostic_fields(expected, types),
+        diagnostic_fields(got, types),
+    ) else {
+        return Vec::new();
+    };
+    expected_fields
+        .iter()
+        .filter(|(name, field)| !field.optional && !got_fields.contains_key(*name))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Structural fields behind a diagnostic's displayed type name.
@@ -181,7 +214,9 @@ pub(super) fn format_type_diff(expected: &Type, got: &Type) -> Result<Option<Str
         if readonly {
             out.push("`")?;
             write_type(out, got)?;
-            out.push("` is `readonly` and cannot be assigned to the mutable type `")?;
+            out.push("`")?;
+            out.push(READONLY_FACT)?;
+            out.push("`")?;
             write_type(out, expected)?;
             let copy = match expected.peel() {
                 Type::InterfaceRef { name, .. } => format!("`new {name}(value)`"),
@@ -559,10 +594,9 @@ mod tests {
                 Some(crate::compiler_error::CompilerFailure::Internal { .. })
             ));
             assert!(
-                error
-                    .diagnostics
-                    .iter()
-                    .any(|diag| diag.message.contains("expected `number`")),
+                error.diagnostics.iter().any(|diag| diag
+                    .message
+                    .contains("Type 'string' is not assignable to type 'number'.")),
                 "{error:?}"
             );
             assert!(

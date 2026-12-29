@@ -3,14 +3,18 @@
 //
 // Each hint needle names its own binding: a needle that only said "closure
 // boundary" would be satisfied by any one of the four cases, pinning none of them.
-// expect-error: `+` not defined for `number | null` and `number`
-// expect-error: narrowing on `s` does not cross a closure boundary
-// expect-error: `+` not defined for `string | null` and `string | null`
-// expect-error: narrowing on `d` does not cross a closure boundary
-// expect-error: `>` not defined for `number | null` and `number`
-// expect-error: narrowing on `n` does not cross a closure boundary
-// expect-error: cannot index into non-array type `number[] | null`
-// expect-error: narrowing on `a` does not cross a closure boundary
+// expect-error: 's' is possibly 'null'.
+// expect-help: `+` not defined for `number | null` and `number`
+// expect-help: narrowing on `s` does not cross a closure boundary
+// expect-error: 'd' is possibly 'null'.
+// expect-help: `+` not defined for `string | null` and `string | null`
+// expect-help: narrowing on `d` does not cross a closure boundary
+// expect-error: 'n' is possibly 'null'.
+// expect-help: `>` not defined for `number | null` and `number`
+// expect-help: narrowing on `n` does not cross a closure boundary
+// expect-error: 'a' is possibly 'null'.
+// expect-help: cannot index into non-array type `number[] | null`
+// expect-help: narrowing on `a` does not cross a closure boundary
 function main(): void {
   let s: number | null = 1;
   if (s !== null) {

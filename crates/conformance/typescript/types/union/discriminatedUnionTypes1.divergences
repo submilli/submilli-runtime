@@ -5,7 +5,7 @@ line 119: m
   ours: { kind: "D" }
 
 errors:
-line 62: ours: unreachable code (tsc accepts)
-line 116: ours: `switch` case body must end with `break` or `return` — no fallthrough (tsc accepts)
+line 62: ours: Unreachable code detected. (tsc accepts)
+line 116: ours: Fallthrough case in switch. (tsc accepts)
 line 127: ours: non-exhaustive `switch`: missing case(s) "C", "D" for discriminant `.kind` (tsc accepts)
 line 136: ours: non-exhaustive `switch`: missing case(s) "B", "C" for discriminant `.kind` (tsc accepts)

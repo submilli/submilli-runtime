@@ -1,4 +1,4 @@
-// expect-error: type alias `ID` expects 0 type arguments, got 1
+// expect-error: Type 'ID' is not generic.
 
 type ID = number;
 

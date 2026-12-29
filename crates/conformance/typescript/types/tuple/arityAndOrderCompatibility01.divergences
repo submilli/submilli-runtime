@@ -2,6 +2,6 @@ types: 52 of 68 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: interface base must be an interface or structural object type (tsc accepts)
-line 21: ours: no field `2` on type `StrNum` (tsc accepts)
-line 39: ours: expected `[string, number]`, got `StrNum` (tsc accepts)
-line 40: ours: expected `[string, number]`, got `StrNum` (tsc accepts)
+line 21: ours: Element implicitly has an 'any' type because expression of type '"2"' can't be used to index type 'StrNum'. (tsc accepts)
+line 39: ours: Type 'StrNum' is not assignable to type '[string, number]'. (tsc accepts)
+line 40: ours: Type 'StrNum' is not assignable to type '[string, number]'. (tsc accepts)

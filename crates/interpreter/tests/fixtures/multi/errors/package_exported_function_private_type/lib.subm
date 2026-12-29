@@ -1,2 +1,2 @@
-// expect-error: exported function `make` uses private type `Result`
+// expect-error: exported function `make` uses private type `Result` in its signature
 export { make } from "./util";

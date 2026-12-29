@@ -1,7 +1,7 @@
 // A guard to `unknown` leaves a `T` a `T`: an `unknown` doesn't fit it, nor
 // an array of it, as tsc reports.
-// expect-error: expected `T`, got `unknown`
-// expect-error: expected `T & unknown`, got `U`
+// expect-error: Type 'unknown' is not assignable to type 'T'.
+// expect-error: Type 'U' is not assignable to type 'T & unknown'.
 // expect-error-count: 2
 function isAnything(value: unknown): value is unknown {
   return true;

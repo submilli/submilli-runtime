@@ -1,4 +1,4 @@
-// expect-error: no variant `Sideways` on enum `Direction`
+// expect-error: Property 'Sideways' does not exist on type 'typeof Direction'.
 enum Direction { Up, Down }
 
 function main(): void {

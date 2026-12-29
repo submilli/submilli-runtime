@@ -1,5 +1,5 @@
-// expect-error: cannot read field `length` on `string | null`: the receiver can be `null`
-// expect-error: cannot read field `length` on `string | null`: the receiver can be `null`
+// expect-error: 's' is possibly 'null'.
+// expect-help: cannot read field `length` on `string | null`: the receiver can be `null`
 // An exception can leave a `try` body at any statement, so an assignment inside
 // it proves nothing to the `catch` — nor does a `catch`'s own assignment prove
 // anything on the path where the body completed. Block-exit propagation stops

@@ -3,8 +3,10 @@
 // callback's array argument is the receiver, so it only permits reading too.
 // expect-error: cannot call `push` on `number[] | string[]`
 // expect-error: cannot call `includes` on `number[] | string[]`
-// expect-error: cannot call `push` on `readonly (number | string)[]`
-// expect-error: cannot call `push` on `readonly (number | string | boolean)[]`
+// expect-error: Property 'push' does not exist on type 'readonly (number | string)[]'.
+// expect-help: cannot call `push` on `readonly (number | string)[]`
+// expect-error: Property 'push' does not exist on type 'readonly (number | string | boolean)[]'.
+// expect-help: cannot call `push` on `readonly (number | string | boolean)[]`
 // expect-error-count: 4
 function update(column: string[] | number[]): void {
   column.push(3);

@@ -1,4 +1,4 @@
-// expect-error: expected `"hi"`, got `"bye"`
+// expect-error: Type '"bye"' is not assignable to type '"hi"'.
 
 function main(): void {
   const x: "hi" = "bye";

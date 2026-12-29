@@ -1,4 +1,4 @@
-// expect-error: cannot assign to field of `number`
+// expect-error: Property 'x' does not exist on type 'number'.
 
 function main(): void {
   let n = 1;

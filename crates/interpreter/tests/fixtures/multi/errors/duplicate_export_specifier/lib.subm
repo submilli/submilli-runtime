@@ -1,4 +1,4 @@
-// expect-error: duplicate public export `one`
+// expect-error: Cannot redeclare exported variable 'one'.
 
 /** The first. */
 function first(): number {

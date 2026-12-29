@@ -1,4 +1,6 @@
-// expect-error: does not implement
+// expect-error: Class 'Wrong' incorrectly implements interface 'HasName'.
+// expect-help: does not implement
+// expect-error: Type 'Wrong' is not assignable to type 'HasName'.
 // A getter whose type disagrees with the interface property fails conformance.
 interface HasName {
   name: string;

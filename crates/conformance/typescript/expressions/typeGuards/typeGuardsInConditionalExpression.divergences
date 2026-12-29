@@ -53,9 +53,9 @@ line 87: (b = x) // x is number | boolean && typeof x === "number"
   ours: number | boolean
 
 errors:
-line 49: ours: expected `0 | boolean`, got `number | boolean` (tsc accepts)
-line 51: ours: expected `0 | boolean`, got `number | boolean` (tsc accepts)
-line 59: ours: expected `0 | boolean`, got `number | boolean` (tsc accepts)
-line 60: ours: expected `0 | boolean`, got `number | boolean` (tsc accepts)
-line 66: ours: expected `0 | string | false`, got `number | string | false` (tsc accepts)
-line 68: ours: expected `0 | string | false`, got `number | string | false` (tsc accepts)
+line 49: ours: Type 'number | boolean' is not assignable to type '0 | boolean'. (tsc accepts)
+line 51: ours: Type 'number | boolean' is not assignable to type '0 | boolean'. (tsc accepts)
+line 59: ours: Type 'number | boolean' is not assignable to type '0 | boolean'. (tsc accepts)
+line 60: ours: Type 'number | boolean' is not assignable to type '0 | boolean'. (tsc accepts)
+line 66: ours: Type 'number | string | false' is not assignable to type '0 | string | false'. (tsc accepts)
+line 68: ours: Type 'number | string | false' is not assignable to type '0 | string | false'. (tsc accepts)

@@ -1,5 +1,6 @@
 // expect-error-count: 1
-// expect-error: cannot call value of type
+// expect-error: Cannot invoke an object which is possibly 'null'.
+// expect-help: the called value has type `((arg0: number) => number) | null`
 // A call in the condition invalidates the preceding module-variable guard.
 let callback: ((value: number) => number) | null = (value: number): number => value;
 let calls = 0;

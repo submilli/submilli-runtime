@@ -1,6 +1,7 @@
 //! User-defined type guard machinery.
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::{ExprId, Param, Type, TypedExpr, types::ObjectField};
 
@@ -60,10 +61,7 @@ impl Inferer<'_> {
         let Some(idx) = idx else {
             self.error(
                 pred.param.span,
-                format!(
-                    "type predicate references unknown parameter `{}`",
-                    pred.param.name,
-                ),
+                ts::unknown_predicate_parameter(&pred.param.name),
             );
             return Ok(None);
         };
@@ -104,9 +102,13 @@ impl Inferer<'_> {
         {
             return;
         }
-        self.error(
+        self.error_with_help(
             annotation.span,
-            format!("a type predicate's type must be assignable to its parameter's type: `{asserted}` is not a `{param}`"),
+            ts::predicate_type_not_assignable(),
+            vec![format!(
+                "a type predicate's type must be assignable to its parameter's type: \
+                 `{asserted}` is not a `{param}`"
+            )],
         );
     }
 

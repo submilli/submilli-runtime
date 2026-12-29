@@ -1,6 +1,6 @@
 interface Optional { kind: "optional"; value?: number; }
 interface RequiredPresent { kind: "required"; value: number | null; }
-function unknownPresence(value: unknown): boolean { return "value" in value; }
+function unknownPresence(value: unknown): boolean { return typeof value === "object" && value !== null && "value" in value; }
 function mixedPresence(value: Optional | RequiredPresent): boolean { return "value" in value; }
 function describe(value: Optional | RequiredPresent): string {
     if ("value" in value) { return value.kind; }

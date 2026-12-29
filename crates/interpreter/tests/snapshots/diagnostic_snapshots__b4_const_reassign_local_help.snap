@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  const k = 1;\\n  k = 2;\")"
 ---
-error: cannot assign to const binding `k`
+error: Cannot assign to 'k' because it is a constant.
  --> test.subm:3:3
   |
 2 |   const k = 1;

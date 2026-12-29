@@ -1,5 +1,7 @@
 //! Overload selection reuses ordinary argument inference, including contextual
 //! callback types and generic constraints, without committing rejected trials.
+use super::diagnostics::with_fact;
+use crate::typescript_messages as ts;
 use std::collections::BTreeMap;
 
 use super::Inferer;
@@ -8,6 +10,48 @@ use crate::compiler_error::CompilerFailure;
 use crate::{ExprId, Ident, MethodOverload, MethodSig, Span, Type, TypeAnnotation, TypedExprKind};
 
 impl Inferer<'_> {
+    /// TypeScript's sentence for a call no overload takes: about the number of
+    /// arguments when that alone rules every overload out.
+    fn overload_miss_message<'p>(
+        &self,
+        overloads: impl Iterator<Item = &'p [crate::Param]>,
+        args: &[ExprId],
+    ) -> String {
+        if args
+            .iter()
+            .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
+            return ts::no_overload_matches();
+        }
+        let got = args.len();
+        // The fewest and the most arguments of each, a rest parameter's being
+        // unbounded.
+        let counts: Vec<(usize, usize)> = overloads
+            .map(|params| {
+                let has_rest = params.last().is_some_and(|param| param.rest);
+                (
+                    super::expr::required_parameter_count(params),
+                    if has_rest { usize::MAX } else { params.len() },
+                )
+            })
+            .collect();
+        if counts.iter().any(|(min, max)| (*min..=*max).contains(&got)) {
+            return ts::no_overload_matches();
+        }
+        let below = counts.iter().map(|(_, max)| *max).filter(|max| *max < got);
+        let above = counts.iter().map(|(min, _)| *min).filter(|min| *min > got);
+        if let (Some(below), Some(above)) = (below.max(), above.min()) {
+            return ts::no_overload_with_argument_count(got, below, above);
+        }
+        let fewest = counts.iter().map(|(min, _)| *min).min().unwrap_or(0);
+        let most = counts.iter().map(|(_, max)| *max).max().unwrap_or(0);
+        super::diagnostics::argument_count_message(
+            fewest,
+            (most != usize::MAX).then_some(most),
+            got,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn infer_overloaded_method_call(
         &mut self,
@@ -84,11 +128,17 @@ impl Inferer<'_> {
                 .collect();
             self.error_with_help(
                 span,
-                format!(
-                    "no overload of {} accepts these arguments",
-                    member.key().describe()
+                self.overload_miss_message(
+                    candidates.iter().map(|sig| sig.params.as_slice()),
+                    &args,
                 ),
-                help,
+                with_fact(
+                    format!(
+                        "no overload of {} accepts these arguments",
+                        member.key().describe()
+                    ),
+                    help,
+                ),
             );
             self.walk_rejected_call_args(&args)?;
             return Ok((TypedExprKind::Undefined, Type::Error));
@@ -204,8 +254,14 @@ impl Inferer<'_> {
                 .collect();
             self.error_with_help(
                 span,
-                format!("no overload of `{display}` accepts these arguments"),
-                help,
+                self.overload_miss_message(
+                    candidates.iter().map(|sig| sig.params.as_slice()),
+                    &args,
+                ),
+                with_fact(
+                    format!("no overload of `{display}` accepts these arguments"),
+                    help,
+                ),
             );
             self.walk_rejected_call_args(&args)?;
             return Ok((TypedExprKind::Undefined, Type::Error));
@@ -253,12 +309,13 @@ impl Inferer<'_> {
             );
         }
         if let Some(targs) = &type_args {
-            self.error(
+            self.error_with_help(
                 span,
-                format!(
+                ts::type_argument_count(0, targs.len()),
+                vec![format!(
                     "type arguments are only valid on generic functions; got {} argument(s)",
                     targs.len(),
-                ),
+                )],
             );
         }
         let typed_args = self.bind_param_call_args(

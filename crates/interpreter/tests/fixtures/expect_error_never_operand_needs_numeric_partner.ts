@@ -4,11 +4,12 @@
 // is reported once, against the result, even where `never` is only the narrowed
 // type of a `number` binding.
 // expect-error-count: 5
-// expect-error: `-` not defined for `never` and `string`
-// expect-error: `<` not defined for `never` and `string`
-// expect-error: expected `never`, got `number`
-// expect-error: expected `never`, got `string`
-// expect-error: expected `never`, got `number`
+// expect-error: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+// expect-help: `-` not defined for `never` and `string`
+// expect-error: Operator '<' cannot be applied to types 'never' and 'string'.
+// expect-help: `<` not defined for `never` and `string`
+// expect-error: Type 'number' is not assignable to type 'never'.
+// expect-error: Type 'string' is not assignable to type 'never'.
 function f(x: never, y: never): void {
   const difference = x - "s";
   const before = x < "s";

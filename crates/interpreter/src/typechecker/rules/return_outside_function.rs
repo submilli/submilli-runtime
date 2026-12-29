@@ -1,3 +1,4 @@
+use crate::typescript_messages as ts;
 use crate::{Diagnostic, Severity, StmtId, TypedAst, TypedStmtKind};
 
 pub(super) fn run(
@@ -27,7 +28,7 @@ fn walk(
                     .try_stmt(id)
                     .map_err(crate::typechecker::arena_failure)?
                     .span,
-                message: "`return` outside function".to_string(),
+                message: ts::return_outside_function(),
                 help: vec![
                     "wrap the body in a function: `function name(): R { return …; }`".to_string(),
                 ],
@@ -97,21 +98,30 @@ mod tests {
     fn return_at_top_level_diagnoses() {
         let diags = run_raw("function main(): void { } return 1;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "`return` outside function");
+        assert_eq!(
+            diags[0].message,
+            "A 'return' statement can only be used within a function body."
+        );
     }
 
     #[test]
     fn return_inside_top_level_if_diagnoses() {
         let diags = run_raw("function main(): void { } if (true) { return 1; }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "`return` outside function");
+        assert_eq!(
+            diags[0].message,
+            "A 'return' statement can only be used within a function body."
+        );
     }
 
     #[test]
     fn return_inside_top_level_while_diagnoses() {
         let diags = run_raw("function main(): void { } while (true) { return 1; }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "`return` outside function");
+        assert_eq!(
+            diags[0].message,
+            "A 'return' statement can only be used within a function body."
+        );
     }
 
     #[test]

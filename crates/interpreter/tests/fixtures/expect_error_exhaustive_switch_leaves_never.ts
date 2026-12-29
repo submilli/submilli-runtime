@@ -1,8 +1,7 @@
 // After a `switch` whose cases match every value and all return, the tested
 // value is `never`, as in TypeScript, so the `assertNever` idiom type-checks.
 // The code there is unreachable, which is the only error (spec §1.5).
-// expect-error: unreachable code
-// expect-error: unreachable code
+// expect-error: Unreachable code detected.
 // expect-error-count: 2
 type Shape = { kind: "square"; size: number } | { kind: "circle"; radius: number };
 

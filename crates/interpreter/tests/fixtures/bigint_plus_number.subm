@@ -1,4 +1,5 @@
-// expect-error: `+` not defined for `number` and `bigint`
+// expect-error: Operator '+' cannot be applied to types 'number' and 'bigint'.
+// expect-help: `+` not defined for `number` and `bigint`
 function main(): void {
   let n: number = 1;
   let b: bigint = 2n;

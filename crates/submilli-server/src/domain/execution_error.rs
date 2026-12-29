@@ -33,6 +33,9 @@ pub struct DiagnosticPayload {
     pub line: u32,
     pub column: u32,
     pub message: String,
+    /// The facts and repairs that `message` leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub help: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<DiagnosticNote>,
 }

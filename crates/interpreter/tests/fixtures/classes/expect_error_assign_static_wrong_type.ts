@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `string`
+// expect-error: Type 'string' is not assignable to type 'number'.
 class Counter {
   static count: number = 0;
 }

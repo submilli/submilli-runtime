@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: render_all(source)
 ---
-error: expected `T`, got `null`
+error: Type 'null' is not assignable to type 'T'.
  --> test.subm:1:38
   |
 1 | function pickReturn<T>(): T { return null; }

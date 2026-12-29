@@ -1,6 +1,6 @@
 types: 22 of 42 tsc entries compared, 0 differ
 
 errors:
-line 20: ours: expected `List<number>`, got `MyList<number>` (tsc accepts)
-line 24: ours: expected `List<string>`, got `MyList<string>` (tsc accepts)
-line 28: ours: expected `List<List<number>>`, got `List<MyList<number>>` (tsc accepts)
+line 20: ours: Type 'MyList<number>' is not assignable to type 'List<number>'. (tsc accepts)
+line 24: ours: Type 'MyList<string>' is not assignable to type 'List<string>'. (tsc accepts)
+line 28: ours: Type 'List<MyList<number>>' is not assignable to type 'List<List<number>>'. (tsc accepts)

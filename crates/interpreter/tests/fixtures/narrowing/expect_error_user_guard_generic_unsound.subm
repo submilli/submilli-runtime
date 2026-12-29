@@ -1,4 +1,4 @@
-// expect-error: type-guard return value does not narrow parameter
+// expect-error: type-guard return value does not narrow parameter `x` to `T`
 
 function notNull<T>(x: T | null): x is T {
   return true;

@@ -123,7 +123,7 @@ them, so the build warns about an export without one. A compile
 error stops the build and exits 1:
 
 ```text
-error: expected `number`, got `string`
+error: Type 'string' is not assignable to type 'number'.
   --> packages/support/src/lib.ts:12:43
    |
 12 | export function broken(): number { return "x"; }

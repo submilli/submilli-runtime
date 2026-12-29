@@ -1,9 +1,9 @@
 // `object` holds no primitive, `null` or `undefined`, and has no fields of its
 // own, as in TypeScript.
-// expect-error: expected `object`, got `number`
-// expect-error: expected `object`, got `string`
-// expect-error: expected `object`, got `null`
-// expect-error: expected `{ a: number }`, got `object`
+// expect-error: Type 'number' is not assignable to type 'object'.
+// expect-error: Type 'string' is not assignable to type 'object'.
+// expect-error: Type 'null' is not assignable to type 'object'.
+// expect-error: Type 'object' is not assignable to type '{ a: number }'.
 // expect-error-count: 4
 function main(): void {
   const n: object = 1;

@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `number | string`
+// expect-error: Type 'number | string' is not assignable to type 'number'.
 // expect-error-count: 1
 // A variable read off a receiver that is written afterwards doesn't narrow its
 // siblings: the receiver may hold another value by the later read.

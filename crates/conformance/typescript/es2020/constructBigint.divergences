@@ -1,5 +1,7 @@
 types: 18 of 29 tsc entries compared, 0 differ
 
 errors:
-line 5: ours: expected `string | number`, got `bigint` (tsc accepts)
-line 7: ours: expected `string | number`, got `boolean` (tsc accepts)
+line 9: tsc TS2345: Argument of type 'symbol' is not assignable to parameter of type 'string | number | bigint | boolean'. (we reject the line for another reason)
+line 5: ours: Argument of type 'bigint' is not assignable to parameter of type 'string | number'. (tsc accepts)
+line 7: ours: Argument of type 'boolean' is not assignable to parameter of type 'string | number'. (tsc accepts)
+line 9: ours: Cannot find name 'Symbol'. (tsc rejects the line for another reason)

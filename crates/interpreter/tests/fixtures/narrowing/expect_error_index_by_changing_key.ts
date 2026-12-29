@@ -1,7 +1,7 @@
 // A key that can change between the guard and the read, or a write to the
 // element, leaves `obj[key]` with its declared type, as in TypeScript.
-// expect-error: cannot read field `length` on `string | undefined`: the receiver can be `undefined`
-// expect-error: cannot read field `length` on `string | undefined`: the receiver can be `undefined`
+// expect-error: Object is possibly 'undefined'.
+// expect-help: cannot read field `length` on `string | undefined`: the receiver can be `undefined`
 // expect-error-count: 2
 function reassignedKey(obj: Record<string, string | undefined>, key: string): number {
   if (obj[key] !== undefined) {

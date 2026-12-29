@@ -1,15 +1,16 @@
 ---
 source: crates/interpreter/tests/diagnostic_snapshots.rs
-assertion_line: 69
 expression: "render_inside_main(\"  let n: number = 42;\\n  let r = n[0];\")"
 ---
-error: cannot index into non-array type `number`
+error: Element implicitly has an 'any' type because expression of type 'number' can't be used to index type 'number'.
  --> test.subm:3:11
   |
 2 |   let n: number = 42;
 3 |   let r = n[0];
   |           ^^^^
 4 | }
+  |
+help: cannot index into non-array type `number`
   |
 help: /** The IEEE-754 double-precision number type. */
 interface Number {

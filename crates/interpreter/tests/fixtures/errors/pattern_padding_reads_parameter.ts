@@ -1,4 +1,4 @@
-// expect-error: field `z` does not exist on `{ x?: number; y?: number }`
+// expect-error: Property 'z' does not exist on type '{ x?: number; y?: number }'.
 // A property default that reads a name of its own pattern cannot be typed
 // before the pattern binds, so the object default is not padded with it.
 // tsc rejects it too, as an implicit `any` (TS7022).

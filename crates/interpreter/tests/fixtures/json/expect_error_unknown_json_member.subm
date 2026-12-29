@@ -1,4 +1,4 @@
-// expect-error: `JSON` has no method `unknownThing`
+// expect-error: Property 'unknownThing' does not exist on type 'JSON'.
 
 function main(): void {
   let _ = JSON.unknownThing("\"hi\"");

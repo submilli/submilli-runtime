@@ -4,14 +4,10 @@
 // This holds when absorbing another member already bound the type variable,
 // or when a later argument or object-literal field binds it, for function and
 // constructor calls alike. Each mismatching argument is reported once.
-// expect-error: expected `number`, got `string`
-// expect-error: expected `number`, got `string`
-// expect-error: expected `number`, got `string`
-// expect-error: expected `number`, got `string`
-// expect-error: expected `number`, got `boolean`
-// expect-error: expected `number`, got `boolean`
-// expect-error: expected `number`, got `string`
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-error: Type 'boolean' is not assignable to type 'number'.
 // expect-error-count: 7
+// expect-error: Type 'Box<string> | Box<boolean>' is not assignable to type 'Box<number> | Box<boolean>'.
 class Box<A> {
   constructor(public v: A) {}
 }

@@ -2,8 +2,9 @@
 // fields, is still rejected when it shares no field with a target type whose
 // fields are all optional and no other member of the target takes it, as in
 // tsc. Fields a spread copies count.
-// expect-error: object literal has no fields in common with `Weak`, whose fields are all optional
-// expect-error: object literal has no fields in common with `{ a?: number; b?: string }`
+// expect-error: Type '{ q: number }' has no properties in common with type 'Weak'.
+// expect-error: Type '{ q: number }' has no properties in common with type '{ a?: number; b?: string }'.
+// expect-error: Type '{ q: number; z: number }' has no properties in common with type '{ a?: number; b?: string }'.
 // expect-error-count: 5
 type Weak = { a?: number; b?: string };
 type B = { b: string };

@@ -1,4 +1,5 @@
-// expect-error: `break` outside of a loop
+// expect-error: Jump target cannot cross function boundary.
+// expect-help: A 'break' statement can only be used within an enclosing iteration or switch statement.
 function main(): void {
   break;
 }

@@ -6,18 +6,20 @@
 // to a type parameter, which would also list the match's `index`, `input` and
 // `groups`.
 // expect-error-count: 12
-// expect-error: cannot read field `x` on `unknown`
-// expect-error: cannot read field `y` on `unknown`
-// expect-error: cannot read field `v` on `unknown`
-// expect-error: expected `T[]`, got `unknown[]`
-// expect-error: expected `E[]`, got `unknown[]`
-// expect-error: expected `number`, got `unknown[]`
-// expect-error: expected `string`, got `unknown[]`
-// expect-error: expected `boolean`, got `unknown[]`
-// expect-error: expected `null`, got `unknown[]`
-// expect-error: expected `number`, got `(number | undefined)[]`
-// expect-error: expected `number`, got `(number | string)[]`
-// expect-error: expected `number`, got `[string, Seen][]`
+// expect-error: 'v' is of type 'unknown'.
+// expect-help: cannot read field `x` on `unknown`
+// expect-help: cannot read field `y` on `unknown`
+// expect-error: 'box' is of type 'unknown'.
+// expect-help: cannot read field `v` on `unknown`
+// expect-error: Type 'unknown[]' is not assignable to type 'T[]'.
+// expect-error: Type 'unknown[]' is not assignable to type 'E[]'.
+// expect-error: Type 'unknown[]' is not assignable to type 'number'.
+// expect-error: Type 'unknown[]' is not assignable to type 'string'.
+// expect-error: Type 'unknown[]' is not assignable to type 'boolean'.
+// expect-error: Type 'unknown[]' is not assignable to type 'null'.
+// expect-error: Type '(number | undefined)[]' is not assignable to type 'number'.
+// expect-error: Type '(number | string)[]' is not assignable to type 'number'.
+// expect-error: Type '[string, Seen][]' is not assignable to type 'number'.
 
 interface Point {
     x: number;

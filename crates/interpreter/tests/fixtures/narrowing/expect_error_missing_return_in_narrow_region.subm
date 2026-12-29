@@ -1,4 +1,6 @@
-// expect-error: does not return a value on all paths
+// expect-error: Function lacks ending return statement and return type does not include 'undefined'.
+// expect-help: does not return a value on all paths
+// expect-error: missing `main` function
 
 function f(x: string | null): number {
   if (x !== null) {

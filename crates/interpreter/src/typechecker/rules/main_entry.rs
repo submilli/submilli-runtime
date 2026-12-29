@@ -91,7 +91,7 @@ mod tests {
         );
         assert_eq!(
             compile_messages("function main(\n"),
-            ["expected parameter name"]
+            ["Parameter declaration expected."]
         );
     }
 
@@ -108,7 +108,7 @@ mod tests {
     fn duplicate_main_diagnoses() {
         let diags = run_raw("function main(): void { } function main(): void { }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "duplicate declaration of `main`");
+        assert_eq!(diags[0].message, "Duplicate function implementation.");
     }
 
     #[test]

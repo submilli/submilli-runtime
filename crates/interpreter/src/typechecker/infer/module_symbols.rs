@@ -85,9 +85,9 @@ impl ModuleSymbols {
         self.types.values().map(|(_, sym)| sym)
     }
 
-    pub(in crate::typechecker) fn exports_help(&self) -> Vec<String> {
-        let mut names: Vec<&str> = self
-            .values
+    /// The names the module exports, values first.
+    pub(in crate::typechecker) fn exported_names(&self) -> impl Iterator<Item = &str> {
+        self.values
             .iter()
             .filter(|(_, (exported, _))| *exported)
             .map(|(name, _)| name.as_str())
@@ -97,7 +97,10 @@ impl ModuleSymbols {
                     .filter(|(_, (exported, _))| *exported)
                     .map(|(name, _)| name.as_str()),
             )
-            .collect();
+    }
+
+    pub(in crate::typechecker) fn exports_help(&self) -> Vec<String> {
+        let mut names: Vec<&str> = self.exported_names().collect();
         names.sort();
         names.dedup();
         if names.is_empty() {

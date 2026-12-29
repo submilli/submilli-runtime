@@ -1,4 +1,4 @@
-function describe<T>(x: T): string {
+function describe<T extends {}>(x: T): string {
   return x.toString();
 }
 

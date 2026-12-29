@@ -1,4 +1,4 @@
-// expect-error: unresolved identifier `nope`
+// expect-error: Cannot find name 'nope'.
 // An immediately-invoked function's argument in error reports itself; its
 // unannotated parameter takes the error rather than asking for an annotation.
 function main(): void {

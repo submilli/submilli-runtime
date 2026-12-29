@@ -2,6 +2,7 @@
 //! Declaration spans remain stable when inference revisits a loop or generic body.
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -9,6 +10,8 @@ use crate::{Ast, Diagnostic, ExprId, Ident, Severity, Span, StmtId};
 
 #[derive(Default)]
 pub(super) struct Analysis {
+    /// The parameter whose default value is being walked.
+    initializing_parameter: Option<String>,
     pub(super) mutators: HashSet<(String, Span)>,
     /// Declarations, by name span, of the locals a nested function reads or
     /// writes. A missing index read can't wait in one of those: the closure
@@ -46,15 +49,25 @@ pub(super) struct Analysis {
     nested_functions: Vec<(Span, usize)>,
 }
 
+/// What declares a name.
+#[derive(Clone, Copy, PartialEq)]
+enum BindingKind {
+    /// A `let` or `const` of a block, initialized in source order.
+    BlockLocal,
+    /// A `for…of` variable.
+    LoopVariable,
+    Function,
+    CatchVariable,
+    /// A default can create a closure over a later parameter's shared slot.
+    Parameter,
+}
+
 #[derive(Clone, Copy)]
 struct Binding {
     span: Span,
     function_depth: usize,
     initialized: bool,
-    /// A binding initialized in source order, including parameter initializers.
-    block_local: bool,
-    /// A default can create a closure over a later parameter's shared slot.
-    parameter: bool,
+    kind: BindingKind,
 }
 
 pub(super) fn analyze(ast: &Ast) -> Result<Analysis, crate::compiler_error::CompileError> {
@@ -218,7 +231,7 @@ fn visit_stmt(ast: &Ast, id: StmtId, out: &mut Analysis) -> Result<(), CompilerF
             name, iter, body, ..
         } => {
             out.scopes.push(Default::default());
-            out.declare(name, false);
+            out.declare(name, BindingKind::LoopVariable);
             visit_iterable(ast, id, *iter, out)?;
             out.initialize(name);
             visit_stmt(ast, *body, out)?;
@@ -259,7 +272,7 @@ fn visit_stmt(ast: &Ast, id: StmtId, out: &mut Analysis) -> Result<(), CompilerF
             visit_stmt(ast, *body, out)?;
             for clause in catches {
                 out.scopes.push(Default::default());
-                out.declare(&clause.binding, true);
+                out.declare(&clause.binding, BindingKind::CatchVariable);
                 scan_body(ast, clause.body, out)?;
                 out.scopes.pop();
             }
@@ -360,8 +373,7 @@ fn visit_expr(ast: &Ast, id: ExprId, out: &mut Analysis) -> Result<(), CompilerF
                                 span: name.span,
                                 function_depth: out.function_depth,
                                 initialized: true,
-                                block_local: false,
-                                parameter: false,
+                                kind: BindingKind::Function,
                             },
                         )
                     })
@@ -511,8 +523,8 @@ fn visit_expr(ast: &Ast, id: ExprId, out: &mut Analysis) -> Result<(), CompilerF
         | ExprKind::Boolean(_)
         | ExprKind::Null
         | ExprKind::This
-        | ExprKind::ThisOutsideReceiver
-        | ExprKind::Super
+        | ExprKind::ThisOutsideReceiver { .. }
+        | ExprKind::Super { .. }
         | ExprKind::Regex { .. } => {}
     };
     Ok(())
@@ -573,7 +585,7 @@ fn visit_iterable(
     };
     out.scopes.push(Default::default());
     for binding in bindings {
-        out.declare(binding, false);
+        out.declare(binding, BindingKind::LoopVariable);
     }
     visit_expr(ast, iter, out)?;
     out.scopes.pop();
@@ -582,16 +594,7 @@ fn visit_iterable(
 }
 
 impl Analysis {
-    fn declare(&mut self, ident: &Ident, initialized: bool) {
-        self.insert_binding(ident, initialized, false);
-    }
-
-    /// A `let`/`const` of the block, uninitialized until its statement runs.
-    fn declare_block_local(&mut self, ident: &Ident) {
-        self.insert_binding(ident, false, true);
-    }
-
-    fn insert_binding(&mut self, ident: &Ident, initialized: bool, block_local: bool) {
+    fn declare(&mut self, ident: &Ident, kind: BindingKind) {
         let Some(scope) = self.scopes.last_mut() else {
             return;
         };
@@ -599,7 +602,17 @@ impl Analysis {
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: ident.span,
-                message: format!("binding `{}` is already declared in this scope", ident.name),
+                message: match (previous.kind, kind) {
+                    (BindingKind::CatchVariable, _) => {
+                        ts::cannot_redeclare_catch_variable(&ident.name)
+                    }
+                    (BindingKind::Function, BindingKind::Function) => {
+                        ts::duplicate_function_implementation()
+                    }
+                    (BindingKind::Parameter | BindingKind::Function, _)
+                    | (_, BindingKind::Function) => ts::duplicate_identifier(&ident.name),
+                    _ => ts::cannot_redeclare_variable(&ident.name),
+                },
                 help: vec![
                     "rename the binding or assign to the existing `let` instead".to_string(),
                 ],
@@ -612,9 +625,9 @@ impl Analysis {
             Binding {
                 span: ident.span,
                 function_depth: self.function_depth,
-                initialized,
-                block_local,
-                parameter: false,
+                // Only a `let`, a `const` and a loop variable have to run first.
+                initialized: matches!(kind, BindingKind::Function | BindingKind::CatchVariable),
+                kind,
             },
         );
     }
@@ -628,9 +641,9 @@ impl Analysis {
                 crate::StmtKind::Let { name, .. }
                 | crate::StmtKind::Const { name, .. }
                 | crate::StmtKind::ObjectRest { name, .. } => {
-                    self.declare_block_local(name);
+                    self.declare(name, BindingKind::BlockLocal);
                 }
-                crate::StmtKind::Function { name, .. } => self.declare(name, true),
+                crate::StmtKind::Function { name, .. } => self.declare(name, BindingKind::Function),
                 _ => {}
             }
         }
@@ -661,7 +674,7 @@ impl Analysis {
         let binding = *binding;
         // Parameters initialize before the body starts, so a nested function
         // never has to wait for a body declaration to capture their slots.
-        if binding.block_local && !binding.parameter {
+        if binding.kind == BindingKind::BlockLocal {
             self.note_capture(
                 scope,
                 Ident {
@@ -707,9 +720,10 @@ impl Analysis {
         if binding.function_depth < self.function_depth {
             self.captured_locals.insert(binding.span);
         }
+        let is_parameter = binding.kind == BindingKind::Parameter;
         if binding.initialized
             || self.is_inside_function_declared_in(scope)
-            || (binding.parameter && self.is_deferred_from(binding.function_depth))
+            || (is_parameter && self.is_deferred_from(binding.function_depth))
         {
             return;
         }
@@ -717,9 +731,33 @@ impl Analysis {
         self.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             span: ident.span,
-            message: format!("cannot access `{}` before its initialization", ident.name),
-            help: vec!["move the declaration before this use, or rename the inner binding to refer to the outer one".to_string()],
-            notes: vec![(declaration, "this declaration shadows outer bindings throughout the block".to_string())],
+            message: match &self.initializing_parameter {
+                Some(parameter) if is_parameter && *parameter == ident.name => {
+                    ts::parameter_references_itself(parameter)
+                }
+                Some(parameter)
+                    if is_parameter && crate::lower_patterns::is_pattern_param(parameter) =>
+                {
+                    format!(
+                        "a destructured parameter's default cannot reference `{}`, declared after \
+                         it",
+                        ident.name
+                    )
+                }
+                Some(parameter) if is_parameter => {
+                    ts::parameter_references_later(parameter, &ident.name)
+                }
+                _ => ts::variable_used_before_declaration(&ident.name),
+            },
+            help: vec![
+                "move the declaration before this use, or rename the inner binding to refer to \
+                 the outer one"
+                    .to_string(),
+            ],
+            notes: vec![(
+                declaration,
+                "this declaration shadows outer bindings throughout the block".to_string(),
+            )],
         });
     }
 
@@ -862,8 +900,7 @@ fn scan_function_body(
             span: param.name.span,
             function_depth: out.function_depth,
             initialized: false,
-            block_local: true,
-            parameter: true,
+            kind: BindingKind::Parameter,
         });
     }
     out.scopes.push(scope);
@@ -874,12 +911,14 @@ fn scan_function_body(
     }
     if let Some(scope) = out.scopes.last_mut() {
         for binding in scope.values_mut() {
-            binding.parameter = true;
+            binding.kind = BindingKind::Parameter;
         }
     }
     for param in params {
         if let Some(default) = param.default {
+            let enclosing = out.initializing_parameter.replace(param.name.name.clone());
             visit_expr(ast, default, out)?;
+            out.initializing_parameter = enclosing;
         }
         out.initialize(&param.name);
         if let Some(statements) = ast.parameter_bindings.get(&param.name.span) {
@@ -921,16 +960,22 @@ mod tests {
 
     #[test]
     fn parameter_defaults_observe_initialization_order() {
-        for source in [
-            "function f(a: number = b, b: number = 1): void {}",
-            "function f(a: number = a): void {}",
+        for (source, message) in [
+            (
+                "function f(a: number = b, b: number = 1): void {}",
+                "Parameter 'a' cannot reference identifier 'b' declared after it.",
+            ),
+            (
+                "function f(a: number = a): void {}",
+                "Parameter 'a' cannot reference itself.",
+            ),
         ] {
             let analysis = analyze_source(source);
             assert!(
                 analysis
                     .diagnostics
                     .iter()
-                    .any(|diagnostic| diagnostic.message.contains("before its initialization")),
+                    .any(|diagnostic| diagnostic.message.contains(message)),
                 "{source}: {:?}",
                 analysis.diagnostics
             );
@@ -995,7 +1040,9 @@ mod tests {
                 analysis
                     .diagnostics
                     .iter()
-                    .any(|diagnostic| diagnostic.message.contains("before its initialization")),
+                    .any(|diagnostic| diagnostic.message.contains(
+                        "Parameter 'value' cannot reference identifier 'later' declared after it."
+                    )),
                 "{source}: {:?}",
                 analysis.diagnostics
             );

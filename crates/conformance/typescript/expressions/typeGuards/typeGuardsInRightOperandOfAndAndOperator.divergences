@@ -25,7 +25,7 @@ line 39: (z = x) // number | boolean && (typeof x === "number" // change value o
   ours: number | string | false
 
 errors:
-line 23: ours: expected `0 | boolean`, got `number | boolean` (tsc accepts)
-line 24: ours: expected `0 | boolean`, got `number | boolean` (tsc accepts)
-line 38: ours: expected `0 | string | false`, got `number | string | false` (tsc accepts)
-line 39: ours: expected `0 | string | false`, got `number | string | false` (tsc accepts)
+line 23: ours: Type 'number | boolean' is not assignable to type '0 | boolean'. (tsc accepts)
+line 24: ours: Type 'number | boolean' is not assignable to type '0 | boolean'. (tsc accepts)
+line 38: ours: Type 'number | string | false' is not assignable to type '0 | string | false'. (tsc accepts)
+line 39: ours: Type 'number | string | false' is not assignable to type '0 | string | false'. (tsc accepts)

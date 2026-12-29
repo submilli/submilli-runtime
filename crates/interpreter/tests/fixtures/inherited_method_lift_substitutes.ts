@@ -2,22 +2,25 @@
 // produced, not a table zipped from the receiver's own generics. An inherited
 // method is written in its declaring class's parameter names, so a receiver-side
 // table prints those names back at a reader who never wrote them.
-// expect-error: StringBox.put(x: string): void
-// expect-error: Flip<string, number>.set(k: number, v: string): void
-// expect-error: Pair<string, number>.set(k: string, v: number): void
+// expect-help: StringBox.put(x: string): void
+// expect-help: Flip<string, number>.set(k: number, v: string): void
+// expect-help: Pair<string, number>.set(k: string, v: number): void
 // A partially-applied base, and a two-level chain: neither is a reorder, and both
 // need the walk to know what the declaring class's parameters are bound to.
-// expect-error: Half<number>.set(k: number, v: string): void
-// expect-error: Deep.put(x: string): void
+// expect-help: Half<number>.set(k: number, v: string): void
+// expect-help: Deep.put(x: string): void
 // An override resolves at the subclass, so its own parameter names apply.
-// expect-error: Renamed.put(y: string): void
+// expect-help: Renamed.put(y: string): void
 // The universal vtable methods answer with empty bindings and must not be
 // disturbed by the substitution path.
-// expect-error: StringBox.toString(): string
+// expect-help: StringBox.toString(): string
 // The *call* route reaches a different reporting site than a bare reference, and
 // has to print the same substituted lift.
-// expect-error: method `put` expects 1 argument(s), got 0
-// expect-error: method `set` expects 2 argument(s), got 0
+// expect-error: Expected 1 arguments, but got 0.
+// expect-error: Expected 2 arguments, but got 0.
+// expect-error: method `put` must be called — a method reference is not a value
+// expect-error: method `toString` must be called — a method reference is not a value
+// expect-error: method `set` must be called — a method reference is not a value
 
 class Box<T> {
     private v: T;

@@ -4,7 +4,9 @@
 //! pass ([`super::generic::Inferer::infer_functions`]) for bodies. Codegen is a
 //! later slice (SUB-480+); this pass only typechecks.
 
+use super::diagnostics::with_fact;
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +19,7 @@ use crate::{
     Visibility,
 };
 
-use super::{Inferer, type_limit_at, type_limit_unlocated};
+use super::{EarlyRead, Inferer, type_limit_at, type_limit_unlocated};
 use crate::type_size::{TypeLimits, TypeTooLarge};
 
 use super::assignable::ImplementsFailure;
@@ -124,6 +126,45 @@ enum MemberKind {
     Method,
     Field,
     Accessor,
+}
+
+/// TypeScript's sentence for a member that redeclares an inherited one as
+/// another kind, or `None` where TypeScript accepts the redeclaration.
+fn cross_kind_message(
+    child: MemberKind,
+    parent: MemberKind,
+    name: &str,
+    child_class: &str,
+    parent_class: &str,
+) -> Option<String> {
+    match (parent, child) {
+        (MemberKind::Field, MemberKind::Method) => Some(ts::property_overridden_by_method(
+            parent_class,
+            name,
+            child_class,
+        )),
+        (MemberKind::Accessor, MemberKind::Method) => Some(ts::accessor_overridden_by_method(
+            parent_class,
+            name,
+            child_class,
+        )),
+        (MemberKind::Method, MemberKind::Accessor) => Some(ts::method_overridden_by_accessor(
+            parent_class,
+            name,
+            child_class,
+        )),
+        (MemberKind::Accessor, MemberKind::Field) => Some(ts::accessor_overridden_by_property(
+            name,
+            parent_class,
+            child_class,
+        )),
+        (MemberKind::Field, MemberKind::Accessor) => Some(ts::property_overridden_by_accessor(
+            name,
+            parent_class,
+            child_class,
+        )),
+        _ => None,
+    }
 }
 
 impl MemberKind {
@@ -385,9 +426,13 @@ impl<'a> Inferer<'a> {
                     ..
                 } => {
                     if seen_constructor {
-                        self.error(
+                        self.error_with_help(
                             *span,
-                            format!("class `{}` declares more than one constructor", name.name),
+                            ts::multiple_constructor_implementations(),
+                            vec![format!(
+                                "class `{}` declares more than one constructor",
+                                name.name
+                            )],
                         );
                         continue;
                     }
@@ -456,13 +501,14 @@ impl<'a> Inferer<'a> {
                     let first = !seen_accessor.contains(&(a_name.name.clone(), false))
                         && !seen_accessor.contains(&(a_name.name.clone(), true));
                     if !seen_accessor.insert((a_name.name.clone(), is_setter)) {
-                        self.error(
+                        self.error_with_help(
                             *span,
-                            format!(
+                            ts::duplicate_identifier(&a_name.name),
+                            vec![format!(
                                 "duplicate `{}` accessor `{}`",
                                 if is_setter { "set" } else { "get" },
                                 a_name.name
-                            ),
+                            )],
                         );
                         continue;
                     }
@@ -742,11 +788,14 @@ impl<'a> Inferer<'a> {
         }
         self.error_with_help(
             span,
-            format!(
-                "class `{class_name}` does not implement `{iface_ty}`: {}",
-                clauses.join(", ")
+            ts::class_incorrectly_implements(class_name, iface_ty),
+            with_fact(
+                format!(
+                    "class `{class_name}` does not implement `{iface_ty}`: {}",
+                    clauses.join(", ")
+                ),
+                help,
             ),
-            help,
         );
     }
 
@@ -758,12 +807,13 @@ impl<'a> Inferer<'a> {
         class: &Ident,
     ) -> bool {
         if fields.contains_key(&member.name) || methods.contains_key(&member.name) {
-            self.error(
+            self.error_with_help(
                 member.span,
-                format!(
+                ts::duplicate_identifier(&member.name),
+                vec![format!(
                     "duplicate member `{}` on class `{}`",
                     member.name, class.name
-                ),
+                )],
             );
             return true;
         }
@@ -781,25 +831,29 @@ impl<'a> Inferer<'a> {
         class: &Ident,
     ) -> bool {
         if statics.contains_key(&member.name) || static_fields.contains_key(&member.name) {
-            self.error(
+            self.error_with_help(
                 member.span,
-                format!(
+                ts::duplicate_identifier(&member.name),
+                vec![format!(
                     "duplicate static member `{}` on class `{}`",
                     member.name, class.name
-                ),
+                )],
             );
             return true;
         }
         if matches!(member.name.as_str(), "prototype" | "name" | "length") {
             self.error_with_help(
                 member.span,
-                format!(
-                    "static member `{}` conflicts with a built-in class property",
-                    member.name
-                ),
+                if member.name == "prototype" {
+                    ts::static_conflicts_with_function_property(&member.name, &class.name)
+                } else {
+                    format!(
+                        "static member `{}` conflicts with a built-in class property",
+                        member.name
+                    )
+                },
                 vec![
-                    "TypeScript reserves `prototype`, `name`, and `length` on class objects; \
-                     pick another name"
+                    "a class already has `prototype`, `name` and `length`; pick another name"
                         .to_string(),
                 ],
             );
@@ -831,15 +885,18 @@ impl<'a> Inferer<'a> {
         };
         self.error_with_help(
             member.span,
-            format!(
-                "static member `{}` cannot reference class type parameter `{g}`",
-                member.name
-            ),
-            vec![format!(
-                "a static runs without an instance, so the class's `{g}` has no binding; \
+            ts::static_member_reads_class_type_parameter(),
+            vec![
+                format!(
+                    "static member `{}` cannot reference class type parameter `{g}`",
+                    member.name
+                ),
+                format!(
+                    "a static runs without an instance, so the class's `{g}` has no binding; \
                  declare the parameter on the method itself: `static {}<{g}>(…)`",
-                member.name
-            )],
+                    member.name
+                ),
+            ],
         );
         true
     }
@@ -882,6 +939,13 @@ impl<'a> Inferer<'a> {
         // (`class Tagged<T> extends Box<T>` → args `[TypeVar(T)]`).
         // Arity/void violations surface in `resolve_class_reference` and come
         // back as `Type::Error`.
+        if let Some(name) = self.value_only_name(annot) {
+            let sentence = self.lookup_value_type(name).map(ts::not_a_constructor_type);
+            let fact =
+                format!("a class can only `extends` another class, but `{name}` is not a class");
+            self.error_with_fact(annot.span, sentence, fact, vec![]);
+            return Ok(ExtendsTarget::Unresolved);
+        }
         let ty = self.resolve_type(annot)?;
         Ok(match ty.peel() {
             Type::ClassRef { mangled, args, .. } => ExtendsTarget::Class(crate::ClassExtends {
@@ -898,20 +962,47 @@ impl<'a> Inferer<'a> {
                 None => ExtendsTarget::Unresolved,
             },
             other => {
-                let other = other.clone();
-                self.error_with_help(
-                    annot.span,
-                    format!(
-                        "a class can only `extends` another class, but `{other}` is not a class"
-                    ),
-                    vec![
-                        "to share a shape without inheritance, use `implements` with an interface"
-                            .to_string(),
-                    ],
+                let fact = format!(
+                    "a class can only `extends` another class, but `{other}` is not a class"
                 );
+                let repair =
+                    "to share a shape without inheritance, use `implements` with an interface"
+                        .to_string();
+                let sentence = self.unextendable_type_message(annot, other);
+                self.error_with_fact(annot.span, sentence, fact, vec![repair]);
                 ExtendsTarget::Unresolved
             }
         })
+    }
+
+    /// TypeScript's sentence for a class that extends `ty`, which isn't a class
+    /// here. `None` for `null` and for a built-in such as `Array` or `Object`:
+    /// TypeScript lets a class extend those.
+    fn unextendable_type_message(&self, annot: &TypeAnnotation, ty: &Type) -> Option<String> {
+        let crate::TypeAnnotationKind::Name { name, .. } = &annot.kind else {
+            return None;
+        };
+        match ty {
+            Type::Null | Type::Uint8Array => None,
+            Type::Array(_) if name.name == "Array" => None,
+            Type::InterfaceRef { mangled, name, .. } => {
+                (!crate::mangle::is_builtin(mangled)).then(|| {
+                    ts::cannot_extend_interface(crate::lower_local_types::display_type_name(name))
+                })
+            }
+            Type::String | Type::Number | Type::Boolean => {
+                Some(ts::cannot_extend_primitive(&name.name))
+            }
+            Type::NumberEnum { .. } | Type::StringEnum { .. } => {
+                Some(ts::not_a_constructor_type(format!(
+                    "typeof {}",
+                    crate::lower_local_types::display_type_name(&name.name)
+                )))
+            }
+            _ => Some(ts::type_used_as_value(
+                crate::lower_local_types::display_type_name(&name.name),
+            )),
+        }
     }
 
     /// Resolve each `implements` target to its `Type`. Targets other than an
@@ -929,10 +1020,21 @@ impl<'a> Inferer<'a> {
                 Type::InterfaceRef { .. } | Type::Object { .. } | Type::Error => out.push(ty),
                 other => {
                     let other = other.clone();
-                    self.error_with_help(
+                    // tsc implements a class's public shape.
+                    let sentence = (!matches!(other, Type::ClassRef { .. }))
+                        .then(ts::class_implements_non_object);
+                    self.error_with_fact(
                         annot.span,
-                        format!("a class can only `implements` an interface or object type, but `{other}` is neither"),
-                        vec!["`extends` a class for inheritance; `implements` lists interfaces and object types".to_string()],
+                        sentence,
+                        format!(
+                            "a class can only `implements` an interface or object type, but \
+                             `{other}` is neither"
+                        ),
+                        vec![
+                            "`extends` a class for inheritance; `implements` lists interfaces \
+                             and object types"
+                                .to_string(),
+                        ],
                     );
                     out.push(Type::Error);
                 }
@@ -998,16 +1100,12 @@ impl<'a> Inferer<'a> {
             self.type_size_checkpoint(Some(*ext_span))?;
             if cyclic {
                 self.invalid_class_hierarchies.insert(start);
-                self.error_with_help(
-                    *ext_span,
-                    format!(
+                self.error_with_help(*ext_span, ts::circular_base(class_name), vec![format!(
                         "circular inheritance: class `{class_name}` is part of an `extends` cycle"
                     ),
-                    vec![
                         "classes form a single-inheritance tree; break the cycle so no class is its own ancestor"
                             .to_string(),
-                    ],
-                );
+                    ]);
             }
         }
 
@@ -1293,13 +1391,22 @@ impl<'a> Inferer<'a> {
         }
         let owner_name = self.class_name_of(&owner);
         let (child, parent) = (member.kind.noun(), inherited_kind.noun());
-        self.error_with_help(
+        let redeclared = format!(
+            "`{}` redeclares an inherited {parent} as {} {child}",
+            member.name,
+            member.kind.article()
+        );
+        let sentence = cross_kind_message(
+            member.kind,
+            inherited_kind,
+            &member.name,
+            &self.class_name_of(&member.child_class),
+            &owner_name,
+        );
+        self.error_with_fact(
             member.span,
-            format!(
-                "`{}` redeclares an inherited {parent} as {} {child}",
-                member.name,
-                member.kind.article()
-            ),
+            sentence,
+            redeclared,
             vec![
                 format!("inherited: {parent} `{}` on `{owner_name}`", member.name),
                 format!(
@@ -1343,8 +1450,13 @@ impl<'a> Inferer<'a> {
         if !super::assignable(&child_fn, &inherited.ty, self.resolver()) {
             self.error_with_help(
                 member.span,
-                format!("method `{name}` is not compatible with the inherited optional method"),
+                ts::incompatible_override(
+                    name,
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
+                ),
                 vec![
+                    format!("method `{name}` is not compatible with the inherited optional method"),
                     format!("inherited: {}", inherited.ty),
                     format!("override:  {child_fn}"),
                     format!("give `{name}` a type assignable to `{}`", inherited.ty),
@@ -1359,10 +1471,14 @@ impl<'a> Inferer<'a> {
             let expected = visibility_keyword(inherited.visibility);
             self.error_with_help(
                 member.span,
-                format!("override of optional method `{name}` changes its visibility"),
-                vec![format!(
-                    "declare `{name}` {expected}, as the inherited method is"
-                )],
+                ts::class_incorrectly_extends(
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
+                ),
+                vec![
+                    format!("override of optional method `{name}` changes its visibility"),
+                    format!("declare `{name}` {expected}, as the inherited method is"),
+                ],
             );
         }
         Ok(())
@@ -1397,11 +1513,16 @@ impl<'a> Inferer<'a> {
                 .unwrap_or(member.span);
             self.error_with_help(
                 span,
-                format!(
-                    "accessor `{}` is not compatible with the inherited accessor",
-                    cmp.accessor
+                ts::incompatible_override(
+                    &member.name,
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
                 ),
                 vec![
+                    format!(
+                        "accessor `{}` is not compatible with the inherited accessor",
+                        cmp.accessor
+                    ),
                     format!("inherited:  {}", cmp.inherited),
                     format!("redeclared: {}", cmp.redeclared),
                     format!(
@@ -1544,11 +1665,16 @@ impl<'a> Inferer<'a> {
         if drops_inherited_value || !super::assignable(&child_fn, &parent_fn, self.resolver()) {
             self.error_with_help(
                 member.span,
-                format!(
-                    "override of method `{}` is not compatible with the inherited signature",
-                    member.name
+                ts::incompatible_override(
+                    &member.name,
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
                 ),
                 vec![
+                    format!(
+                        "override of method `{}` is not compatible with the inherited signature",
+                        member.name
+                    ),
                     format!("inherited: {parent_fn}"),
                     format!("override:  {child_fn}"),
                 ]
@@ -1584,14 +1710,21 @@ impl<'a> Inferer<'a> {
         if child_field.method && !parent_field.method {
             self.error_with_help(
                 member.span,
-                format!(
-                    "`{}` redeclares an inherited property as an optional method",
-                    member.name
+                ts::property_overridden_by_method(
+                    self.parent_name_of(&member.child_class),
+                    &member.name,
+                    self.class_name_of(&member.child_class),
                 ),
-                vec![format!(
-                    "declare `{0}` as a property (`{0}?: (...) => T`), or rename it",
-                    member.name
-                )],
+                vec![
+                    format!(
+                        "`{}` redeclares an inherited property as an optional method",
+                        member.name
+                    ),
+                    format!(
+                        "declare `{0}` as a property (`{0}?: (...) => T`), or rename it",
+                        member.name
+                    ),
+                ],
             );
             return Ok(());
         }
@@ -1603,11 +1736,16 @@ impl<'a> Inferer<'a> {
         if !super::assignable(&child_ty, &parent_ty, self.resolver()) {
             self.error_with_help(
                 member.span,
-                format!(
-                    "field `{}` is not compatible with the inherited declaration",
-                    member.name
+                ts::incompatible_override(
+                    &member.name,
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
                 ),
                 vec![
+                    format!(
+                        "field `{}` is not compatible with the inherited declaration",
+                        member.name
+                    ),
                     format!("inherited:  {}: {parent_ty}", member.name),
                     format!("redeclared: {}: {child_ty}", member.name),
                     format!(
@@ -1626,17 +1764,22 @@ impl<'a> Inferer<'a> {
             && !self.local_class_mangles.contains(&parent_class)
         {
             let owner = self.class_name_of(&parent_class);
-            self.error_with_help(
-                member.span,
-                format!(
-                    "field `{}` redeclares a field that is private to another module",
-                    member.name
-                ),
-                vec![format!(
-                    "the two would share one storage slot, so this would alias state \
-                     `{owner}` encapsulates — rename the field"
-                )],
+            let fact = format!(
+                "field `{}` redeclares a field that is private to another module",
+                member.name
             );
+            let repair = format!(
+                "the two would share one storage slot, so this would alias state \
+                 `{owner}` encapsulates — rename the field"
+            );
+            // TypeScript doesn't see a built-in class's internal state.
+            let sentence = (!crate::mangle::is_prelude_symbol(&parent_class)).then(|| {
+                ts::class_incorrectly_extends(
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
+                )
+            });
+            self.error_with_fact(member.span, sentence, fact, vec![repair]);
             return Ok(());
         }
 
@@ -1644,11 +1787,15 @@ impl<'a> Inferer<'a> {
             let inherited = visibility_keyword(parent_field.visibility);
             self.error_with_help(
                 member.span,
-                format!(
-                    "field `{}` redeclares an inherited field at a different visibility",
-                    member.name
+                ts::class_incorrectly_extends(
+                    self.class_name_of(&member.child_class),
+                    self.parent_name_of(&member.child_class),
                 ),
                 vec![
+                    format!(
+                        "field `{}` redeclares an inherited field at a different visibility",
+                        member.name
+                    ),
                     format!("inherited:  {inherited} {}", member.name),
                     format!(
                         "redeclared: {} {}",
@@ -2847,9 +2994,15 @@ impl<'a> Inferer<'a> {
             .map(Box::new)
     }
 
-    fn class_name_of(&mut self, mangled: &MangledName) -> String {
+    fn class_name_of(&self, mangled: &MangledName) -> String {
         self.class_by_mangled(mangled)
             .map_or_else(|| mangled.to_string(), |sym| sym.name.clone())
+    }
+
+    /// The name of the class `mangled` extends, as its `extends` clause gives it.
+    fn parent_name_of(&self, mangled: &MangledName) -> String {
+        self.class_parent(mangled)
+            .map_or_else(|| mangled.to_string(), |parent| self.class_name_of(&parent))
     }
 
     /// The class's own type parameters as fresh opaque [`Type::GenericParam`]s,
@@ -3092,10 +3245,10 @@ impl<'a> Inferer<'a> {
         };
         self.error_with_help(
             name.span,
-            format!(
-                "`{}` is a static member of `{class_display}` — access it on the \
-                 class, not an instance",
-                name.name,
+            ts::did_you_mean_static_member(
+                &name.name,
+                &class_display,
+                format!("{class_name}.{}", name.name),
             ),
             vec![format!("write `{class_name}.{}`", name.name)],
         );
@@ -3144,7 +3297,7 @@ impl<'a> Inferer<'a> {
                 let help = self.interface_member_miss_help(receiver_ty, &name.name);
                 self.error_with_help(
                     name.span,
-                    format!("field `{}` does not exist on `{receiver_ty}`", name.name),
+                    self.property_does_not_exist(receiver_ty, &name.name),
                     help,
                 );
             }
@@ -3172,14 +3325,14 @@ impl<'a> Inferer<'a> {
             (Some(_), None) => {
                 self.error_with_help(
                     name.span,
-                    format!(
-                        "cannot assign to read-only accessor `{}` on `{receiver_ty}`",
-                        name.name,
-                    ),
-                    vec![format!(
-                        "add a `set {}(v: T)` accessor to write it",
-                        name.name
-                    )],
+                    ts::read_only_property(&name.name),
+                    vec![
+                        format!(
+                            "cannot assign to read-only accessor `{}` on `{receiver_ty}`",
+                            name.name,
+                        ),
+                        format!("add a `set {}(v: T)` accessor to write it", name.name),
+                    ],
                 );
                 return Ok(None);
             }
@@ -3188,11 +3341,12 @@ impl<'a> Inferer<'a> {
         if field.readonly && !self.readonly_write_allowed(receiver, &decl_mangled)? {
             self.error_with_help(
                 name.span,
-                format!(
-                    "cannot assign to readonly field `{}` on `{receiver_ty}`",
-                    name.name,
-                ),
+                ts::read_only_property(&name.name),
                 vec![
+                    format!(
+                        "cannot assign to readonly field `{}` on `{receiver_ty}`",
+                        name.name,
+                    ),
                     "a `readonly` field is writable only in the constructor of its declaring class"
                         .to_string(),
                 ],
@@ -3543,8 +3697,11 @@ impl<'a> Inferer<'a> {
             {
                 self.error_with_help(
                     span,
-                    "`super(...)` requires a parent class".to_string(),
-                    vec!["only a class with an `extends` clause can call `super(...)`".to_string()],
+                    ts::super_outside_derived_class(),
+                    vec![
+                        "`super(...)` requires a parent class".to_string(),
+                        "only a class with an `extends` clause can call `super(...)`".to_string(),
+                    ],
                 );
             }
             let outer = std::mem::replace(&mut self.in_super_arguments, true);
@@ -3582,8 +3739,11 @@ impl<'a> Inferer<'a> {
         if !self.in_constructor {
             self.error_with_help(
                 span,
-                "`super(...)` is only valid inside a constructor".to_string(),
-                vec!["call the parent constructor from this class's `constructor`".to_string()],
+                ts::super_call_outside_constructor(),
+                vec![
+                    "`super(...)` is only valid inside a constructor".to_string(),
+                    "call the parent constructor from this class's `constructor`".to_string(),
+                ],
             );
             return;
         }
@@ -3597,8 +3757,12 @@ impl<'a> Inferer<'a> {
             // neither counts toward `super_seen` nor ends the window before it.
             self.error_with_help(
                 span,
-                "`super(...)` can't be called from a function nested in a constructor".to_string(),
-                vec!["call the parent constructor directly in the `constructor` body".to_string()],
+                ts::super_call_outside_constructor(),
+                vec![
+                    "`super(...)` can't be called from a function nested in a constructor"
+                        .to_string(),
+                    "call the parent constructor directly in the `constructor` body".to_string(),
+                ],
             );
             return;
         }
@@ -3622,32 +3786,44 @@ impl<'a> Inferer<'a> {
     /// nothing stops the parent's constructor, or the handler, calling it
     /// early. A function expression is skipped: it clears `current_class`
     /// because its `this` is its own, and `super` in it is a parse error.
-    pub(super) fn note_read_before_super(&mut self, span: Span) {
+    pub(super) fn note_read_before_super(&mut self, span: Span, reads_super_member: bool) {
         if !self.in_constructor || self.current_super.is_none() || self.current_class.is_none() {
             return;
         }
-        if self.in_super_arguments {
-            self.error_with_help(
-                span,
-                "the arguments of `super(...)` can't read `this` or a `super` member".to_string(),
-                vec!["compute the argument from the constructor's parameters".to_string()],
-            );
-            return;
-        }
-        if self.in_super_handler {
-            self.error_with_help(
-                span,
-                "a `catch` or `finally` around `super(...)` can't read `this` or a `super` member"
-                    .to_string(),
-                vec![
-                    "it also runs when `super(...)` throws, before the instance is built"
-                        .to_string(),
-                ],
-            );
+        let reported = if self.in_super_arguments {
+            Some((
+                "the arguments of `super(...)` can't read `this` or a `super` member",
+                "compute the argument from the constructor's parameters",
+            ))
+        } else if self.in_super_handler {
+            Some((
+                "a `catch` or `finally` around `super(...)` can't read `this` or a `super` \
+                 member",
+                "it also runs when `super(...)` throws, before the instance is built",
+            ))
+        } else {
+            None
+        };
+        if let Some((fact, repair)) = reported {
+            // tsc accepts the read in a nested function, which runs later as
+            // far as it knows.
+            let sentence = (!self.in_nested_function).then(|| {
+                if reads_super_member {
+                    ts::super_property_before_super()
+                } else {
+                    ts::this_before_super()
+                }
+            });
+            self.error_with_fact(span, sentence, fact.to_string(), vec![repair.to_string()]);
             return;
         }
         if !self.super_seen {
-            self.read_before_super = true;
+            let read = if self.in_nested_function {
+                EarlyRead::InNestedFunction
+            } else {
+                EarlyRead::Direct
+            };
+            self.read_before_super = self.read_before_super.max(Some(read));
         }
     }
 
@@ -3688,7 +3864,7 @@ impl<'a> Inferer<'a> {
         }
         self.error_with_help(
             span,
-            format!("property `{}` is used before its initialization", name.name),
+            ts::property_used_before_initialization(&name.name),
             vec![
                 format!(
                     "field initializers run in declaration order, before the constructor \
@@ -3712,7 +3888,7 @@ impl<'a> Inferer<'a> {
                     .try_expr(*callee)
                     .map_err(super::arena_failure)?
                     .kind,
-                crate::ExprKind::Super
+                crate::ExprKind::Super { .. }
             )),
             _ => Ok(false),
         }
@@ -3724,13 +3900,12 @@ impl<'a> Inferer<'a> {
         if self.super_seen {
             self.error(span, "`super(...)` may only be called once".to_string());
         }
-        if self.read_before_super {
-            self.error_with_help(
-                span,
-                "`super(...)` must be called before accessing `this` or a `super` member"
-                    .to_string(),
-                vec!["move the `super(...)` call to the top of the constructor".to_string()],
-            );
+        if let Some(read) = self.read_before_super {
+            let fact = "`super(...)` must be called before accessing `this` or a `super` member"
+                .to_string();
+            let repair = "move the `super(...)` call to the top of the constructor".to_string();
+            let sentence = matches!(read, EarlyRead::Direct).then(ts::this_before_super);
+            self.error_with_fact(span, sentence, fact, vec![repair]);
         }
         self.super_seen = true;
     }
@@ -3744,13 +3919,24 @@ impl<'a> Inferer<'a> {
         args: Vec<crate::ExprId>,
         span: Span,
     ) -> Result<(crate::TypedExprKind, Type), CompilerFailure> {
-        self.note_read_before_super(span);
+        self.note_read_before_super(span, true);
         let Some(parent) = self.current_super.clone() else {
-            if !self.current_class_inherits_unresolved_parent() {
+            let in_derived_static = self.current_static.as_ref().is_some_and(|(class, _)| {
+                self.lookup_named_type(class)
+                    .is_some_and(|sym| self.class_parent(&sym.mangled_name).is_some())
+            });
+            if in_derived_static {
                 self.error_with_help(
                     span,
-                    "`super.method(...)` is only valid inside a subclass".to_string(),
+                    "`super.method(...)` is not supported in a static member".to_string(),
+                    vec![format!("name the parent class: `Parent.{}(…)`", name.name)],
+                );
+            } else if !self.current_class_inherits_unresolved_parent() {
+                self.error_with_help(
+                    span,
+                    ts::super_outside_derived_class(),
                     vec![
+                        "`super.method(...)` is only valid inside a subclass".to_string(),
                         "only a class with an `extends` clause can call `super.method(...)`"
                             .to_string(),
                     ],
@@ -3764,9 +3950,16 @@ impl<'a> Inferer<'a> {
         let Some(resolved) = self.class_method_in_chain(&parent.parent, &parent.args, &name.name)
         else {
             if !self.inherits_unresolved_parent(&parent.parent) {
-                self.error(
+                let parent_ty = Type::class_ref(
+                    crate::Package(self.package_name.to_string()),
+                    self.class_name_of(&parent.parent),
+                    parent.parent.clone(),
+                    parent.args.clone(),
+                );
+                self.error_with_help(
                     span,
-                    format!("no method `{}` on the parent class", name.name),
+                    self.property_does_not_exist(&parent_ty, &name.name),
+                    vec![format!("no method `{}` on the parent class", name.name)],
                 );
             }
             for arg in &args {
@@ -3783,8 +3976,11 @@ impl<'a> Inferer<'a> {
         if sig.optional {
             self.error_with_help(
                 name.span,
-                format!("method `{}` may be undefined", name.name),
-                vec!["check the optional method before invoking it".into()],
+                ts::invokes_possibly_undefined(),
+                vec![
+                    format!("method `{}` may be undefined", name.name),
+                    "check the optional method before invoking it".into(),
+                ],
             );
         }
         if !sig.generics.is_empty() {
@@ -4237,12 +4433,17 @@ impl<'a> Inferer<'a> {
                     {
                         let span = self.ast.try_expr(expr).map_err(super::arena_failure)?.span;
                         self.drop_contextual_mismatch(span, &body_ty, &value_ty);
-                        self.error(
+                        self.error_with_help(
                             span,
-                            format!(
+                            self.mismatch_message(
+                                super::mismatch::MismatchSite::Assignment,
+                                &body_ty,
+                                &value_ty,
+                            ),
+                            vec![format!(
                                 "field `{}` initializer is `{value_ty}`, expected `{}`",
                                 name.name, sig.ty
-                            ),
+                            )],
                         );
                     }
                     Ok::<_, CompilerFailure>(typed)
@@ -4328,7 +4529,7 @@ impl<'a> Inferer<'a> {
 
         let prev_in_ctor = std::mem::replace(&mut self.in_constructor, true);
         let prev_super_seen = std::mem::replace(&mut self.super_seen, false);
-        let prev_read_before = std::mem::replace(&mut self.read_before_super, false);
+        let prev_read_before = self.read_before_super.take();
         let prev_nested = std::mem::replace(&mut self.in_nested_function, false);
         // A constructor returns no value; a bare `return;` is fine.
         let prev_return = self.current_return.replace(Type::Void);
@@ -4356,8 +4557,9 @@ impl<'a> Inferer<'a> {
                 )?;
             self.error_with_help(
                 ctor_span,
-                "a subclass constructor must call `super(...)`".to_string(),
+                ts::constructor_without_super_call(),
                 vec![
+                    "a subclass constructor must call `super(...)`".to_string(),
                     "call the parent constructor with `super(...)` before using `this`".to_string(),
                 ],
             );
@@ -5380,7 +5582,7 @@ mod tests {
             .iter()
             .filter(|d| {
                 d.message
-                    .contains("is not compatible with the inherited accessor")
+                    == "Property 'p' in type 'Sub' is not assignable to the same property in base type 'Base'."
             })
             .collect();
         assert_eq!(
@@ -5390,7 +5592,7 @@ mod tests {
             diags.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
         assert!(
-            reported[0].message.contains("`set p`"),
+            reported[0].help.iter().any(|h| h.contains("`set p`")),
             "names the setter: {}",
             reported[0].message
         );
@@ -5423,7 +5625,7 @@ mod tests {
             .iter()
             .filter(|d| {
                 d.message
-                    .contains("is not compatible with the inherited accessor")
+                    == "Property 'p' in type 'Sub' is not assignable to the same property in base type 'Base'."
             })
             .map(|d| spanned(source, d))
             .collect();
@@ -5500,7 +5702,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate static member `f`")),
+                .any(|d| d.message.contains("Duplicate identifier 'f'.")),
             "got: {diags:?}"
         );
     }
@@ -5511,7 +5713,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("static member `id` cannot reference class type parameter `T`")),
+                .contains("Static members cannot reference class type parameters.")),
             "got: {diags:?}"
         );
     }
@@ -5536,14 +5738,14 @@ mod tests {
         assert_eq!(errors.len(), 4, "{errors:?}");
         let arity: Vec<_> = errors
             .iter()
-            .filter(|d| d.message.contains("argument(s)"))
+            .filter(|d| d.message.contains(" arguments, but got "))
             .collect();
         assert_eq!(arity.len(), 3, "{errors:?}");
         assert!(arity.iter().all(|d| !d.help.is_empty()), "{errors:?}");
         assert!(
             arity
                 .iter()
-                .filter(|d| d.message.contains("constructor"))
+                .filter(|d| d.help.iter().any(|h| h.contains("Point(")))
                 .all(|d| d
                     .help
                     .iter()
@@ -5641,7 +5843,9 @@ mod tests {
         );
         let (_, diags) = run(&src);
         assert!(
-            diags.iter().any(|d| d.message.contains("must call `super")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Constructors for derived classes must contain a 'super' call.")),
             "expected a missing-super diagnostic, got: {diags:?}"
         );
     }
@@ -5663,7 +5867,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("before accessing `this`")),
+                .any(|d| d.message.contains("'super' must be called before accessing 'this' in the constructor of a derived class.")),
             "expected a read-before-super diagnostic, got: {diags:?}"
         );
     }
@@ -5679,9 +5883,9 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("only valid inside a subclass")),
+            diags.iter().any(|d| d
+                .message
+                .contains("'super' can only be referenced in a derived class.")),
             "expected a super-outside-subclass diagnostic, got: {diags:?}"
         );
     }
@@ -5698,7 +5902,9 @@ mod tests {
         );
         let (_, diags) = run(&src);
         assert!(
-            diags.iter().any(|d| d.message.contains("no method `nope`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Property 'nope' does not exist on type 'Animal'.")),
             "expected an unknown-super-method diagnostic, got: {diags:?}"
         );
     }
@@ -5764,7 +5970,9 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags.iter().any(|d| d.message.contains("readonly")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Cannot assign to 'value' because it is a read-only property.")),
             "expected a readonly diagnostic, got: {diags:?}"
         );
     }
@@ -5777,7 +5985,7 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags.iter().any(|d| d.message.contains("override")),
+            diags.iter().any(|d| d.message.contains("Property 'value' in type 'Sub' is not assignable to the same property in base type 'Base'.")),
             "expected an override diagnostic, got: {diags:?}"
         );
     }
@@ -5790,9 +5998,9 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("circular inheritance")),
+            diags.iter().any(|d| d
+                .message
+                .contains("is referenced directly or indirectly in its own base expression.")),
             "expected a cycle diagnostic, got: {diags:?}"
         );
     }
@@ -5805,9 +6013,9 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("can only `extends` another class")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Cannot extend an interface 'Shape'. Did you mean 'implements'?")),
             "expected an extends-non-class diagnostic, got: {diags:?}"
         );
     }
@@ -5833,7 +6041,7 @@ mod tests {
             "only the `extends` clause itself should be reported, got: {diags:?}"
         );
         assert!(
-            diags[0].message.contains("unknown type `Nope`"),
+            diags[0].message.contains("Cannot find name 'Nope'."),
             "got: {diags:?}"
         );
     }
@@ -5847,9 +6055,9 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `number`, got `string`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Type 'string' is not assignable to type 'number'.")),
             "an error unrelated to inheritance must survive, got: {diags:?}"
         );
         assert!(
@@ -5886,8 +6094,8 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "unknown type `Nope`",
-                "class `Base` used before its declaration"
+                "Cannot find name 'Nope'.",
+                "Class 'Base' used before its declaration."
             ],
             "conformance is checked after every signature binds, so declaration \
              order must not resurrect the cascade"
@@ -5903,10 +6111,12 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("does not implement")
-                    && d.message.contains("missing member `name`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Class 'Sub' incorrectly implements interface 'Named'.")
+                && d.help
+                    .iter()
+                    .any(|line| line.contains("missing member `name`"))),
             "deferring the check must not silence a genuinely unsatisfied \
              interface, got: {diags:?}"
         );
@@ -5923,7 +6133,7 @@ mod tests {
         let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(
             messages,
-            ["class `Base` used before its declaration"],
+            ["Class 'Base' used before its declaration."],
             "only the order is wrong; the interface is satisfied"
         );
     }
@@ -5936,9 +6146,9 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("field `nope` does not exist on `Sub`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Property 'nope' does not exist on type 'Sub'.")),
             "a known parent chain still knows what is missing, got: {diags:?}"
         );
     }
@@ -5952,12 +6162,14 @@ mod tests {
         let (_, diags) = run(src);
         let diag = diags
             .iter()
-            .find(|d| d.message.contains("does not implement"))
+            .find(|d| d.message.contains("incorrectly implements interface"))
             .unwrap_or_else(|| panic!("expected an implements diagnostic, got: {diags:?}"));
         assert!(
-            diag.message.contains("missing member `name`"),
-            "expected the message to name the missing member, got: {}",
-            diag.message
+            diag.help
+                .iter()
+                .any(|h| h.contains("missing member `name`")),
+            "expected the help to name the missing member, got: {:?}",
+            diag.help
         );
         assert!(
             diag.help.iter().any(|h| h.contains("interface Named")),
@@ -5977,13 +6189,14 @@ mod tests {
         let (_, diags) = run(src);
         let diag = diags
             .iter()
-            .find(|d| d.message.contains("does not implement"))
+            .find(|d| d.message.contains("incorrectly implements interface"))
             .unwrap_or_else(|| panic!("expected an implements diagnostic, got: {diags:?}"));
         assert!(
-            diag.message
-                .contains("member `name` has an incompatible signature"),
-            "expected the message to flag the incompatible member, got: {}",
-            diag.message
+            diag.help
+                .iter()
+                .any(|h| h.contains("member `name` has an incompatible signature")),
+            "expected the help to flag the incompatible member, got: {:?}",
+            diag.help
         );
         assert!(
             diag.help.iter().any(|h| h.contains("Bad.name")),
@@ -6003,11 +6216,12 @@ mod tests {
         "#;
         let (_, diags) = run(src);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("does not implement")
-                    && d.message
-                        .contains("member `greet` has an incompatible signature")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Class 'Bad' incorrectly implements interface 'Greeter'.")
+                && d.help
+                    .iter()
+                    .any(|line| line.contains("`greet` has an incompatible signature"))),
             "expected a wrong-arity implements diagnostic, got: {diags:?}"
         );
     }

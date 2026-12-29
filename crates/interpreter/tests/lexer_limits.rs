@@ -10,7 +10,7 @@ fn invalid_source_has_a_bounded_diagnostic_set_and_recovery_is_healthy() {
         error
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.message.contains("unexpected character"))
+            .filter(|diagnostic| diagnostic.message == "Invalid character.")
             .count(),
         20
     );

@@ -4,4 +4,4 @@ errors:
 line 11: tsc TS2300: Duplicate identifier '"1"'. (we accept)
 line 17: tsc TS2300: Duplicate identifier '"1"'. (we accept)
 line 20: tsc TS2300: Duplicate identifier '"1"'. (we accept)
-line 6: ours: property `1.0` has no initializer and is not assigned in the constructor (tsc accepts)
+line 6: ours: Property '1.0' has no initializer and is not definitely assigned in the constructor. (tsc accepts)

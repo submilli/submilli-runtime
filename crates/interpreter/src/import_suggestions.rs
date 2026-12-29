@@ -38,8 +38,8 @@ impl ImportSuggestions {
         }
     }
 
-    /// These are the compiler's unresolved-name diagnostics, not arbitrary
-    /// backtick-quoted names (which also occur in unrelated errors).
+    /// Only the compiler's unresolved-name diagnostics count: other errors also
+    /// quote names.
     pub fn needed(diagnostics: &[Diagnostic]) -> bool {
         diagnostics
             .iter()
@@ -48,22 +48,22 @@ impl ImportSuggestions {
 
     pub fn enrich(&self, source: &str, diagnostics: &mut [Diagnostic]) {
         for diagnostic in diagnostics {
-            let Some((name, is_type)) = unresolved_name(diagnostic) else {
+            let Some(name) = unresolved_name(diagnostic) else {
                 continue;
             };
-            let namespace = !is_type
-                && source
-                    .get(diagnostic.span.end as usize..)
-                    .is_some_and(|rest| {
-                        let rest = rest.trim_start();
-                        rest.starts_with('.') || rest.starts_with("?.")
-                    });
+            let after = source
+                .get(diagnostic.span.end as usize..)
+                .unwrap_or_default()
+                .trim_start();
+            let namespace = after.starts_with('.') || after.starts_with("?.");
             let namespaces = namespace.then(|| self.namespaces.get(name)).flatten();
-            let exports = if is_type {
-                self.types.get(name)
-            } else {
-                self.values.get(name)
-            };
+            // The sentence is the same for a missing value and a missing type.
+            // A called name is a value.
+            let exports = self.values.get(name).or_else(|| {
+                (!after.starts_with('('))
+                    .then(|| self.types.get(name))
+                    .flatten()
+            });
             let mut help = Vec::new();
             if let Some(packages) = namespaces {
                 for package in packages {
@@ -80,17 +80,15 @@ impl ImportSuggestions {
     }
 }
 
-fn unresolved_name(diagnostic: &Diagnostic) -> Option<(&str, bool)> {
+/// The name of a "Cannot find name 'x'." error, with or without the "Did you
+/// mean" that can follow it.
+fn unresolved_name(diagnostic: &Diagnostic) -> Option<&str> {
     if diagnostic.severity != Severity::Error {
         return None;
     }
-    let (rest, is_type) =
-        if let Some(rest) = diagnostic.message.strip_prefix("unresolved identifier `") {
-            (rest, false)
-        } else {
-            (diagnostic.message.strip_prefix("unknown type `")?, true)
-        };
-    Some((rest.strip_suffix('`')?, is_type))
+    let rest = diagnostic.message.strip_prefix("Cannot find name '")?;
+    let (name, end) = rest.split_once('\'')?;
+    (end == "." || end.starts_with(". Did you mean")).then_some(name)
 }
 
 pub(crate) fn named_import_help(name: &str, package: &str) -> String {
@@ -104,6 +102,7 @@ pub(crate) fn namespace_import_help(name: &str, package: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::typescript_messages as ts;
     use crate::{FileId, Span};
 
     fn unresolved(name: &str, source: &str) -> Diagnostic {
@@ -111,7 +110,7 @@ mod tests {
         Diagnostic {
             severity: Severity::Error,
             span: Span::new(FileId(0), start, start + name.len() as u32).unwrap(),
-            message: format!("unresolved identifier `{name}`"),
+            message: ts::cannot_find_name(name),
             help: Vec::new(),
             notes: Vec::new(),
         }
@@ -162,12 +161,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_import_hints_cover_types_and_names_with_a_suggestion() {
+        let mut suggestions = ImportSuggestions::default();
+        suggestions.add_package(&crate::stdlib::http::package_declaration());
+        let source = "let r: Response;";
+        let mut diagnostic = unresolved("Response", source);
+        diagnostic.message = ts::cannot_find_name_did_you_mean("Response", "Respond");
+        let mut diagnostics = vec![diagnostic];
+        suggestions.enrich(source, &mut diagnostics);
+        assert_eq!(
+            diagnostics[0].help,
+            vec![named_import_help("Response", "submilli:http")]
+        );
+
+        let source = "Response()";
+        let mut diagnostics = vec![unresolved("Response", source)];
+        suggestions.enrich(source, &mut diagnostics);
+        assert!(diagnostics[0].help.is_empty());
+    }
+
+    #[test]
     fn unrelated_errors_and_warnings_do_not_trigger_import_lookup() {
         let mut diagnostic = unresolved("v4", "v4");
         diagnostic.severity = Severity::Warning;
         assert!(!ImportSuggestions::needed(&[diagnostic.clone()]));
         diagnostic.severity = Severity::Error;
-        diagnostic.message = "cannot assign `v4`".into();
+        diagnostic.message = "Cannot assign to 'v4' because it is a constant.".into();
         assert!(!ImportSuggestions::needed(&[diagnostic]));
     }
 }

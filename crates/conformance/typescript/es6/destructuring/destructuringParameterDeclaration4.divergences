@@ -5,4 +5,4 @@ line 25: [1, 2, "string"]
   ours: number[]
 
 errors:
-line 12: ours: rest parameter `x` type must be an array, got `[number, number, string]` (tsc accepts)
+line 12: ours: A rest parameter must be of an array type. (tsc accepts)

@@ -2,7 +2,8 @@
 // a ternary branch — undoes a narrowing on its target, since it may have run,
 // but does not narrow the target itself. TypeScript's type here is
 // `number | null` too (TS18047).
-// expect-error: `+` not defined for `number | null` and `number`
+// expect-error: 'x' is possibly 'null'.
+// expect-help: `+` not defined for `number | null` and `number`
 
 function f(c: boolean): number {
   let x: number | null = 1;

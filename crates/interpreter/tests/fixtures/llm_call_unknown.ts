@@ -8,8 +8,8 @@
 //
 // Two gates would each catch this — the cast gate and the schema gate — and the
 // diagnostic points at the two honest alternatives rather than only refusing.
-// expect-error: `llm.call<unknown>` would not verify anything
-// expect-error: name the shape you expect
+// expect-error: `llm.call<unknown>` would not verify anything: `unknown` admits every value, so no runtime check is possible and its JSON Schema could only be `{}`, which constrains the model to nothing
+// expect-help: name the shape you expect
 import llm from "submilli:llm";
 
 function main(): void {

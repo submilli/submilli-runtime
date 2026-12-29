@@ -3,7 +3,7 @@ class Child extends Base { value: number = 2; }
 function main(): void {
   const child = new Child();
   const base: Base = child;
-  const record: Record<string, number | null> = child;
+  const record = child as unknown as Record<string, number | null>;
   base.value = null;
   const key: string = "value";
   let caught = false;

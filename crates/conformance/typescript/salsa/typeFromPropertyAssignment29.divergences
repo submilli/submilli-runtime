@@ -73,13 +73,13 @@ line 42: ExpandoMerge
   ours: (arg0: number) => number
 
 errors:
-line 7: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 8: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 11: ours: cannot read field `prop` on non-object type `(arg0: number) => string` (tsc accepts)
-line 16: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 17: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 18: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 21: ours: cannot read field `prop` on non-object type `(arg0: number) => string` (tsc accepts)
-line 24: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 25: ours: cannot assign to field of `(arg0: number) => string` (tsc accepts)
-line 42: ours: cannot assign to field of `(arg0: number) => number` (tsc accepts)
+line 7: ours: Property 'prop' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 8: ours: Property 'm' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 11: ours: Property 'prop' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 16: ours: Property 'prop' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 17: ours: Property 'prop' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 18: ours: Property 'm' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 21: ours: Property 'prop' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 24: ours: Property 'prop' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 25: ours: Property 'm' does not exist on type '(arg0: number) => string'. (tsc accepts)
+line 42: ours: Property 'p1' does not exist on type '(arg0: number) => number'. (tsc accepts)

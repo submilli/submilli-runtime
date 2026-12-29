@@ -1,8 +1,10 @@
-// expect-error: method `scale` expects 1 argument(s), got 2
-// expect-error: method `scale` expects 1 argument(s), got 0
-// expect-error: expected `number`, got `string`
-// expect-error: expected 2 argument(s), got 1
-// expect-error: expected 1 argument(s), got 0
+// expect-error: Expected 1 arguments, but got 2.
+// expect-help: Scaler.scale(by: number): number
+// expect-error: Expected 1 arguments, but got 0.
+// expect-error: Argument of type 'string' is not assignable to parameter of type 'number'.
+// expect-error: Expected 2 arguments, but got 1.
+// expect-help: (arg0: number, arg1: number) => number
+// expect-help: (arg0: number) => string
 // A `Call` step in an optional chain checks arity and argument types against
 // the resolved signature, the same as the non-chain call it desugars to.
 // Accepting these produced a Wasm validation failure or a codegen panic with

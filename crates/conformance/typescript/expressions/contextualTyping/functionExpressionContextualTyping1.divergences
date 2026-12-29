@@ -1,4 +1,4 @@
 types: 39 of 115 tsc entries compared, 0 differ
 
 errors:
-line 38: ours: default value of type `number` is not assignable to parameter type `E` (tsc accepts)
+line 38: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)

@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  const g = (x: string) => true;\\n  let f: (a: number, b: number) => boolean = g;\")"
 ---
-error: expected `(arg0: number, arg1: number) => boolean`, got `(arg0: string) => boolean`
+error: Type '(arg0: string) => boolean' is not assignable to type '(arg0: number, arg1: number) => boolean'.
  --> test.subm:3:46
   |
 2 |   const g = (x: string) => true;

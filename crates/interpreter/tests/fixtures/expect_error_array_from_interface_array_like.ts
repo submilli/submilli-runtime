@@ -1,4 +1,4 @@
-// expect-error: `AL` has no number index signature, so it isn't an `ArrayLike`
+// expect-error: `Array.from` takes an array-like only as an object type: `AL` has no number index signature, so it isn't an `ArrayLike`
 // expect-error-count: 1
 // TypeScript's `ArrayLike` has a number index signature, which an interface
 // doesn't have implicitly (TS2769).

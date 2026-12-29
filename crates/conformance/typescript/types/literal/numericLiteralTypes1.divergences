@@ -17,5 +17,5 @@ line 115: y || x
   ours: 0 | 1 | "one" | false
 
 errors:
-line 85: ours: unreachable code (tsc accepts)
-line 139: ours: unreachable code (tsc accepts)
+line 85: ours: Unreachable code detected. (tsc accepts)
+line 139: ours: Unreachable code detected. (tsc accepts)

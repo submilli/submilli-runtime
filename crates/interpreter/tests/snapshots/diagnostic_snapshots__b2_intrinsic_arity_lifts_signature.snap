@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  parseInt();\")"
 ---
-error: expected 1-2 argument(s), got 0
+error: Expected 1-2 arguments, but got 0.
  --> test.subm:2:3
   |
 1 | function main(): void {

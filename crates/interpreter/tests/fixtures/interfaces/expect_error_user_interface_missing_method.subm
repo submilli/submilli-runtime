@@ -1,4 +1,5 @@
-// expect-error: object literal is missing required field `log` of type `Logger`
+// expect-error: Property 'log' is missing in type '{ unrelated: number }' but required in type 'Logger'.
+// expect-error: Object literal may only specify known properties, and 'unrelated' does not exist in type 'Logger'.
 
 interface Logger { log(msg: string): void; }
 

@@ -121,11 +121,14 @@ impl Inferer<'_> {
         }
         self.error_with_help(
             name.span,
-            format!(
-                "`{}` is used above its declaration as `{}`, but its type is `{bound}`",
-                name.name, early.ty
-            ),
-            vec![format!("annotate its type: `{}: {bound}`", name.name)],
+            self.mismatch_message(super::mismatch::MismatchSite::Assignment, &early.ty, bound),
+            vec![
+                format!(
+                    "`{}` is used above its declaration as `{}`, but its type is `{bound}`",
+                    name.name, early.ty
+                ),
+                format!("annotate its type: `{}: {bound}`", name.name),
+            ],
         );
         Ok(())
     }

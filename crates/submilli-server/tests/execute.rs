@@ -740,6 +740,25 @@ async fn compile_error_returns_diagnostics() {
     );
 }
 
+/// `message` is TypeScript's sentence, so the repair is only in `help`.
+#[tokio::test]
+async fn a_compile_error_carries_its_help() {
+    let (_, body) =
+        execute("function main(): void { const xs = [1]; console.log(xs.lenght); }").await;
+    let diagnostics = &body["error"]["diagnostics"];
+    assert_eq!(
+        diagnostics[0]["message"],
+        "Property 'lenght' does not exist on type 'number[]'. Did you mean 'length'?",
+        "{body}"
+    );
+    let help = diagnostics[0]["help"].as_array().unwrap();
+    assert!(
+        help.iter().any(|line| line == "did you mean `length`?"),
+        "{body}"
+    );
+    assert!(diagnostics[0].get("notes").is_none(), "{body}");
+}
+
 #[tokio::test]
 async fn unresolved_import_does_not_claim_a_complete_catalog() {
     let (_, body) = execute(r#"import fs from "node:fs"; function main(): void {}"#).await;

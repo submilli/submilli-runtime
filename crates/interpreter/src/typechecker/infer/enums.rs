@@ -1,4 +1,5 @@
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::lower_local_types::display_type_name;
 use crate::{Diagnostic, Ident, Severity, Span, TypeKind, TypeSymbol};
@@ -20,10 +21,17 @@ impl<'a> Inferer<'a> {
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: name.span,
-                message: format!(
-                    "duplicate declaration of type `{}`",
-                    display_type_name(&name.name)
-                ),
+                message: if matches!(
+                    prev.kind,
+                    crate::TypeKind::NumberEnum { .. } | crate::TypeKind::StringEnum { .. }
+                ) {
+                    format!(
+                        "duplicate declaration of type `{}`",
+                        display_type_name(&name.name)
+                    )
+                } else {
+                    ts::enum_merges_with_other_declaration()
+                },
                 help: Vec::new(),
                 notes: vec![(prev_span, "previously declared here".into())],
             });
@@ -58,12 +66,12 @@ impl<'a> Inferer<'a> {
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: member.name.span,
-                    message: format!(
+                    message: ts::duplicate_identifier(&member.name.name),
+                    help: vec![format!(
                         "duplicate variant `{}` on enum `{}`",
                         member.name.name,
                         display_type_name(&name.name),
-                    ),
-                    help: Vec::new(),
+                    )],
                     notes: vec![(prev, "previously declared here".into())],
                 });
                 continue;
@@ -127,12 +135,12 @@ impl<'a> Inferer<'a> {
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: member.name.span,
-                    message: format!(
+                    message: ts::duplicate_identifier(&member.name.name),
+                    help: vec![format!(
                         "duplicate variant `{}` on enum `{}`",
                         member.name.name,
                         display_type_name(&name.name),
-                    ),
-                    help: Vec::new(),
+                    )],
                     notes: vec![(prev, "previously declared here".into())],
                 });
                 continue;
@@ -144,14 +152,17 @@ impl<'a> Inferer<'a> {
                 None => {
                     self.error_with_help(
                         member.name.span,
-                        format!(
-                            "string enum member `{}` requires an explicit value",
-                            member.name.name,
-                        ),
-                        vec![format!(
-                            "add `= \"{}\"` (or any string literal) after the member name",
-                            member.name.name,
-                        )],
+                        ts::enum_member_needs_initializer(),
+                        vec![
+                            format!(
+                                "string enum member `{}` requires an explicit value",
+                                member.name.name,
+                            ),
+                            format!(
+                                "add `= \"{}\"` (or any string literal) after the member name",
+                                member.name.name,
+                            ),
+                        ],
                     );
                     continue;
                 }
@@ -251,9 +262,9 @@ mod tests {
     fn string_enum_requires_explicit_value() {
         let (_, diags) = run(r#"enum S { A = "a", B }"#);
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("string enum member `B` requires an explicit value")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("Enum member must have initializer.")),
             "expected missing-value diagnostic for `B`, got: {diags:?}",
         );
     }
@@ -290,7 +301,7 @@ mod tests {
             .iter()
             .find(|d| {
                 d.message
-                    .contains("no variant `Sideways` on enum `Direction`")
+                    .contains("Property 'Sideways' does not exist on type 'typeof Direction'.")
             })
             .expect("unknown-variant diagnostic missing");
         let help_text = d.help.join(" ");
@@ -396,7 +407,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate variant `A`")),
+                .any(|d| d.message.contains("Duplicate identifier 'A'.")),
             "expected duplicate-variant diagnostic, got: {diags:?}",
         );
     }

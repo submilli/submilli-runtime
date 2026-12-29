@@ -12,26 +12,32 @@
 // trades one beside-the-point error — an accurate mismatch on a write that can
 // never be legal — for two false ones.
 // expect-error: cannot assign to `pair` through `A | B`: a union receiver has no single field layout to write
-// expect-error: expected `string`, got `number`
-// expect-error: cannot assign to field `pair` of `A | null`: the receiver can be `null`
+// expect-error: Type 'number' is not assignable to type 'string'.
+// expect-error: 'w' is possibly 'null'.
+// expect-help: cannot assign to field `pair` of `A | null`: the receiver can be `null`
 // The value's own errors are never dropped — suppressing them would hide a
 // second real problem behind the first.
-// expect-error: unresolved identifier `notDefinedAnywhere`
+// expect-error: Cannot find name 'notDefinedAnywhere'.
 // A readonly member does not abort the fold, so the tuple below still types and
 // the cast advice — the only form that compiles here — is still named.
-// expect-error: write through a checked cast — `(m as MA).pair = …`
+// expect-help: write through a checked cast — `(m as MA).pair = …`
 // The cast rewrite carries the operator too — a union receiver's help and a
 // nullable receiver's help must not disagree about which edit is being named.
-// expect-error: write through a checked cast — `(k as MA).count += …`
-// expect-error: write through a checked cast — `(j as MA).count++`
+// expect-help: write through a checked cast — `(k as MA).count += …`
+// expect-help: write through a checked cast — `(j as MA).count++`
 // A `string`, an array, a tuple and a `Uint8Array` reach their members through
 // the property lookup rather than a field map, and `infer_assign_field` reaches
 // them the same way. Adding `| null` must not change what the value is checked
 // against, so the shape has to come from that lookup too: answering by variant
 // drops it.
-// expect-error: cannot assign to readonly property `length` on `string`
-// expect-error: cannot assign to field of `string | null`
-// expect-error: expected `number`, got `string`
+// expect-error: Cannot assign to 'length' because it is a read-only property.
+// expect-help: cannot assign to readonly property `length` on `string`
+// expect-error: 's' is possibly 'null'.
+// expect-help: cannot assign to a field of `string | null`
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-error: cannot assign to `pair` through `MA | MB`: a union receiver has no single field layout to write
+// expect-error: cannot assign to `count` through `MA | MB`: a union receiver has no single field layout to write
+// expect-error: 'ro' is possibly 'null'.
 
 interface A { pair: [number, string]; a: string; }
 interface B { pair: [number, string]; b: string; }

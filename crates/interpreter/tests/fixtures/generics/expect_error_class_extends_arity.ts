@@ -1,4 +1,4 @@
-// expect-error: class `Box` expects 1 type argument, got 0
+// expect-error: Generic type 'Box<T>' requires 1 type argument(s).
 // Arity is checked on the `extends` clause, not only in use position.
 class Box<T> {
   constructor(public value: T) {}

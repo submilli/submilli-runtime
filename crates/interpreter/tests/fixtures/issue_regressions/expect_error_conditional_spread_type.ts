@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `number | string`
+// expect-error: Type 'number | string' is not assignable to type 'number'.
 function pick(): boolean { return true; }
 function main(): void {
   const a = { a: "text" };

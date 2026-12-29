@@ -2,8 +2,10 @@
 source: crates/interpreter/src/lexer.rs
 expression: rendered
 ---
-error: missing digits in exponent
+error: Digit expected.
  --> script.subm:1:2
   |
 1 | 1e
   |  ^
+  |
+help: write the digits of the exponent: `1e10`, `1e-3`

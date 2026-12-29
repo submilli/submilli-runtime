@@ -1,4 +1,4 @@
-// expect-error: expected `1`, got `"x"`
+// expect-error: Argument of type '"x"' is not assignable to parameter of type '1'.
 
 function pair<T>(a: T, b: T): T {
   return a;

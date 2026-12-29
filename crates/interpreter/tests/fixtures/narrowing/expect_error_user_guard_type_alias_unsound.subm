@@ -1,4 +1,4 @@
-// expect-error: type-guard return value does not narrow parameter
+// expect-error: type-guard return value does not narrow parameter `s` to `Circle`
 
 type Circle = { kind: "circle"; radius: number };
 type Rectangle = { kind: "rect"; height: number; width: number };

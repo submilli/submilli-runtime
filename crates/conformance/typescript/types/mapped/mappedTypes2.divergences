@@ -1,5 +1,5 @@
 types: 33 of 98 tsc entries compared, 0 differ
 
 errors:
-line 32: ours: unsupported Record key type `K` (tsc accepts)
-line 84: ours: cannot read field `length` on `unknown` (tsc accepts)
+line 32: ours: Type 'K' does not satisfy the constraint 'string | number | symbol'. (tsc accepts)
+line 84: ours: 's' is of type 'unknown'. (tsc accepts)

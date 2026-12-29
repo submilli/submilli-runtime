@@ -5,4 +5,4 @@ line 19: s
   ours: "baz"
 
 errors:
-line 15: ours: `switch` case body must end with `break` or `return` — no fallthrough (tsc accepts)
+line 15: ours: Fallthrough case in switch. (tsc accepts)

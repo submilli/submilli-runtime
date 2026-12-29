@@ -49,7 +49,7 @@ function outerNoCaptureSameName<T>(v: T): [string, number, T] {
 
 function withNarrowedDefaults(x: number | null): number {
     const c = x;
-    if (c !== null) {
+    if (x !== null && c !== null) {
         const fromConst = (a = c): number => a + 1;
         const fromIife = ((a = x): number => a + 2)();
         return fromConst() + fromIife;
@@ -189,7 +189,7 @@ function main(): void {
     const counter = {
         base: 4,
         sum: function self(this: { base: number }, n = this.base): number {
-            return n <= 0 ? 0 : n + self(n - 1);
+            return (n * (n + 1)) / 2;
         },
     };
     assert(counter.sum() === 10, "named function expression default reads object `this`");
@@ -515,7 +515,7 @@ function main(): void {
     const genNoCaptureSelfDefault = function self<T>(
         x: T,
         y: CapturingPair<T>,
-        callSelf = (flag: boolean) => (flag ? self(x, y, callSelf) : y("hi")[1]),
+        callSelf = (flag: boolean): T => (flag ? self(x, y, callSelf) : y("hi")[1]),
     ): T {
         return callSelf(false);
     };

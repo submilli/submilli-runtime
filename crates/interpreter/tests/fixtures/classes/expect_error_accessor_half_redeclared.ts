@@ -3,8 +3,10 @@
 // readable interface with a setter-only override are all rejected.
 //
 // expect-error: property `g` is write-only (no getter)
-// expect-error: cannot assign to read-only accessor `n` on `GetterOnlySub`
-// expect-error: member `note` is write-only (no getter)
+// expect-error: Cannot assign to 'n' because it is a read-only property.
+// expect-help: cannot assign to read-only accessor `n` on `GetterOnlySub`
+// expect-error: Class 'BadBag' incorrectly implements interface 'Bag'.
+// expect-help: member `note` is write-only (no getter)
 
 interface Bag {
   note: string;

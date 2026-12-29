@@ -1,6 +1,7 @@
 // A function's body is not inside the loop around its declaration, so neither
 // a nested function nor an arrow can `break` or `continue` it.
-// expect-error: `continue` outside of a loop
+// expect-error: Jump target cannot cross function boundary.
+// expect-help: A 'continue' statement can only be used within an enclosing iteration statement.
 // expect-error-count: 4
 function main(): void {
   for (let i = 0; i < 3; i++) {

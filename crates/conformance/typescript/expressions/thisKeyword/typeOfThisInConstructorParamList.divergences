@@ -1,4 +1,4 @@
 types: 1 of 4 tsc entries compared, 0 differ
 
 errors:
-line 5: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 5: ours: 'this' implicitly has type 'any' because it does not have a type annotation. (tsc accepts)

@@ -1,4 +1,4 @@
-// expect-error: expected `number | undefined`, got `string`
+// expect-error: Type 'string' is not assignable to type 'number | undefined'.
 // expect-error-count: 2
 // An annotated pattern's default must fit the declared component, as in
 // TypeScript; an unannotated one joins it instead.

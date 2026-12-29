@@ -2,8 +2,8 @@
 // object type alike, since nothing checks the argument when the method is
 // called. tsc compares it both ways, which would let `h.f` read `bark` on a
 // `Cat`.
-// expect-error: expected `W<Animal>`, got `W<Dog>`
-// expect-error: expected `{ f: (arg0: Animal) => string }`, got `{ f: (arg0: Dog) => string }`
+// expect-error: Type 'W<Dog>' is not assignable to type 'W<Animal>'.
+// expect-error: Type '{ f: (arg0: Dog) => string }' is not assignable to type '{ f: (arg0: Animal) => string }'.
 // expect-error-count: 2
 class Animal {
   name: string = "a";

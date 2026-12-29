@@ -1,8 +1,8 @@
 // expect-error: a `function` declaration can't be the body of a statement without braces
 // expect-error: a `class` must be declared at the top level of the module
-// expect-error: an `interface` declaration can't be the body of a statement without braces
+// expect-error: 'interface' declarations can only be declared inside a block.
 // expect-error: an `enum` declaration can't be the body of a statement without braces
-// expect-error: a `type` declaration can't be the body of a statement without braces
+// expect-error: 'type' declarations can only be declared inside a block.
 // expect-error-count: 8
 function main(): void {
   const flag = true;

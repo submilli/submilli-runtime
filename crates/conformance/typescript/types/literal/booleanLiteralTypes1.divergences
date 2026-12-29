@@ -9,5 +9,5 @@ line 25: f && t
   ours: boolean
 
 errors:
-line 58: ours: unreachable code (tsc accepts)
-line 95: ours: unreachable code (tsc accepts)
+line 58: ours: Unreachable code detected. (tsc accepts)
+line 95: ours: Unreachable code detected. (tsc accepts)

@@ -150,10 +150,10 @@ function main(): void {
     assert(false);
   }
   const present = { f: { x: 7 } } as { f?: { x: number } };
-  const over = Object.assign({}, { f: (n: number): number => n }, present).f;
+  const over: unknown = Object.assign({}, { f: (n: number): number => n }, present).f;
   if (typeof over === "function") {
     assert(false);
   } else {
-    assert(over.x === 7);
+    assert((over as { x: number }).x === 7);
   }
 }

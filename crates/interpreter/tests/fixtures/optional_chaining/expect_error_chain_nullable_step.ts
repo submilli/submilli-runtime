@@ -1,6 +1,9 @@
-// expect-error: cannot read `y` on a value of type `Inner | null`
-// expect-error: cannot read `y` on a value of type `Nil | Inner`
-// expect-error: cannot read `y` on a value of type `null` — the receiver is always null
+// expect-error: 'a.b' is possibly 'null'.
+// expect-help: cannot read `y` on a value of type `Inner | null`
+// expect-error: 'a.aliased' is possibly 'null'.
+// expect-help: cannot read `y` on a value of type `Nil | Inner`
+// expect-error: Property 'y' does not exist on type 'never'.
+// expect-help: cannot read `y` on a value of type `null` — the receiver is always null
 // `?.` short-circuits its own step only. A plain `.` after a step that yields a
 // nullable value is an ordinary field read on a nullable receiver, and is
 // rejected exactly as it is outside a chain — admitting it emits a `struct.get`

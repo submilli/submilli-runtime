@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_all(\"function main(): void { }\\nreturn 1;\\n\")"
 ---
-error: `return` outside function
+error: A 'return' statement can only be used within a function body.
  --> test.subm:2:1
   |
 1 | function main(): void { }

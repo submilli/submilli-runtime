@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `number | undefined`
+// expect-error: Type 'number | undefined' is not assignable to type 'number'.
 // expect-error-count: 1
 function main(): number {
   const counts = new Map<string, number>();

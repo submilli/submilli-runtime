@@ -11,15 +11,15 @@
 // result makes `Lazy<T>` contravariant, and `Store<T>`, whose property also
 // holds a `T`, and `Mapper<T>`, whose callback takes and returns one, are
 // invariant.
-// expect-error: expected `L5<number>`, got `L5<1>`
-// expect-error: expected `S<number>`, got `S<1>`
-// expect-error: expected `P<number>`, got `P<1>`
-// expect-error: expected `D0<number>`, got `D0<number | string>`
-// expect-error: expected `Source<number>`, got `Source<number | string>`
-// expect-error: expected `Store<number>`, got `Store<1>`
-// expect-error: expected `Lazy<number>`, got `Lazy<1>`
-// expect-error: expected `Mapper<number>`, got `Mapper<number | string>`
-// expect-error: expected `Hub<number>`, got `Hub<number | string>`
+// expect-error: Argument of type 'L5<1>' is not assignable to parameter of type 'L5<number>'.
+// expect-error: Argument of type 'S<1>' is not assignable to parameter of type 'S<number>'.
+// expect-error: Argument of type 'P<1>' is not assignable to parameter of type 'P<number>'.
+// expect-error: Argument of type 'D0<number | string>' is not assignable to parameter of type 'D0<number>'.
+// expect-error: Type 'Source<number | string>' is not assignable to type 'Source<number>'.
+// expect-error: Type 'Store<1>' is not assignable to type 'Store<number>'.
+// expect-error: Type 'Lazy<1>' is not assignable to type 'Lazy<number>'.
+// expect-error: Type 'Mapper<number | string>' is not assignable to type 'Mapper<number>'.
+// expect-error: Type 'Hub<number | string>' is not assignable to type 'Hub<number>'.
 // expect-error-count: 9
 interface L0<T> {
   a: L1<T>;

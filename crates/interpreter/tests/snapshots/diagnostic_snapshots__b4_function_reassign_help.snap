@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_all(\"function f(): void { }\\nfunction main(): void { f = 1; }\\n\")"
 ---
-error: cannot assign to function `f`
+error: Cannot assign to 'f' because it is a function.
  --> test.subm:2:25
   |
 1 | function f(): void { }

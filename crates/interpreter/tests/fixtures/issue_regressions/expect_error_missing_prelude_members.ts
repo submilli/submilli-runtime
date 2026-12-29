@@ -1,6 +1,6 @@
-// expect-error: field `lenght` does not exist on `number[]`
-// expect-error: field `lenght` does not exist on `string`
-// expect-error: did you mean `length`?
+// expect-error: Property 'lenght' does not exist on type 'number[]'. Did you mean 'length'?
+// expect-error: Property 'lenght' does not exist on type 'string'. Did you mean 'length'?
+// expect-help: did you mean `length`?
 function main(): void {
   const a: number[] = [1];
   const b: number[] | null = a;

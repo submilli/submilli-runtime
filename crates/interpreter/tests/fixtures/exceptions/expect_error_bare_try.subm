@@ -1,4 +1,5 @@
-// expect-error: try requires at least one of
+// expect-error: 'catch' or 'finally' expected.
+// expect-help: add a `catch (error) { … }` or a `finally { … }` after the `try` block
 
 function main(): void {
   try {

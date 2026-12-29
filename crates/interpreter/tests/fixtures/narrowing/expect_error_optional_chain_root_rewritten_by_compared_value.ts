@@ -1,4 +1,5 @@
-// expect-error: cannot read field `foo` on non-object type `undefined`
+// expect-error: 'o' is possibly 'undefined'.
+// expect-help: cannot read field `foo` on `undefined`
 // expect-error-count: 1
 // The compared value clears the chain's root after the chain ran, so the
 // comparison says nothing about what the root holds now.

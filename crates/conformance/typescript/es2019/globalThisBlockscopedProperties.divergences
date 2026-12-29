@@ -1,5 +1,5 @@
 types: 3 of 31 tsc entries compared, 0 differ
 
 errors:
-line 12: ours: unresolved identifier `globalThis` (tsc accepts)
-line 13: ours: unresolved identifier `globalThis` (tsc accepts)
+line 12: ours: Cannot find name 'globalThis'. (tsc accepts)
+line 13: ours: Cannot find name 'globalThis'. (tsc accepts)

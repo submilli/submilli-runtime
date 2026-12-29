@@ -1,4 +1,4 @@
-// expect-error: expected `T`, got `number`
+// expect-error: Type 'number' is not assignable to type 'T'.
 
 function recurse<T>(x: T): T {
   let bad: T = 42;

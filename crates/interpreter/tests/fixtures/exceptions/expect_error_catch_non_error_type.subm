@@ -1,4 +1,5 @@
-// expect-error: must be `Error`
+// expect-error: Catch clause variable type annotation must be 'any' or 'unknown' if specified.
+// expect-help: must be `Error`
 
 function main(): void {
   try {

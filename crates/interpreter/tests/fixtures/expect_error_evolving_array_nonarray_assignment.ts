@@ -1,4 +1,7 @@
-// expect-error: expected `unknown[]`
+// expect-error: Type '1' is not assignable to type 'unknown[]'.
+// expect-error: Type '"not an array"' is not assignable to type 'unknown[]'.
+// expect-error: Type 'undefined' is not assignable to type 'unknown[]'.
+// expect-error: Property 'push' does not exist on type 'number'.
 let globalValues = [];
 globalValues = 1;
 function main(): void {

@@ -1,4 +1,5 @@
-// expect-error: function `f` does not return a value on all paths
+// expect-error: Function lacks ending return statement and return type does not include 'undefined'.
+// expect-help: function `f` does not return a value on all paths
 // expect-error-count: 1
 // An optional tuple element may be absent, so cases for its values leave
 // `undefined` unmatched.

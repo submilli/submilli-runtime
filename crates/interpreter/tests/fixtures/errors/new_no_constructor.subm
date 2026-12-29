@@ -1,4 +1,5 @@
-// expect-error: declares no construct signature
+// expect-error: This expression is not constructable.
+// expect-help: Type 'Uint8Array' has no construct signatures.
 
 function main(): void {
   const bytes: Uint8Array = Uint8Array.alloc(4);

@@ -9,4 +9,4 @@ line 102: makeDictionary({ a: box(42), b: box("hello"), c: box(true) })
   ours: { [key: string]: { value: number } }
 
 errors:
-line 102: ours: expected `{ value: number }`, got `{ value: string }` (tsc accepts)
+line 102: ours: Type '{ value: string }' is not assignable to type '{ value: number }'. (tsc accepts)

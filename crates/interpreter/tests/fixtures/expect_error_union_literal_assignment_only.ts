@@ -3,9 +3,10 @@
 // 1. a tag that fits no member;
 // 2. two tags that no one member fits together;
 // 3. a spread, which may overwrite the tag, so no member is ruled out.
-// expect-error: expected `Shape`, got `{ k: string; q: number }`
-// expect-error: expected `ByNull`, got `{ a: string | null; c: number }`
+// expect-error: Type '{ k: string; q: number }' is not assignable to type 'Shape'.
+// expect-error: Type '{ a: string | null; c: number }' is not assignable to type 'ByNull'.
 // expect-error-count: 3
+// expect-error: Type '{ k: string; m: number; x: number; y: number }' is not assignable to type 'TwoTags'.
 type Shape = { k: "x"; a: number } | { k: "y"; b: number };
 type TwoTags = { k: "a"; m: 1; x: number } | { k: "b"; m: 2; y: number } | { k: "a"; m: 2; z: number };
 type ByNull = { a: null; b: string } | { a: string; c: number };

@@ -1,5 +1,7 @@
-// expect-error: `Array.from` doesn't read the keyed entries of `Keyed`
+// expect-error: `Array.from` doesn't read the keyed entries of `Keyed`: Submilli treats an array-like `{ length }` as having no elements
 // expect-error-count: 3
+// expect-error: `Array.from` doesn't read the keyed entries of `KeyedObject`: Submilli treats an array-like `{ length }` as having no elements
+// expect-error: `Array.from` doesn't read the keyed entries of `Indexed`: Submilli treats an array-like `{ length }` as having no elements
 // TypeScript reads `d["0"]` and `d["1"]` as the elements of an array-like with
 // a string index signature or fields named by array indices. Submilli's
 // `Array.from` gives an array-like no elements, so it rejects the call rather

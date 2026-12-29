@@ -1,5 +1,5 @@
 // The clauses of a `switch` share one scope, as in JavaScript (TS2451).
-// expect-error: binding `x` is already declared in this scope
+// expect-error: Cannot redeclare block-scoped variable 'x'.
 // expect-error-count: 1
 function pick(kind: number): string {
   switch (kind) {

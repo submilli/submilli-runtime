@@ -1,4 +1,4 @@
-function apply_or_zero(x: null | (n: number) => number): number {
+function apply_or_zero(x: null | ((n: number) => number)): number {
   if (typeof x === "function") {
     return x(10);
   } else {

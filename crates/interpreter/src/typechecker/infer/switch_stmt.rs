@@ -1,4 +1,5 @@
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -556,10 +557,7 @@ impl Inferer<'_> {
         ) {
             self.error(
                 value_span,
-                format!(
-                    "case label of type `{}` is not compatible with switch discriminant of type `{}`",
-                    case_operand.label, discriminant.operand.label
-                ),
+                ts::type_not_comparable(&case_operand.label, &discriminant.operand.label),
             );
             return Ok(None);
         }

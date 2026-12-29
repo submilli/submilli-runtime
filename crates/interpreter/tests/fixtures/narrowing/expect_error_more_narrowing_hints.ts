@@ -3,15 +3,19 @@
 // calling a nullable function value. Each needle names its own binding, so a hint
 // that only said "closure boundary" would pin none of them.
 //
-// expect-error: `+=` not defined for `number | null` and `number`
-// expect-error: narrowing on `v` was refused because a closure body reassigns `v`
-// expect-error: Read it into a `const` and write back
-// expect-error: unary `-` not defined for `number | null`
-// expect-error: narrowing on `u` does not cross a closure boundary
-// expect-error: `for-of` requires an array, tuple, string
-// expect-error: narrowing on `a` does not cross a closure boundary
-// expect-error: cannot call value of type `(() => number) | null`
-// expect-error: narrowing on `c` does not cross a closure boundary
+// expect-error: 'v' is possibly 'null'.
+// expect-help: `+=` not defined for `number | null` and `number`
+// expect-help: narrowing on `v` was refused because a closure body reassigns `v`
+// expect-help: Read it into a `const` and write back
+// expect-error: 'u' is possibly 'null'.
+// expect-help: unary `-` not defined for `number | null`
+// expect-help: narrowing on `u` does not cross a closure boundary
+// expect-error: 'a' is possibly 'null'.
+// expect-help: `for-of` requires an array, tuple, string
+// expect-help: narrowing on `a` does not cross a closure boundary
+// expect-error: Cannot invoke an object which is possibly 'null'.
+// expect-help: the called value has type `(() => number) | null`
+// expect-help: narrowing on `c` does not cross a closure boundary
 function main(): void {
   let v: number | null = 1;
   if (v !== null) {

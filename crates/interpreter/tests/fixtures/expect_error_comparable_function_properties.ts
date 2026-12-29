@@ -1,6 +1,7 @@
 // expect-error-count: 3
-// expect-error: expected `{ g: (arg0: Derived) => void; h: (arg0: Base) => void }`
-// expect-error: expected `IP`, got `IQ`
+// expect-error: This comparison appears to be unintentional because the types '{ g: (arg0: Derived) => void; h: (arg0: Base) => void }' and '{ g: (arg0: Base) => void; h: (arg0: Derived) => void }' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'IP' and 'IQ' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types '{ g: (arg0: Derived) => Derived }' and '{ g: (arg0: Base) => Base }' have no overlap.
 // A function-typed property compares its parameters contravariantly, as in
 // TypeScript, so properties whose parameters conflict can never be equal.
 class Base { b: number = 1; }

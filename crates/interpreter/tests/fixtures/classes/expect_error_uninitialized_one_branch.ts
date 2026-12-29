@@ -1,4 +1,5 @@
-// expect-error: has no initializer and is not assigned in the constructor
+// expect-error: Property 'value' has no initializer and is not definitely assigned in the constructor.
+// expect-help: give it an initializer (`value: T = …`) or assign `this.value` in the constructor
 class Conditional {
   value: number;
   constructor(flag: boolean) {

@@ -1,4 +1,4 @@
-// expect-error: expected `Name`, got `number`
+// expect-error: Type 'number' is not assignable to type 'Name'.
 
 type Name = string;
 

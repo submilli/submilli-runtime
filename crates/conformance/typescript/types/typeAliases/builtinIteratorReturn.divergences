@@ -5,6 +5,6 @@ line 9: array[Symbol.iterator]
   ours: number
 
 errors:
-line 9: ours: unresolved identifier `Symbol` (tsc accepts)
-line 30: ours: interface `Iterable` expects 1 type argument, got 2 (tsc accepts)
-line 32: ours: interface `Iterable` expects 1 type argument, got 2 (tsc accepts)
+line 9: ours: Cannot find name 'Symbol'. (tsc accepts)
+line 30: ours: Generic type 'Iterable<T>' requires 1 type argument(s). (tsc accepts)
+line 32: ours: Generic type 'Iterable<T>' requires 1 type argument(s). (tsc accepts)

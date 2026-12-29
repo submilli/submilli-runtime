@@ -1,4 +1,5 @@
-// expect-error: cannot assign to readonly property `length`
+// expect-error: Cannot assign to 'length' because it is a read-only property.
+// expect-help: cannot assign to readonly property `length`
 function main(): void {
   let s: string = "hi";
   s.length = 0;

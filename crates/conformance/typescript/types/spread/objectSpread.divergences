@@ -154,8 +154,8 @@ line 143: { ...t, ...v, ...w }
 
 errors:
 line 31: ours: cannot spread `() => void` into an object literal (tsc accepts)
-line 55: ours: cannot spread `number` into an object literal (tsc accepts)
-line 57: ours: cannot spread `number` into an object literal (tsc accepts)
+line 55: ours: Spread types may only be created from object types. (tsc accepts)
+line 57: ours: Spread types may only be created from object types. (tsc accepts)
 line 127: ours: cannot spread `T` into an object literal (tsc accepts)
 line 128: ours: cannot spread `T` into an object literal (tsc accepts)
 line 129: ours: cannot spread `T` into an object literal (tsc accepts)

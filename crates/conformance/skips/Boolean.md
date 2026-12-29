@@ -10,7 +10,7 @@ outside these ports.
 | `S15.6.1.1_A1_T2/T3` (`Boolean(number)`, `Boolean(string)`) | ported | Primitive number and string conversions. |
 | `S9.2_A3_T1` (`Boolean(boolean)` is identity) | ported | Boolean conversion preserves boolean values. |
 | `prototype/toString/S15.6.4.2_A1_T1` | ported, passing | Distilled to primitives: `true.toString()` / `false.toString()`; wrapper receivers dropped. |
-| `prototype/toString/S15.6.4.2_A1_T2` (toString with args) | ported, `expect-error` | JS ignores extra arguments; typed signatures reject them (``method `toString` expects 0 argument(s)``) — same divergence as TypeScript. |
+| `prototype/toString/S15.6.4.2_A1_T2` (toString with args) | ported, `expect-error` | JS ignores extra arguments; typed signatures reject them (`Expected 0 arguments, but got 1.`) — same divergence as TypeScript. |
 | `S15.6.1.1_A1_T1`, `S15.6.1.1_A2`, `S9.2_A1/A2/A4/A5` (more `Boolean()` / ToBoolean vectors) | not ported | Additional conversion variants are redundant with the ported cases; eval remains unsupported. |
 | `S15.6.1.1_A1_T4` (`Boolean(undefined)`, `void 0`) | ported | Undefined, void expressions, null and void function completion convert to false. |
 | `S15.6.2.1_A1–A4` (`new Boolean` constructor) | rejected | No primitive wrapper objects. Representative original in `rejected/`. |

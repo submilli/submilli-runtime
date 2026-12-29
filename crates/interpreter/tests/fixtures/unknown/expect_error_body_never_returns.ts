@@ -1,11 +1,12 @@
-// expect-error: function `nothing` returns `unknown` but has no `return`
-// expect-error: function `inner` returns `unknown` but has no `return`
-// expect-error: function `Box.make` returns `unknown` but has no `return`
-// expect-error: method `Box.peek` returns `unknown` but has no `return`
-// expect-error: getter `Box.label` has no `return`; a getter must return a value
-// expect-error: arrow function returns `unknown` but has no `return`
-// expect-error: add a `return` with a value, or a bare `return;`, which yields `undefined`
-// expect-error-count: 6
+// expect-error: A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.
+// expect-help: function `nothing` returns `unknown` but has no `return`
+// expect-help: function `inner` returns `unknown` but has no `return`
+// expect-help: function `Box.make` returns `unknown` but has no `return`
+// expect-help: method `Box.peek` returns `unknown` but has no `return`
+// expect-error: A 'get' accessor must return a value.
+// expect-help: getter `Box.label` has no `return`; a getter must return a value
+// expect-help: arrow function returns `unknown` but has no `return`
+// expect-help: add a `return` with a value, or a bare `return;`, which yields `undefined`
 // `unknown` lets a body that returns somewhere fall off the end, but one with
 // no `return` of its own is a mistake, as in TypeScript; a `return` in a
 // nested closure does not count.

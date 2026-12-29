@@ -124,6 +124,18 @@ fn diagnostic_payloads(
             .saturating_sub(message.text.len())
             .saturating_sub(64);
         omitted |= message.truncated;
+        let mut help = Vec::new();
+        for line in diagnostic.help.iter().take(RenderLimits::default().steps) {
+            if remaining < 128 {
+                break;
+            }
+            let line = bounded_text(line, remaining.min(RenderLimits::default().bytes))?;
+            remaining = remaining.saturating_sub(line.text.len()).saturating_sub(64);
+            omitted |= line.truncated;
+            help.try_reserve(1).map_err(|_| RenderError::Allocation)?;
+            help.push(line.text);
+        }
+        omitted |= help.len() != diagnostic.help.len();
         let mut notes = Vec::new();
         for (span, text) in diagnostic.notes.iter().take(RenderLimits::default().steps) {
             if remaining < 128 {
@@ -153,6 +165,7 @@ fn diagnostic_payloads(
             line,
             column,
             message: message.text,
+            help,
             notes,
         });
     }

@@ -1,5 +1,5 @@
 // expect-error-count: 1
-// expect-error: cannot read field `concat`
+// expect-error: Property 'concat' does not exist on type 'number[] | Joiner'.
 // A call in the condition invalidates the preceding module-variable guard.
 class Joiner { concat(first: number[], second: number[]): number[] { return first; } }
 let value: number[] | Joiner = [1];

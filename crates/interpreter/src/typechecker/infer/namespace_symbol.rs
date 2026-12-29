@@ -1,4 +1,6 @@
+use super::diagnostics::with_fact;
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::{
     MangledName, Span, Type, TypeSymbol, ValueKind, ValueSymbol,
@@ -7,6 +9,7 @@ use crate::{
 };
 
 use super::Inferer;
+use crate::did_you_mean;
 
 /// Owned so callers can drop the `&NamespaceSymbol` borrow before doing `&mut self` work.
 pub(super) enum ChainResolution {
@@ -129,24 +132,39 @@ impl<'a> Inferer<'a> {
                     )?
                 } else {
                     let prefix = path_string(&root, &segments[..=index]);
-                    self.error(span, format!("`{prefix}` has no nested member access"));
+                    self.error_with_help(
+                        span,
+                        ts::property_does_not_exist(
+                            &segments[index + 1].name,
+                            format!("typeof {prefix}"),
+                        ),
+                        vec![format!("`{prefix}` has no nested member access")],
+                    );
                     error_call(value.mangled_name.clone())
                 }
             }
             ChainResolution::Namespace { mangled_prefix } => {
                 let full = path_string(&root, &segments);
-                self.error(span, format!("`{full}` is a namespace, not a callable"));
+                self.error_with_help(
+                    span,
+                    ts::not_callable(),
+                    vec![format!("`{full}` is a namespace, not a callable")],
+                );
                 error_call(mangled_prefix)
             }
             ChainResolution::Type { type_sym, index } => {
                 let prefix = path_string(&root, &segments[..=index]);
                 self.error_with_help(
                     span,
-                    format!("`{prefix}` is a type, not a callable"),
-                    vec![format!(
-                        "to construct or call a static method, use the matching constructor binding (e.g. `{}.from(…)`)",
-                        prefix,
-                    )],
+                    ts::type_used_as_value(&prefix),
+                    vec![
+                        format!("`{prefix}` is a type, not a callable"),
+                        format!(
+                            "to construct or call a static method, use the matching \
+                             constructor binding (e.g. `{}.from(…)`)",
+                            prefix,
+                        ),
+                    ],
                 );
                 error_call(type_sym.mangled_name)
             }
@@ -235,7 +253,7 @@ impl<'a> Inferer<'a> {
             }
             ChainResolution::Type { .. } => {
                 let full = path_string(&root, &segments);
-                self.error(span, format!("type `{full}` is not a value"));
+                self.error(span, ts::type_used_as_value(full));
                 error_local_ref(member.clone())
             }
             ChainResolution::NotFound {
@@ -302,9 +320,10 @@ impl<'a> Inferer<'a> {
                 (params.clone(), ret.clone())
             }
             ValueKind::Let { .. } | ValueKind::Const { .. } => {
-                self.error(
+                self.error_with_help(
                     span,
-                    format!("`{}` is not callable", path_string(root, segments),),
+                    ts::not_callable(),
+                    vec![format!("`{}` is not callable", path_string(root, segments),)],
                 );
                 return Ok(error_call(mangled));
             }
@@ -320,23 +339,12 @@ impl<'a> Inferer<'a> {
                 .any(|arg| self.ast.call_spread_args.contains(arg))
         {
             let path = path_string(root, segments);
-            let msg = if has_rest {
-                format!(
-                    "function `{path}` expects at least {min_args} argument(s), got {}",
-                    args.len(),
-                )
-            } else if min_args == max_args {
-                format!(
-                    "function `{path}` expects {max_args} argument(s), got {}",
-                    args.len(),
-                )
-            } else {
-                format!(
-                    "function `{path}` expects {min_args}-{max_args} argument(s), got {}",
-                    args.len(),
-                )
-            };
-            self.error(span, msg);
+            let msg = super::diagnostics::argument_count_message(
+                min_args,
+                (!has_rest).then_some(max_args),
+                args.len(),
+            );
+            self.error_with_help(span, msg, vec![format!("in the call to `{path}`")]);
         }
         let rest_elem_ty: Option<Type> = if has_rest {
             params.last().and_then(|p| p.ty.rest_element()).cloned()
@@ -371,7 +379,7 @@ impl<'a> Inferer<'a> {
                     )?);
                     continue;
                 }
-                self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                self.error(span, ts::spread_argument_needs_tuple_or_rest());
                 invalid_spread = true;
                 spread_sources.push(crate::TypedArrayElement::Spread(source));
                 typed_args.push(source);
@@ -400,9 +408,10 @@ impl<'a> Inferer<'a> {
         {
             self.error(
                 span,
-                format!(
-                    "expected {min_args}-{max_args} argument(s), got {}",
-                    typed_args.len()
+                super::diagnostics::argument_count_message(
+                    min_args,
+                    (!has_rest).then_some(max_args),
+                    typed_args.len(),
                 ),
             );
         }
@@ -460,9 +469,12 @@ impl<'a> Inferer<'a> {
             ValueKind::Const { ty, .. } | ValueKind::Let { ty, .. } => ty.clone(),
             ValueKind::Function { .. } => {
                 let prefix = path_string(root, &segments[..=ctor_index]);
-                self.error(
+                self.error_with_help(
                     span,
-                    format!("cannot call static method on function value `{prefix}`",),
+                    ts::property_does_not_exist(&method.name, format!("typeof {prefix}")),
+                    vec![format!(
+                        "cannot call static method on function value `{prefix}`",
+                    )],
                 );
                 return Ok(error_call(ctor_value.mangled_name));
             }
@@ -480,8 +492,11 @@ impl<'a> Inferer<'a> {
             };
             self.error_with_help(
                 method.span,
-                format!("no static method `{}` on `{}`", method.name, prefix),
-                help,
+                self.property_does_not_exist(&recv_ty, &method.name),
+                with_fact(
+                    format!("no static method `{}` on `{}`", method.name, prefix),
+                    help,
+                ),
             );
             return Ok(error_call(ctor_value.mangled_name));
         };
@@ -606,11 +621,14 @@ impl<'a> Inferer<'a> {
                     .join(", "),
             )]
         };
+        let closest =
+            did_you_mean::closest_match(&missing.name, parent_exports.iter().map(String::as_str));
         self.error_with_help(
             span,
-            format!(
-                "namespace `{}` does not export `{}`",
-                parent_path, missing.name,
+            super::diagnostics::property_miss_message(
+                &missing.name,
+                format!("typeof {parent_path}"),
+                closest,
             ),
             help,
         );

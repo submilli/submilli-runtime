@@ -1,15 +1,15 @@
 // A write the checker rejects doesn't narrow its target: it keeps its declared
 // type, as in TypeScript, so the mistakes after it are still reported. (`++`
 // on an array reports twice, where tsc reports once.)
-// expect-error: expected `number`, got `string`
-// expect-error: expected `string`, got `number`
-// expect-error: expected `number | string`, got `boolean`
-// expect-error: expected `number`, got `number | string`
-// expect-error: postfix `++` expects `number` or `bigint`, found `number[]`
-// expect-error: expected `number[]`, got `number`
-// expect-error: expected `string | null`, got `number`
-// expect-error: expected `string`, got `string | null`
-// expect-error: expected `string`, got `number`
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-error: Type 'number' is not assignable to type 'string'.
+// expect-error: Type 'boolean' is not assignable to type 'number | string'.
+// expect-error: Type 'number | string' is not assignable to type 'number'.
+// expect-error: An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type.
+// expect-help: postfix `++` expects `number` or `bigint`, found `number[]`
+// expect-error: Type 'number' is not assignable to type 'number[]'.
+// expect-error: Type 'number' is not assignable to type 'string | null'.
+// expect-error: Type 'string | null' is not assignable to type 'string'.
 // expect-error-count: 10
 class Box {
   value: number | string = 1;

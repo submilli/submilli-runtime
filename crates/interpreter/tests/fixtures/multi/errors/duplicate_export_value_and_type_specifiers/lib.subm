@@ -1,4 +1,4 @@
-// expect-error: duplicate public export `Thing`
+// expect-error: Cannot redeclare exported variable 'Thing'.
 // Two specifiers of one name clash, even naming a value and a type, as in
 // TypeScript (TS2300).
 

@@ -1,9 +1,9 @@
 // A value that doesn't fit what an earlier field of the same object literal
 // argument bound is reported at that value, as tsc reports it, once for each
 // such field.
-// expect-error: expected `number`, got `string`
-// expect-error: expected `number`, got `boolean`
-// expect-error: expected `number`, got `number[]`
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-error: Type 'boolean' is not assignable to type 'number'.
+// expect-error: Type 'number[]' is not assignable to type 'number'.
 // expect-error-count: 3
 function three<T>(o: { v: T; w: T; x: T; cb: (t: T) => string }): T {
   return o.v;

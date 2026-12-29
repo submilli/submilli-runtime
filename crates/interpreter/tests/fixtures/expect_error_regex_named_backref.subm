@@ -1,4 +1,4 @@
-// expect-error: backreferences (`\1`, `\2`, `\k<name>`) are not supported
+// expect-error: backreferences (`\1`, `\2`, `\k<name>`) are not supported by the Submilli regex engine
 
 function main(): void {
   const r = /(?<a>x)\k<a>/;

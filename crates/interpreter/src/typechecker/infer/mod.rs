@@ -11,6 +11,7 @@ mod comparison_operand;
 mod constraint_literals;
 mod constraints;
 mod diagnostics;
+pub(in crate::typechecker) use diagnostics::{message_and_help, with_fact};
 mod enums;
 mod evolving;
 mod exports;
@@ -231,7 +232,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         current_super: None,
         in_constructor: false,
         super_seen: false,
-        read_before_super: false,
+        read_before_super: None,
         in_nested_function: false,
         later_globals: BTreeMap::new(),
         switch_frames: Vec::new(),
@@ -253,6 +254,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         enum_member_reads: BTreeMap::new(),
         if_condition_ands: BTreeMap::new(),
         literal_hint_interfaces: BTreeMap::new(),
+        argument_exprs: std::cell::OnceCell::new(),
         held_arguments: BTreeMap::new(),
         pending_static_receiver: None,
         values_widening_candidates: BTreeSet::new(),
@@ -615,7 +617,7 @@ fn infer_package_with_rules<'a>(
         current_super: None,
         in_constructor: false,
         super_seen: false,
-        read_before_super: false,
+        read_before_super: None,
         in_nested_function: false,
         later_globals: BTreeMap::new(),
         switch_frames: Vec::new(),
@@ -637,6 +639,7 @@ fn infer_package_with_rules<'a>(
         enum_member_reads: BTreeMap::new(),
         if_condition_ands: BTreeMap::new(),
         literal_hint_interfaces: BTreeMap::new(),
+        argument_exprs: std::cell::OnceCell::new(),
         held_arguments: BTreeMap::new(),
         pending_static_receiver: None,
         values_widening_candidates: BTreeSet::new(),
@@ -921,6 +924,14 @@ pub(super) struct NamespaceBinding<'a> {
     pub(super) declaration_span: Span,
 }
 
+/// Where a constructor reads `this` or a `super` member before `super(...)`,
+/// from the one TypeScript accepts to the one it refuses.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum EarlyRead {
+    InNestedFunction,
+    Direct,
+}
+
 pub(super) struct Inferer<'a> {
     /// Source expressions before synthetic destructuring annotations widen them.
     pattern_sources: BTreeMap<String, crate::ExprId>,
@@ -1100,7 +1111,9 @@ pub(super) struct Inferer<'a> {
     /// constructor *before* `super(...)` — flagged at the next `super(...)`
     /// call (and harmless once `super_seen`, since before the call is the only
     /// window that matters).
-    pub(super) read_before_super: bool,
+    ///
+    /// The [`EarlyRead::Direct`] read wins when there are both.
+    pub(super) read_before_super: Option<EarlyRead>,
     /// True inside an arrow or function expression or declaration, and reset
     /// by `check_constructor`: with `in_constructor`, it means the code is a
     /// function nested in the constructor rather than the constructor's own
@@ -1177,6 +1190,9 @@ pub(super) struct Inferer<'a> {
     /// fields, with that interface's name, so a missing field can still name
     /// it.
     pub(super) literal_hint_interfaces: BTreeMap<crate::ExprId, String>,
+    /// The arguments of the file's calls, collected when the first mismatch
+    /// asks which sentence it takes (see [`Self::mismatch_site`]).
+    pub(super) argument_exprs: std::cell::OnceCell<BTreeSet<crate::ExprId>>,
     /// Arguments a call already evaluated into temporaries, by source
     /// expression: inferring one reads its temporary again. A method on a
     /// union of strings with arrays checks each argument against both
@@ -1707,9 +1723,9 @@ mod tests {
         )
         .unwrap();
         assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.message.contains("does not export `finalizer`")),
+            diagnostics.iter().any(|d| d
+                .message
+                .contains("Module '\"@test/resource\"' has no exported member 'finalizer'.")),
             "{diagnostics:?}"
         );
     }

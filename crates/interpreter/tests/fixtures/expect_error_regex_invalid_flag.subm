@@ -1,5 +1,6 @@
-// expect-error: unknown regex flag `q`
-// expect-error: `g` (global / stateful `lastIndex`)
+// expect-error: Unknown regular expression flag.
+// expect-help: unknown regex flag `q`
+// expect-help: `g` (global / stateful `lastIndex`)
 
 function main(): void {
   const r = /abc/q;

@@ -6,6 +6,7 @@
 //! `public_name` and `target` are the same `pkg#name`.
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::{ExportEntry, ExportKind, Ident, StmtKind};
 
@@ -133,9 +134,13 @@ impl Inferer<'_> {
                         self.diagnostics.push(crate::Diagnostic {
                             severity: crate::Severity::Error,
                             span: spec.imported_name.span,
-                            message: format!("`{imported}` is private to `{specifier}`"),
+                            message: ts::declared_but_not_exported(
+                                super::diagnostics::quoted(specifier),
+                                imported,
+                            ),
                             help: vec![format!(
-                                "add `export` to `{imported}` in module `{}` to make it re-exportable",
+                                "add `export` to `{imported}` in module `{}` to make it \
+                                 re-exportable",
                                 resolved.as_str(),
                             )],
                             notes: Vec::new(),
@@ -145,7 +150,11 @@ impl Inferer<'_> {
                     self.diagnostics.push(crate::Diagnostic {
                         severity: crate::Severity::Error,
                         span: spec.imported_name.span,
-                        message: format!("module `{specifier}` does not export `{imported}`"),
+                        message: super::diagnostics::missing_export_message(
+                            specifier,
+                            imported,
+                            source_module.exported_names(),
+                        ),
                         help: source_module.exports_help(),
                         notes: Vec::new(),
                     });
@@ -227,7 +236,11 @@ impl Inferer<'_> {
             self.diagnostics.push(crate::Diagnostic {
                 severity: crate::Severity::Error,
                 span,
-                message: format!("module `{source_label}` does not export `{source_name}`"),
+                message: super::diagnostics::missing_export_message(
+                    source_label,
+                    source_name,
+                    declarations.exported_names(),
+                ),
                 help: declarations.exports_help(),
                 notes: Vec::new(),
             });
@@ -249,7 +262,7 @@ impl Inferer<'_> {
             self.diagnostics.push(crate::Diagnostic {
                 severity: crate::Severity::Error,
                 span,
-                message: format!("duplicate public export `{public_name}`"),
+                message: ts::cannot_redeclare_export(public_name),
                 help: Vec::new(),
                 notes: vec![(prev, "previously exported here".to_string())],
             });

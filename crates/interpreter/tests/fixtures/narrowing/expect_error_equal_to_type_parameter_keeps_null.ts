@@ -1,4 +1,4 @@
-// expect-error: expected `T`, got `T | null`
+// expect-error: Type 'T | null' is not assignable to type 'T'.
 // `null` is comparable to a type parameter, so equality with a `T` keeps it,
 // as in TypeScript.
 function f<T>(x: T | null, y: T): T | string {

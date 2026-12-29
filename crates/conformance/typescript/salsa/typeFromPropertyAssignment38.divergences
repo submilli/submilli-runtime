@@ -17,5 +17,5 @@ line 10: f
   ours: () => void
 
 errors:
-line 7: ours: expected `number`, got `string` (tsc accepts)
-line 10: ours: expected `number`, got `string` (tsc accepts)
+line 7: ours: Type 'string' is not assignable to type 'number'. (tsc accepts)
+line 10: ours: Type 'string' is not assignable to type 'number'. (tsc accepts)

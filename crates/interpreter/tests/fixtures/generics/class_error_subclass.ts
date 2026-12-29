@@ -32,11 +32,13 @@ function main(): void {
   }
   try {
     boom(7);
-  } catch (e: Wrapped) {
-    assert(e.message === "bad", "typed catch on the generic subclass");
-    const p: unknown = e.payload;
-    assert(typeof p === "number" && p === 7, "payload at a second instantiation");
-    seen = seen + 1;
+  } catch (e) {
+    if (e instanceof Wrapped) {
+      assert(e.message === "bad", "the generic subclass at a second instantiation");
+      const p: unknown = e.payload;
+      assert(typeof p === "number" && p === 7, "payload at a second instantiation");
+      seen = seen + 1;
+    }
   }
   assert(seen === 2, "both clauses ran");
 }

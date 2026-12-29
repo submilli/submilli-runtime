@@ -1,4 +1,4 @@
-// expect-error: expected `void`, got `number`
+// expect-error: Argument of type 'number' is not assignable to parameter of type 'void'.
 // A valid void type argument does not admit a numeric constructor argument.
 class Box<T> {
   constructor(public value: T) {}

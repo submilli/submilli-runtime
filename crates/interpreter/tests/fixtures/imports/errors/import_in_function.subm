@@ -1,4 +1,4 @@
-// expect-error: `import` statements must appear at the top of the file
+// expect-error: An import declaration can only be used at the top level of a namespace or module.
 function main(): void {
   import { v4 } from "submilli:uuid";
 }

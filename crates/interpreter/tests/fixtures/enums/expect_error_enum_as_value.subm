@@ -1,4 +1,4 @@
-// expect-error: `Direction` is an enum type, not a value
+// expect-error: `Direction` is an enum type, not a value; use `Direction.<variant>`
 enum Direction { Up, Down }
 
 function main(): void {

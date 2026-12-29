@@ -10,7 +10,7 @@ function classify(x: NS): number {
 }
 
 // Second site: `typeof === "function"` over an aliased union.
-type NumOrFn = number | (v: number) => number;
+type NumOrFn = number | ((v: number) => number);
 
 function apply(x: NumOrFn): number {
   if (typeof x === "function") {

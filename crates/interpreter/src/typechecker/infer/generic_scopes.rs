@@ -1,5 +1,6 @@
 //! Generic-scope stack management.
 
+use crate::typescript_messages as ts;
 use std::collections::BTreeMap;
 
 use crate::Type;
@@ -116,10 +117,7 @@ impl<'a> Inferer<'a> {
             {
                 self.error_with_help(
                     parameter.span,
-                    format!(
-                        "type parameter `{}` has a circular constraint",
-                        parameter.name
-                    ),
+                    ts::circular_constraint(&parameter.name),
                     vec![
                         "use a structural constraint instead of a cycle of type parameters".into(),
                     ],

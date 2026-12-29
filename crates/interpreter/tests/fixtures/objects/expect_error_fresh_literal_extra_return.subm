@@ -1,6 +1,6 @@
-// expect-error: object literal has unknown field `extra` for the target type
-// expect-error: valid fields: `a`
-// expect-error: remove `extra` or rename it to a valid field
+// expect-error: Object literal may only specify known properties, and 'extra' does not exist in type '{ a: number }'.
+// expect-help: valid fields: `a`
+// expect-help: remove `extra` or rename it to a valid field
 
 function f(): { a: number } {
   return { a: 1, extra: 2 };

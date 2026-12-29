@@ -1,6 +1,8 @@
-// expect-error: unreachable code
-// expect-error: no fallthrough
-// expect-error: cannot assign to field `x` of `Holder | undefined`: the receiver can be `undefined`
+// expect-error: Unreachable code detected.
+// expect-error: Fallthrough case in switch.
+// expect-help: no fallthrough
+// expect-error: Object is possibly 'undefined'.
+// expect-help: cannot assign to field `x` of `Holder | undefined`: the receiver can be `undefined`
 // expect-error-count: 3
 // A compound assignment's receiver is also part of its lowered value; each
 // defect inside it is still one diagnostic.

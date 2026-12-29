@@ -1,8 +1,8 @@
 // A `const` bound to a `?:` of literals has exactly those literal types, so a
 // narrower target rejects it, as in TypeScript.
-// expect-error: expected `"a"`, got `"a" | "b"`
-// expect-error: expected `1`, got `1 | 2`
-// expect-error: expected `"x"`, got `"x" | "y" | "z"`
+// expect-error: Type '"a" | "b"' is not assignable to type '"a"'.
+// expect-error: Type '1 | 2' is not assignable to type '1'.
+// expect-error: Type '"x" | "y" | "z"' is not assignable to type '"x"'.
 // expect-error-count: 3
 function pick(): boolean {
   return "ab".length === 2;

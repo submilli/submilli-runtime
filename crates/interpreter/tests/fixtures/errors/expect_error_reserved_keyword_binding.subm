@@ -1,5 +1,5 @@
-// expect-error: `default` is a reserved keyword and can't be used as a name
-// expect-error: rename it, for example: `defaultValue`
+// expect-error: Identifier expected. 'default' is a reserved word that cannot be used here.
+// expect-help: rename it, for example: `defaultValue`
 
 function main(): void {
   const default = "x";

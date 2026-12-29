@@ -12,11 +12,11 @@
 // same degeneration to "any". Each rejection below names the offending field,
 // so the author knows which property to change, not merely that the result type
 // is unsupported.
-// expect-error: field `handler`
-// expect-error: field `payload`
-// expect-error: field `size`
-// expect-error: field `blob`
-// expect-error: field `next`
+// expect-error: `llm.call<WithFunction>` has no JSON Schema: field `handler`: functions have no JSON form
+// expect-error: `llm.call<WithUnknown>` has no JSON Schema: field `payload`: `unknown` has no JSON Schema — an unconstrained schema would let the model return anything; name the shape you expect
+// expect-error: `llm.call<WithBigInt>` has no JSON Schema: field `size`: `bigint` has no JSON number form — use `number` or a `string` encoding
+// expect-error: `llm.call<WithBytes>` has no JSON Schema: field `blob`: `Uint8Array` has no JSON form — use a `string` encoding such as base64
+// expect-error: `llm.call<Node>` has no JSON Schema: field `next`: this interface has no data shape — method-bearing interfaces are nominal, and recursive ones cannot be inlined
 import llm from "submilli:llm";
 
 interface WithFunction {

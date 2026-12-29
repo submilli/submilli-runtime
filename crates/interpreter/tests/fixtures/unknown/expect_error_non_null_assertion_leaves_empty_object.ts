@@ -1,4 +1,4 @@
-// expect-error: field `length` does not exist on `{}`
+// expect-error: Property 'length' does not exist on type '{}'.
 
 function main(): void {
   const x: unknown = "hello";

@@ -5,6 +5,6 @@ line 21: n
   ours: E
 
 errors:
-line 24: ours: expected `E`, got `number` (tsc accepts)
-line 25: ours: expected `E`, got `number` (tsc accepts)
-line 26: ours: expected `E`, got `number` (tsc accepts)
+line 24: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)
+line 25: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)
+line 26: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)

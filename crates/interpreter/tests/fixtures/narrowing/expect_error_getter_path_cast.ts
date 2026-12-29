@@ -1,4 +1,4 @@
-// expect-error: expected `string`, got `string | null`
+// expect-error: Type 'string | null' is not assignable to type 'string'.
 
 class Flip {
   private reads: number = 0;

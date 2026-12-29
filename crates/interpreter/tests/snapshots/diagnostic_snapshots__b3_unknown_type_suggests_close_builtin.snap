@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  let n: numbre = 1;\")"
 ---
-error: unknown type `numbre`
+error: Cannot find name 'numbre'. Did you mean 'number'?
  --> test.subm:2:10
   |
 1 | function main(): void {

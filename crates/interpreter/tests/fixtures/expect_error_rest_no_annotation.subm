@@ -1,3 +1,4 @@
-// expect-error: rest parameter requires a type annotation
+// expect-error: Rest parameter 'xs' implicitly has an 'any[]' type.
+// expect-help: write the type of an array: `...xs: T[]`
 function f(...xs): void {}
 function main(): void {}

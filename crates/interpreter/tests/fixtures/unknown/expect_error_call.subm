@@ -1,4 +1,5 @@
-// expect-error: cannot call value of type `unknown`
+// expect-error: 'f' is of type 'unknown'.
+// expect-help: cannot call value of type `unknown`
 
 function main(): void {
   const f: unknown = 1;

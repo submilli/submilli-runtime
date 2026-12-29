@@ -2,7 +2,7 @@
 // callback inside an object literal argument is typed, as in tsc. So `1`
 // decides `T` here, and the field that doesn't fit it is reported, not the
 // later argument.
-// expect-error: expected `number | Box<number>`, got `Box<boolean>`
+// expect-error: Type 'Box<boolean>' is not assignable to type 'number | Box<number>'.
 // expect-error-count: 1
 class Box<A> {
   constructor(public v: A) {}

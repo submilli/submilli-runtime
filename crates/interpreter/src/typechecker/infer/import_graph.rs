@@ -1,4 +1,5 @@
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use std::collections::BTreeMap;
 
@@ -139,11 +140,13 @@ fn add_graph_edge(
             diagnostics.push(Diagnostic {
                 severity: crate::Severity::Error,
                 span,
-                message: format!(
-                    "import escapes package root: `{specifier}` climbs above the package root"
-                ),
+                message: ts::cannot_find_module(specifier),
                 help: vec![
-                    "a relative import may not use `..` to leave the package; import a package specifier or a module at or below the root instead"
+                    format!(
+                        "import escapes package root: `{specifier}` climbs above the package root"
+                    ),
+                    "a relative import may not use `..` to leave the package; import a package \
+                     specifier or a module at or below the root instead"
                         .to_string(),
                 ],
                 notes: Vec::new(),
@@ -155,7 +158,7 @@ fn add_graph_edge(
         diagnostics.push(Diagnostic {
             severity: crate::Severity::Error,
             span,
-            message: format!("no such module `{specifier}`"),
+            message: ts::cannot_find_module(specifier),
             help: available_modules_help_from_paths(modules.keys()),
             notes: Vec::new(),
         });

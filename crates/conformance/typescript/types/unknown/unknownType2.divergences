@@ -13,5 +13,5 @@ line 143: x
   ours: StringEnum.C
 
 errors:
-line 137: ours: `switch` case body must end with `break` or `return` — no fallthrough (tsc accepts)
-line 139: ours: `switch` case body must end with `break` or `return` — no fallthrough (tsc accepts)
+line 137: ours: Fallthrough case in switch. (tsc accepts)
+line 139: ours: Fallthrough case in switch. (tsc accepts)

@@ -1,4 +1,5 @@
-// expect-error: `continue` outside of a loop
+// expect-error: Jump target cannot cross function boundary.
+// expect-help: A 'continue' statement can only be used within an enclosing iteration statement.
 function main(): void {
   continue;
 }

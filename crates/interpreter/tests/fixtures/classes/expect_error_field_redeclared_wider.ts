@@ -1,9 +1,15 @@
-// expect-error: field `v` is not compatible with the inherited declaration
-// expect-error: field `w` is not compatible with the inherited declaration
-// expect-error: field `p` is not compatible with the inherited declaration
-// expect-error: field `g` is not compatible with the inherited declaration
-// expect-error: field `o` is not compatible with the inherited declaration
-// expect-error: field `h` is not compatible with the inherited declaration
+// expect-error: Property 'v' in type 'Mistyped' is not assignable to the same property in base type 'Base'.
+// expect-help: field `v` is not compatible with the inherited declaration
+// expect-error: Property 'w' in type 'Widened' is not assignable to the same property in base type 'Base'.
+// expect-help: field `w` is not compatible with the inherited declaration
+// expect-error: Property 'p' in type 'ParamProp' is not assignable to the same property in base type 'Base'.
+// expect-help: field `p` is not compatible with the inherited declaration
+// expect-error: Property 'g' in type 'UnboundParam' is not assignable to the same property in base type 'GenericBase'.
+// expect-help: field `g` is not compatible with the inherited declaration
+// expect-error: Property 'o' in type 'MadeOptional' is not assignable to the same property in base type 'Base'.
+// expect-help: field `o` is not compatible with the inherited declaration
+// expect-error: Property 'h' in type 'PassthroughShadow' is not assignable to the same property in base type 'GenericBase'.
+// expect-help: field `h` is not compatible with the inherited declaration
 // A redeclared field shares the inherited field's payload slot, so a
 // parent-typed receiver reads the child's value through the *parent's* declared
 // type. Sound only when the child's type still satisfies the parent's.

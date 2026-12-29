@@ -1,4 +1,5 @@
-// expect-error: cannot read field `length` on `string | null`: the receiver can be `null`
+// expect-error: 'x' is possibly 'null'.
+// expect-help: cannot read field `length` on `string | null`: the receiver can be `null`
 // The read runs before the assignment that would narrow `x`, so iteration 1
 // sees `null`. The same program without the `continue` reports this too — the
 // explicit back edge must not buy the read a narrowing.

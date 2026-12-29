@@ -1,4 +1,5 @@
-// expect-error: is always false
+// expect-error: `Box<number> instanceof StrBox` is always false: the types are not related
+// expect-error: Property 's' does not exist on type 'Box<number>'.
 // `StrBox` fixes its parent's argument to `string`, so no `Box<number>` can
 // ever be one — the erased runtime walk must not hide that.
 class Box<T> {

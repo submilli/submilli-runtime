@@ -1,4 +1,4 @@
-// expect-warning: `??` on non-nullable type
+// expect-warning: `??` on non-nullable type `string` — right side is unreachable
 // A left side that is *only* `null` always takes the right side. Running it
 // through `strip_null` instead yields the `Error` poison type, which carries no
 // diagnostic and panics `value_type` at codegen — so the result has to be the

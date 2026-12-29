@@ -1,5 +1,5 @@
 // A mismatched assignment is reported once, wherever it assigns.
-// expect-error: parameter `a`: expected `number`, got `string`
+// expect-error: Type 'number' is not assignable to type 'string'.
 // expect-error-count: 5
 type Bin = (a: number, b: number) => number;
 let moduleFn: Bin | null = null;

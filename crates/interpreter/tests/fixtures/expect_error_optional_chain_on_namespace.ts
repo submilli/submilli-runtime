@@ -1,12 +1,13 @@
 // expect-error: `Number` is a namespace, not a value — `?.` has nothing to guard
-// expect-error: write `Number.EPSILON`, not `Number?.EPSILON`
+// expect-help: write `Number.EPSILON`, not `Number?.EPSILON`
 // expect-error: `Temporal.Instant` is a namespace, not a value — `?.` has nothing to guard
-// expect-error: write `Temporal.Instant.from`, not `Temporal.Instant?.from`
+// expect-help: write `Temporal.Instant.from`, not `Temporal.Instant?.from`
 // expect-error: `Temporal.Duration` is a namespace, not a value — `?.` has nothing to guard
 // expect-error: `String` is a namespace, not a value — `?.` has nothing to guard
-// expect-error: write `String(…)`, not `String?.(…)`
+// expect-help: write `String(…)`, not `String?.(…)`
 // expect-error: this expression is a namespace, not a value — `?.` has nothing to guard
-// expect-error: drop the `?` — a namespace is never null
+// expect-help: drop the `?` — a namespace is never null
+// expect-error: Element implicitly has an 'any' type because expression of type '"0"' can't be used to index type 'NumberConstructor'.
 // A static-dispatch interface binding lowers to an inert typed null that every
 // call site drops, so a `?.` on it would see that null, short-circuit, and yield
 // `null` where the member was asked for.

@@ -1,4 +1,6 @@
-// expect-error: no fallthrough
+// expect-error: Fallthrough case in switch.
+// expect-help: no fallthrough
+// expect-error: Function lacks ending return statement and return type does not include 'undefined'.
 function f(a: number, b: number): number {
  switch (a) {
  case 1:

@@ -1,7 +1,8 @@
 // An assertion in one branch narrows only that branch, and one in a loop body
 // does not narrow the loop's next iteration.
 // expect-error-count: 2
-// expect-error: cannot read field `length` on `unknown`
+// expect-error: 'v' is of type 'unknown'.
+// expect-help: cannot read field `length` on `unknown`
 function assertIsString(x: unknown): asserts x is string {
   if (typeof x !== "string") throw new Error("not a string");
 }

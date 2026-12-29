@@ -1,9 +1,8 @@
 ---
 source: crates/interpreter/tests/diagnostic_snapshots.rs
-assertion_line: 225
 expression: render_all(source)
 ---
-error: object literal has unknown field `z` for the target type
+error: Object literal may only specify known properties, and 'z' does not exist in type '{ x: number; y: number }'.
  --> test.subm:3:17
   |
 2 | function main(): void {
@@ -15,11 +14,13 @@ help: valid fields: `x`, `y`
   |
 help: remove `z` or rename it to `x`
 ---
-error: object literal is missing required field `y`
+error: Argument of type '{ x: number; z: number }' is not assignable to parameter of type '{ x: number; y: number }'.
  --> test.subm:3:9
   |
 2 | function main(): void {
 3 |   takes({ x: 1, z: 3 });
   |         ^^^^^^^^^^^^^^
 4 | }
+  |
+help: Property 'y' is missing in type '{ x: number; z: number }' but required in type '{ x: number; y: number }'.
 ---

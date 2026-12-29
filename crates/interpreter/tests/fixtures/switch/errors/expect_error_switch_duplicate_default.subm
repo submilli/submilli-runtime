@@ -1,4 +1,5 @@
-// expect-error: duplicate `default` clause
+// expect-error: A 'default' clause cannot appear more than once in a 'switch' statement.
+// expect-error: Expression expected.
 function main(): void {
   let x: number = 1;
   switch (x) {

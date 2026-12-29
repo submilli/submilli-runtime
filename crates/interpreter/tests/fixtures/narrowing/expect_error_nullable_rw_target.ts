@@ -8,27 +8,30 @@
 // statement. A compound assignment's right-hand side stays elided, since it is
 // whatever the caller wrote.
 //
-// expect-error: `f` on `CBox` is nullable; `+=` requires a field that is never `null`
-// expect-error: write the assignment out: `if (c.f !== null) { c.f = c.f + …; }`
-// expect-error: `f` on `IBox` is nullable; `+=` requires a field that is never `null`
-// expect-error: write the assignment out: `if (i.f !== null) { i.f = i.f + …; }`
-// expect-error: `f` on `{ f: number | null }` is nullable; `+=` requires a field that is never `null`
-// expect-error: `f` on `Opt` is optional; `++` requires a field that is never `undefined`
-// expect-error: write the assignment out: `if (o.f !== undefined) { o.f = o.f + 1; }`
-// expect-error: `n` on `CBox` is nullable; `--` requires a field that is never `null`
-// expect-error: write the assignment out: `if (c.n !== null) { c.n = c.n - 1; }`
-// expect-error: `b` on `CBox` is nullable; `*=` requires a field that is never `null`
-// expect-error: write the assignment out: `if (c.b !== null) { c.b = c.b * …; }`
+// expect-error: 'c.f' is possibly 'null'.
+// expect-help: write the assignment out: `if (c.f !== null) { c.f = c.f + …; }`
+// expect-error: 'i.f' is possibly 'null'.
+// expect-help: write the assignment out: `if (i.f !== null) { i.f = i.f + …; }`
+// expect-error: 's.f' is possibly 'null'.
+// expect-error: 'o.f' is possibly 'undefined'.
+// expect-help: write the assignment out: `if (o.f !== undefined) { o.f = o.f + 1; }`
+// expect-error: 'c.n' is possibly 'null'.
+// expect-help: write the assignment out: `if (c.n !== null) { c.n = c.n - 1; }`
+// expect-error: 'c.b' is possibly 'null'.
+// expect-help: write the assignment out: `if (c.b !== null) { c.b = c.b * …; }`
 //
 // A field whose non-null form has no `+=` at all is NOT a nullability problem —
 // a guard would change nothing — so those fall through to the operator's own
 // message rather than blaming the null.
-// expect-error: `+=` not defined for `boolean | null` and `boolean`
+// expect-error: 'flag' is possibly 'null'.
+// expect-help: `+=` not defined for `boolean | null` and `boolean`
 // Concatenation is valid, but its string result cannot be stored in a literal-only field.
-// expect-error: expected `"a" | "b" | null`, got `string`
+// expect-error: Type 'string' is not assignable to type '"a" | "b" | null'.
 // A numeric literal's arithmetic result widens to number, which cannot be stored
 // back into a literal-only field — `lit = lit + 1` would not compile.
-// expect-error: postfix `++` expects `number` or `bigint`, found `1 | null`
+// expect-error: 'c.one' is possibly 'null'.
+// expect-help: postfix `++` expects `number` or `bigint`, found `1 | null`
+// expect-error: Type 'number' is not assignable to type '1 | null'.
 class CBox {
   f: number | null = 1;
   n: number | null = 1;

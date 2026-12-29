@@ -1,7 +1,7 @@
 // `Parameters` and `ReturnType` of a generic function type read its own type
 // parameters as their bounds, or `unknown`, as tsc does: they don't leak as
 // free names that an enclosing type parameter of the same name would match.
-// expect-error: expected `number`, got `unknown`
+// expect-error: Type 'unknown' is not assignable to type 'number'.
 // expect-error-count: 2
 type G = <T>(x: T) => T;
 

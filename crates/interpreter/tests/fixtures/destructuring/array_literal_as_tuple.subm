@@ -21,8 +21,9 @@ function main(): void {
   const [head, ...tail] = [1, "a", true];
   const index = tail.length - 1;
   assert(head === 1 && tail[0] === "a" && tail[index] === true, "a rest element takes the remaining elements");
-  tail.push("b");
-  assert(tail.length === 3, "a rest element is an array");
+  const grown: (string | boolean)[] = tail;
+  grown.push("b");
+  assert(grown.length === 3, "a rest element is an array");
   const [...whole] = [1, 2, 3];
   whole.push(4);
   assert(whole.length === 4, "a pattern of only a rest element keeps the literal an array");

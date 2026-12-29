@@ -1,4 +1,7 @@
-// expect-error: rest element must be the last element
+// expect-error: A rest element must be last in a destructuring pattern.
+// expect-help: move `...` after every other binding
+// expect-error: Expression expected.
+// expect-error: Cannot find name 'a'.
 
 function main(): void {
   const obj: { a: number; b: number } = { a: 1, b: 2 };

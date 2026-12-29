@@ -1,4 +1,4 @@
 types: 2 of 8 tsc entries compared, 0 differ
 
 errors:
-line 10: ours: cannot cast `{ a: undefined }` to `Foo`: no assignable direction between these types (tsc accepts)
+line 10: ours: Conversion of type '{ a: undefined }' to type 'Foo' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first. (tsc accepts)

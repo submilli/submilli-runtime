@@ -1,5 +1,5 @@
 // An assignment used as a value gets the checks of the assignment statement.
-// expect-error: cannot assign to const binding `c`
+// expect-error: Cannot assign to 'c' because it is a constant.
 
 function main(): void {
   const c = 1;

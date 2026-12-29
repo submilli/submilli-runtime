@@ -1,4 +1,5 @@
-// expect-error: not a valid narrowing guard
+// expect-error: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"circle"' have no overlap.
+// expect-help: not a valid narrowing guard
 
 
 function main(): void {

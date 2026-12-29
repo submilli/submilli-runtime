@@ -1,5 +1,5 @@
-// expect-error: exported global `DEFAULT` uses private type `Result`
-// expect-error: `Result` is declared in a block: move it to the top level of this module and export it
+// expect-error: exported global `DEFAULT` uses private type `Result` in its type annotation
+// expect-help: `Result` is declared in a block: move it to the top level of this module and export it
 
 export const DEFAULT = ((): number => 0)() === 0
   ? (() => {

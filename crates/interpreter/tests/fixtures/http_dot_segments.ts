@@ -6,7 +6,7 @@
 // that reached the policy would be a `PermissionDeniedError` instead, and a URL
 // the guard accepts shows up as exactly that. `build` in `submilli:url` refuses
 // the same paths, since it would otherwise remove the segment before `get` saw it.
-import { get, post, put, patch, delete, head, options, request, download } from "submilli:http";
+import { get, post, put, patch, delete as remove, head, options, request, download } from "submilli:http";
 import { build, encodeComponent } from "submilli:url";
 
 const SPELLINGS: string[] = ["..", ".", "%2E%2E", "%2e%2e", ".%2E", "%2E.", "%2e", "%2E"];
@@ -30,14 +30,6 @@ function refused(url: string): void {
 function accepted(url: string): void {
   const result = outcome(() => { get(url); });
   assert(result === "policy", url + " must reach the policy, got " + result);
-}
-
-class Body {
-  serialized: number = 0;
-  toJson(): string {
-    this.serialized = this.serialized + 1;
-    return "{}";
-  }
 }
 
 function main(): void {
@@ -73,18 +65,24 @@ function main(): void {
   refused("https://example.com/customers/" + encodeComponent("..") + "/admin");
 
   // Every entry point refuses, before the body is serialized.
-  const body = new Body();
+  let serialized = 0;
+  const body = {
+    toJson: (): string => {
+      serialized = serialized + 1;
+      return "{}";
+    },
+  };
   const url = "https://example.com/a/../b";
   assert(outcome(() => { post(url, body); }).startsWith("refused: "), "post");
   assert(outcome(() => { put(url, body); }).startsWith("refused: "), "put");
   assert(outcome(() => { patch(url, body); }).startsWith("refused: "), "patch");
-  assert(outcome(() => { delete(url); }).startsWith("refused: "), "delete");
+  assert(outcome(() => { remove(url); }).startsWith("refused: "), "delete");
   assert(outcome(() => { head(url); }).startsWith("refused: "), "head");
   assert(outcome(() => { options(url); }).startsWith("refused: "), "options");
   assert(outcome(() => { request("POST", url, body); }).startsWith("refused: "), "request");
-  assert(body.serialized === 0, "a refused request does not serialize its body");
+  assert(serialized === 0, "a refused request does not serialize its body");
   assert(outcome(() => { post("https://example.com/a/b", body); }) === "policy", "accepted post");
-  assert(body.serialized === 1, "an accepted request serializes its body before the policy check");
+  assert(serialized === 1, "an accepted request serializes its body before the policy check");
 
   const downloaded = outcome(() => { download(url, "/out.txt"); });
   assert(downloaded.startsWith("refused: http.download: "), "download: " + downloaded);

@@ -1,6 +1,8 @@
-// expect-error: numeric separators are only allowed between digits
-// expect-error: only one numeric separator is allowed between digits
-// expect-error: a numeric separator cannot follow a leading `0`
+// expect-error: Numeric separators are not allowed here.
+// expect-help: remove the `_`: a separator goes between two digits, as in `1_000`
+// expect-error: Multiple consecutive numeric separators are not permitted.
+// expect-help: remove the extra `_`
+// expect-help: a separator cannot follow a leading `0`: write `1`
 // expect-error-count: 7
 function main(): void {
   console.log(1_);

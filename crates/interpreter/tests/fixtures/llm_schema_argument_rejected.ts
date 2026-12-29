@@ -11,9 +11,12 @@
 // the structural test of `T`; a hand-written schema or check would let raw
 // parsed JSON reach the guest wearing the declared type. The text forms take
 // no schema either: they return text, and structured output is `call<T>`.
-// expect-error: expected 2-3 argument(s), got 4
-// expect-error: expected 2-3 argument(s), got 5
-// expect-error: `llm.batch` expects 2 argument(s), got 3
+// expect-error: Expected 2-3 arguments, but got 4.
+// expect-help: function llm.call<T>(model: string, prompt: string, files?: readonly string[]): Completion<T>
+// expect-help: function llm.text(model: string, prompt: string, files?: readonly string[]): Completion<string>
+// expect-error: Expected 2-3 arguments, but got 5.
+// expect-error: Expected 2 arguments, but got 3.
+// expect-help: function llm.batch<T>(model: string, prompts: readonly (string | Prompt)[]): Completion<T>[]
 import llm from "submilli:llm";
 
 interface Severity {

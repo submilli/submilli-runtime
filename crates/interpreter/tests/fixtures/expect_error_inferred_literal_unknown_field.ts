@@ -4,14 +4,14 @@
 // literal's return annotation, and declarations inside a function literal.
 // So is one inferred from anything but literals, wherever that argument is,
 // and a union parameter's member with structure around it.
-// expect-error: object literal has unknown field `z` for the target type
-// expect-error: object literal has unknown field `y` for the target type
-// expect-error: object literal has unknown field `x` for the target type
-// expect-error: object literal has unknown field `w` for the target type
-// expect-error: object literal has unknown field `v` for the target type
-// expect-error: object literal has unknown field `u` for the target type
-// expect-error: object literal has unknown field `t` for the target type
-// expect-error: object literal has unknown field `r` for the target type
+// expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ a: number }'.
+// expect-error: Object literal may only specify known properties, and 'y' does not exist in type '{ v: number }'.
+// expect-error: Object literal may only specify known properties, and 'x' does not exist in type 'A'.
+// expect-error: Object literal may only specify known properties, and 'w' does not exist in type 'A'.
+// expect-error: Object literal may only specify known properties, and 'v' does not exist in type 'A'.
+// expect-error: Object literal may only specify known properties, and 'u' does not exist in type '{ a: number }'.
+// expect-error: Object literal may only specify known properties, and 't' does not exist in type '{ a: number }'.
+// expect-error: Object literal may only specify known properties, and 'r' does not exist in type '{ v: T } | T'.
 // expect-error-count: 8
 type A = { a: number };
 

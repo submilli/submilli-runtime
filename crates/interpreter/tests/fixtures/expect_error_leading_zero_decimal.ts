@@ -1,8 +1,9 @@
-// expect-error: decimal literal `09` cannot have a leading zero
-// expect-error: decimal literal `08.5` cannot have a leading zero
-// expect-error: decimal literal `08e1` cannot have a leading zero
-// expect-error: decimal literal `0789` cannot have a leading zero
-// expect-error: decimal literal `08n` cannot have a leading zero
+// expect-error: Decimals with leading zeros are not allowed.
+// expect-help: write `9`
+// expect-help: write `8.5`
+// expect-help: write `8e1`
+// expect-help: write `789`
+// expect-help: write `8n`
 // expect-error-count: 6
 function main(): void {
   console.log(09);

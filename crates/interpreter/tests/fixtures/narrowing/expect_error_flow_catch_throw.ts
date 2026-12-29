@@ -1,4 +1,5 @@
-// expect-error: the receiver can be `null`
+// expect-error: 'x' is possibly 'null'.
+// expect-help: the receiver can be `null`
 function test(x: string | null, fail: boolean): number {
  if (x !== null) {
   try { if (fail) { x = null; throw new Error("bad"); } }

@@ -1,4 +1,5 @@
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::{
     BinOp, BindingKind, Diagnostic, ExprId, ExprKind, Ident, Severity, Span, StmtId, StmtKind,
@@ -152,7 +153,11 @@ impl Inferer<'_> {
             } => self.infer_switch(stmt_id, discriminant, cases, default, span),
             StmtKind::Break => {
                 if self.loop_depth == 0 && self.switch_depth == 0 {
-                    self.error(span, "`break` outside of a loop or `switch`".to_string());
+                    self.error_with_help(
+                        span,
+                        ts::jump_crosses_function_boundary(),
+                        vec![ts::break_outside_loop_or_switch()],
+                    );
                 } else if self.reachable {
                     self.record_break_exit();
                 }
@@ -161,7 +166,11 @@ impl Inferer<'_> {
             }
             StmtKind::Continue => {
                 if self.loop_depth == 0 {
-                    self.error(span, "`continue` outside of a loop".to_string());
+                    self.error_with_help(
+                        span,
+                        ts::jump_crosses_function_boundary(),
+                        vec![ts::continue_outside_loop()],
+                    );
                 } else {
                     // `continue` is transparent to switch — skip to the innermost Loop frame.
                     if self.reachable
@@ -420,7 +429,11 @@ impl Inferer<'_> {
                         None
                     } else {
                         if !super::assignable(&Type::Undefined, ret, self.resolver()) {
-                            self.error(span, format!("expected `return` value of type `{ret}`"));
+                            self.error_with_help(
+                                span,
+                                ts::type_not_assignable("undefined", ret),
+                                vec![format!("expected `return` value of type `{ret}`")],
+                            );
                         }
                         Some(self.undefined_return_value(span)?)
                     }
@@ -969,15 +982,18 @@ impl Inferer<'_> {
                     .is_some_and(|t| self.classify_for_of_source(&t).is_some());
                 let culprit =
                     self.nullish_culprit(&[(typed_iter, &iter_ty)], |_| non_null_iterates);
-                self.error_with_narrowing_hint(
-                            self.ast.try_expr(iter).map_err(super::arena_failure)?.span,
-                            format!(
-                                "`for-of` requires an array, tuple, string, `Iterator<T>`, or `Iterable<T>`, got `{}`",
-                                iter_ty.peel(),
-                            ),
-                            Vec::new(),
-                            culprit,
-                        )?;
+                let iter_span = self.ast.try_expr(iter).map_err(super::arena_failure)?.span;
+                let message = if super::diagnostics::spells_nullish(&iter_ty) {
+                    self.possibly_absent_message(iter_span, &iter_ty)
+                } else {
+                    ts::not_iterable(&iter_ty)
+                };
+                let accepted = format!(
+                    "`for-of` requires an array, tuple, string, `Iterator<T>`, or \
+                     `Iterable<T>`, got `{}`",
+                    iter_ty.peel(),
+                );
+                self.error_with_narrowing_hint(iter_span, message, vec![accepted], culprit)?;
             }
             (Type::Error, crate::ForOfKind::Array)
         };
@@ -986,12 +1002,14 @@ impl Inferer<'_> {
             if !matches!(element_ty, Type::Error)
                 && !assignable(&element_ty, &declared, self.resolver())
             {
-                self.error(
-                            a.span,
-                            format!(
-                                "loop variable type `{declared}` is not compatible with array element type `{element_ty}`",
-                            ),
-                        );
+                self.error_with_help(
+                    a.span,
+                    ts::for_of_type_annotation(),
+                    vec![format!(
+                        "loop variable type `{declared}` is not compatible with array element \
+                         type `{element_ty}`",
+                    )],
+                );
             }
             declared
         } else {
@@ -1198,16 +1216,12 @@ impl Inferer<'_> {
                 annotation_valid = false;
                 ty
             } else {
-                self.error_with_help(
-                    annotation.span,
-                    format!(
+                self.error_with_help(annotation.span, ts::catch_variable_annotation(), vec![format!(
                         "a `catch` binding must be `Error`, `unknown`, or a class extending `Error`; got `{ty}`"
                     ),
-                    vec![
                         "remove the annotation (or use `: unknown` or `: Error`) to catch every thrown error; a subclass annotation catches only that error type and re-raises the rest"
                             .to_string(),
-                    ],
-                );
+                    ]);
                 annotation_valid = false;
                 error_class.clone()
             }
@@ -1349,6 +1363,31 @@ impl Inferer<'_> {
         {
             return Ok(StaticWrite::NotClassName);
         }
+        let writes_variant = self
+            .lookup_named_type(&recv_ident.name)
+            .is_some_and(|sym| match &sym.kind {
+                crate::TypeKind::NumberEnum { variants, .. } => {
+                    variants.iter().any(|(variant, _)| *variant == name.name)
+                }
+                crate::TypeKind::StringEnum { variants, .. } => {
+                    variants.iter().any(|(variant, _)| *variant == name.name)
+                }
+                _ => false,
+            });
+        if writes_variant {
+            self.error_with_help(
+                name.span,
+                ts::read_only_property(&name.name),
+                vec![format!(
+                    "`{}` is a variant of enum `{}`",
+                    name.name,
+                    crate::lower_local_types::display_type_name(&recv_ident.name)
+                )],
+            );
+            return Ok(StaticWrite::Rejected {
+                receiver: recv_ident.clone(),
+            });
+        }
         let Some((class_name, class_mangled)) =
             self.lookup_named_type(&recv_ident.name).and_then(|sym| {
                 matches!(sym.kind, crate::TypeKind::Class { .. })
@@ -1367,14 +1406,17 @@ impl Inferer<'_> {
                     if field.readonly {
                         self.error_with_help(
                             name.span,
-                            format!(
-                                "cannot assign to static readonly field `{class_name}.{}`",
-                                name.name,
-                            ),
-                            vec![format!(
-                                "drop `readonly` from the declaration to make `{}` writable",
-                                name.name
-                            )],
+                            ts::read_only_property(&name.name),
+                            vec![
+                                format!(
+                                    "cannot assign to static readonly field `{class_name}.{}`",
+                                    name.name,
+                                ),
+                                format!(
+                                    "drop `readonly` from the declaration to make `{}` writable",
+                                    name.name
+                                ),
+                            ],
                         );
                         return Ok(StaticWrite::Rejected { receiver });
                     }
@@ -1739,14 +1781,14 @@ impl Inferer<'_> {
                     } else {
                         self.error_with_help(
                             name.span,
-                            format!(
-                                "cannot assign to read-only accessor `{}` on `{}`",
-                                name.name, receiver_ty,
-                            ),
-                            vec![format!(
-                                "add a `set {}(v: T)` accessor to write it",
-                                name.name
-                            )],
+                            ts::read_only_property(&name.name),
+                            vec![
+                                format!(
+                                    "cannot assign to read-only accessor `{}` on `{}`",
+                                    name.name, receiver_ty,
+                                ),
+                                format!("add a `set {}(v: T)` accessor to write it", name.name),
+                            ],
                         );
                         Type::Error
                     }
@@ -1754,12 +1796,14 @@ impl Inferer<'_> {
                     if field.readonly && !self.readonly_write_allowed(receiver, &decl_mangled)? {
                         self.error_with_help(
                             name.span,
-                            format!(
-                                "cannot assign to readonly field `{}` on `{}`",
-                                name.name, receiver_ty,
-                            ),
+                            ts::read_only_property(&name.name),
                             vec![
-                                "a `readonly` field is writable only in the constructor of its declaring class"
+                                format!(
+                                    "cannot assign to readonly field `{}` on `{}`",
+                                    name.name, receiver_ty,
+                                ),
+                                "a `readonly` field is writable only in the constructor of its \
+                                 declaring class"
                                     .to_string(),
                             ],
                         );
@@ -1804,12 +1848,13 @@ impl Inferer<'_> {
             placeholder(self, None)?
         } else if let Some((prop_sig, _, _, _)) = self.find_property(&receiver_ty, &name.name) {
             if prop_sig.readonly {
-                self.error(
+                self.error_with_help(
                     name.span,
-                    format!(
+                    ts::read_only_property(&name.name),
+                    vec![format!(
                         "cannot assign to readonly property `{}` on `{}`",
                         name.name, receiver_ty,
-                    ),
+                    )],
                 );
                 placeholder(self, Some(&prop_sig.ty))?
             } else {
@@ -1848,12 +1893,13 @@ impl Inferer<'_> {
             });
             if let Some(field) = field_lookup {
                 if field.readonly {
-                    self.error(
+                    self.error_with_help(
                         name.span,
-                        format!(
+                        ts::read_only_property(&name.name),
+                        vec![format!(
                             "cannot assign to readonly property `{}` on `{}`",
                             name.name, receiver_ty,
-                        ),
+                        )],
                     );
                 }
                 // Optional field widens to `T | null` on the write side.
@@ -1879,7 +1925,7 @@ impl Inferer<'_> {
                 let help = vec![self.format_definition(&receiver_ty)];
                 self.error_with_help(
                     name.span,
-                    format!("no field `{}` on type `{}`", name.name, receiver_ty,),
+                    self.property_does_not_exist(&receiver_ty, &name.name),
                     help,
                 );
                 placeholder(self, None)?
@@ -2123,7 +2169,11 @@ impl Inferer<'_> {
                     .is_some_and(|write| !write.writable)
             });
             if readonly {
-                self.error(span, format!("cannot assign to readonly property `{name}`"));
+                self.error_with_help(
+                    span,
+                    ts::read_only_property(name),
+                    vec![format!("cannot assign to readonly property `{name}`")],
+                );
                 return;
             }
         }
@@ -2153,9 +2203,12 @@ impl Inferer<'_> {
             Some((super::utility_types::Utility::Readonly, _))
         );
         if through_readonly {
-            self.error(
+            self.error_with_help(
                 recv_span,
-                format!("cannot assign through `{receiver_ty}`, which only permits reading"),
+                ts::read_only_index_signature(&receiver_ty),
+                vec![format!(
+                    "cannot assign through `{receiver_ty}`, which only permits reading"
+                )],
             );
         }
         let key = self.generic_index_key(&receiver_ty, index)?;
@@ -2213,8 +2266,9 @@ impl Inferer<'_> {
             };
             self.error_with_help(
                 recv_span,
-                format!("cannot assign to an element of `{receiver_ty}`"),
+                ts::read_only_index_signature(receiver_ty),
                 vec![
+                    format!("cannot assign to an element of `{receiver_ty}`"),
                     "a `readonly` array or tuple only permits reading".to_string(),
                     copy_help.to_string(),
                 ],
@@ -2246,8 +2300,12 @@ impl Inferer<'_> {
             Type::Error => Type::Error,
             _ => {
                 let help = vec![self.format_definition(receiver_ty)];
-                self.error_with_help(
+                let sentence = receiver_ty
+                    .is_string_shaped()
+                    .then(|| ts::read_only_index_signature("String"));
+                self.error_with_fact(
                     fallback_span,
+                    sentence,
                     format!("cannot assign to index of `{receiver_ty}`"),
                     help,
                 );
@@ -2612,7 +2670,7 @@ impl Inferer<'_> {
                     self.diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         span: target.span,
-                        message: format!("cannot assign to const binding `{}`", target.name),
+                        message: ts::cannot_assign_to_constant(&target.name),
                         help: vec![format!(
                             "declare with `let` if reassignment is required: `let {} = …;`",
                             target.name
@@ -2634,9 +2692,10 @@ impl Inferer<'_> {
                 ValueKind::Function { .. } => {
                     self.error_with_help(
                         target.span,
-                        format!("cannot assign to function `{}`", target.name),
+                        ts::cannot_assign_to_function(&target.name),
                         vec![
-                            "top-level functions are immutable; declare a `let f = …` binding to reassign"
+                            "top-level functions are immutable; declare a `let f = …` binding \
+                             to reassign"
                                 .to_string(),
                         ],
                     );
@@ -2650,7 +2709,7 @@ impl Inferer<'_> {
                 }
             }
         } else {
-            self.report_unresolved_identifier(&target.name, target.span);
+            self.report_unresolved_target(&target.name, target.span);
             let (typed_value, _) = self.infer_expr(value, None)?;
             // Placeholder; downstream Type::Error suppression handles cascades.
             TypedStmtKind::AssignLocal {
@@ -2810,7 +2869,7 @@ impl Inferer<'_> {
                     self.diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         span: target.span,
-                        message: format!("cannot assign to const binding `{}`", target.name),
+                        message: ts::cannot_assign_to_constant(&target.name),
                         help: vec![format!(
                             "declare with `let` if reassignment is required: `let {} = …;`",
                             target.name
@@ -2828,9 +2887,10 @@ impl Inferer<'_> {
                 ValueKind::Function { .. } => {
                     self.error_with_help(
                         target.span,
-                        format!("cannot assign to function `{}`", target.name),
+                        ts::cannot_assign_to_function(&target.name),
                         vec![
-                            "top-level functions are immutable; declare a `let f = …` binding to reassign"
+                            "top-level functions are immutable; declare a `let f = …` binding \
+                             to reassign"
                                 .to_string(),
                         ],
                     );
@@ -2844,7 +2904,7 @@ impl Inferer<'_> {
                 }
             }
         } else {
-            self.report_unresolved_identifier(&target.name, target.span);
+            self.report_unresolved_target(&target.name, target.span);
             let (typed_value, _) = self.infer_expr(value, None)?;
             TypedStmtKind::AssignLocal {
                 ident: target,
@@ -2964,12 +3024,13 @@ impl Inferer<'_> {
             placeholder(self)?
         } else if let Some((prop_sig, _, iface, _)) = self.find_property(&receiver_ty, &name.name) {
             if prop_sig.readonly {
-                self.error(
+                self.error_with_help(
                     name.span,
-                    format!(
+                    ts::read_only_property(&name.name),
+                    vec![format!(
                         "cannot assign to readonly property `{}` on `{}`",
                         name.name, receiver_ty,
-                    ),
+                    )],
                 );
             }
             if self.try_report_nullable_rw_target(
@@ -3007,12 +3068,13 @@ impl Inferer<'_> {
                     })
             }) {
                 if field.readonly {
-                    self.error(
+                    self.error_with_help(
                         name.span,
-                        format!(
+                        ts::read_only_property(&name.name),
+                        vec![format!(
                             "cannot assign to readonly property `{}` on `{}`",
                             name.name, receiver_ty,
-                        ),
+                        )],
                     );
                 }
                 if self.try_report_nullable_rw_target(
@@ -3041,7 +3103,7 @@ impl Inferer<'_> {
                 let help = self.definition_help(&receiver_ty);
                 self.error_with_help(
                     name.span,
-                    format!("no field `{}` on type `{}`", name.name, receiver_ty),
+                    self.property_does_not_exist(&receiver_ty, &name.name),
                     help,
                 );
                 placeholder(self)?
@@ -3287,12 +3349,20 @@ impl Inferer<'_> {
         } else {
             Vec::new()
         };
-        self.error_with_narrowing_hint(
-            op_span,
-            format!("`{sym}=` not defined for `{lt}` and `{rt}`"),
+        let typed_span = |id: ExprId| {
+            self.typed_ast
+                .try_expr(id)
+                .map(|expr| expr.span)
+                .map_err(crate::typechecker::arena_failure)
+        };
+        let (message, help) = self.operator_error(
+            op,
+            &format!("{sym}="),
+            (typed_span(lhs.0)?, lt),
+            (typed_span(rhs.0)?, rt),
             help,
-            culprit,
-        )?;
+        );
+        self.error_with_narrowing_hint(op_span, message, help, culprit)?;
         Ok((
             Type::Error,
             TypedExprKind::Binary {
@@ -4711,9 +4781,9 @@ mod tests {
              function main(): string { let c: C | null = new C(); c.v = \"s\"; return \"x\"; }",
         );
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `number | null`, got `string`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Type 'string' is not assignable to type 'number | null'.")),
             "value error lost: {diags:?}"
         );
     }
@@ -4736,7 +4806,7 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(
             d[0].message,
-            "expected a value in this condition, got `void`"
+            "An expression of type 'void' cannot be tested for truthiness."
         );
     }
 
@@ -4793,7 +4863,7 @@ mod tests {
         let (_, d) = run(r#"function f(): void { try { } catch (e: string) { } }"#);
         assert!(
             d.iter().any(|x| x.message
-                == "a `catch` binding must be `Error`, `unknown`, or a class extending `Error`; got `string`"),
+                == "Catch clause variable type annotation must be 'any' or 'unknown' if specified."),
             "expected catch-type diagnostic, got: {d:?}",
         );
     }

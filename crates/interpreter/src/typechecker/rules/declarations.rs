@@ -134,6 +134,23 @@ impl<'a> TypeDeclarations<'a> {
         self.member_within(ty, member, MAX_ALIAS_EXPANSIONS)
     }
 
+    /// Whether the prelude's `Array` declares `name`. `None` when the packages
+    /// known here do not include the prelude.
+    pub(super) fn array_declares(&self, name: &str) -> Option<bool> {
+        let array = crate::mangle::prelude("Array");
+        self.packages
+            .iter()
+            .find_map(|package| package.type_symbol(&array))
+            .and_then(|symbol| match &symbol.kind {
+                TypeKind::Interface {
+                    methods,
+                    properties,
+                    ..
+                } => Some(methods.contains_key(name) || properties.contains_key(name)),
+                _ => None,
+            })
+    }
+
     /// All statically declared payload properties, including optional properties.
     /// A union can report a property from any alternative at runtime.
     pub(super) fn property_names(&self, ty: &Type) -> Option<Vec<String>> {

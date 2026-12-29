@@ -1,6 +1,8 @@
-// expect-error: the constructor of class `Point` is private
-// expect-error: the constructor of class `Labeled2` is private
-// expect-error: field `nope` does not exist
+// expect-error: Cannot extend a class 'Point'. Class constructor is marked as private.
+// expect-error: Constructor of class 'Point' is private and only accessible within the class declaration.
+// expect-error: Cannot extend a class 'Labeled2'. Class constructor is marked as private.
+// expect-error: Constructor of class 'Labeled2' is private and only accessible within the class declaration.
+// expect-error: Property 'nope' does not exist on type 'Point3'.
 // expect-error-count: 5
 import { Labeled2, Point as Shape } from "@test/shapes";
 

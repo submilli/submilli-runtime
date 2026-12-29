@@ -119,6 +119,7 @@ pub(super) fn with_source_inferer(source: &str, test: impl FnOnce(&mut super::In
         .collect();
     let bindings = super::binding_analysis::analyze(&ast).unwrap();
     let mut tc = super::Inferer {
+        argument_exprs: std::cell::OnceCell::new(),
         source,
         diagnostic_sources: None,
         package_name,
@@ -184,7 +185,7 @@ pub(super) fn with_source_inferer(source: &str, test: impl FnOnce(&mut super::In
         current_super: None,
         in_constructor: false,
         super_seen: false,
-        read_before_super: false,
+        read_before_super: None,
         in_nested_function: false,
         later_globals: Default::default(),
         switch_frames: Vec::new(),

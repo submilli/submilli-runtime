@@ -1,4 +1,4 @@
-// expect-error: duplicate declaration of type `Foo`
+// expect-error: Duplicate identifier 'Foo'.
 
 type Foo = number;
 type Foo = string;

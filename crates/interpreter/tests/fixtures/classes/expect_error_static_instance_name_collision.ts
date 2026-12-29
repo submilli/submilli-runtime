@@ -1,7 +1,6 @@
-// expect-error: method `m` must be called
-// expect-error: method `pick` must be called
-// expect-error: `only` is a static member of `Only` — access it on the class
-// expect-error: `only` is a static member of `Only` — access it on the class
+// expect-error: method `m` must be called — a method reference is not a value
+// expect-error: method `pick` must be called — a method reference is not a value
+// expect-error: Property 'only' does not exist on type 'Only'. Did you mean to access the static member 'Only.only' instead?
 // A class may declare a static and an instance member of the same name
 // (spec.md §Classes). Instance dispatch resolves the name to the *instance*
 // member, so a naming diagnostic on an instance receiver has to report that one

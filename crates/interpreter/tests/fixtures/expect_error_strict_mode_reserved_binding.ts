@@ -1,6 +1,10 @@
 // expect-error-count: 9
-// expect-error: `public` is a reserved word in strict mode and can't be used as a name
-// expect-error: `yield` is a reserved word in strict mode and can't be used as a name
+// expect-error: Identifier expected. 'public' is a reserved word in strict mode. Modules are automatically in strict mode.
+// expect-error: Identifier expected. 'yield' is a reserved word in strict mode. Modules are automatically in strict mode.
+// expect-error: Identifier expected. 'private' is a reserved word in strict mode. Modules are automatically in strict mode.
+// expect-error: Identifier expected. 'static' is a reserved word in strict mode. Modules are automatically in strict mode.
+// expect-error: Identifier expected. 'package' is a reserved word in strict mode. Modules are automatically in strict mode.
+// expect-error: Identifier expected. 'protected' is a reserved word in strict mode. Modules are automatically in strict mode.
 // Strict mode reserves these words, so they can't name a binding or a type.
 class C {
   constructor(public: number) {}

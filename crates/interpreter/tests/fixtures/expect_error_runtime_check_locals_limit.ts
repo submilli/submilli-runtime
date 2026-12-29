@@ -1,4 +1,4 @@
-// expect-error: needs more than the 50000 locals a function may have
+// expect-error: the function this code compiles into needs more than the 50000 locals a function may have
 // Each runtime check is emitted inline and adds locals for every field it
 // tests, so many checks of a wide interface in one function need more locals
 // than a Wasm function may have, though each check alone is small.

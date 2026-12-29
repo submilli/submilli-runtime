@@ -8,6 +8,7 @@
 //! mapped types, distributive conditional types for `Exclude`, `Extract`,
 //! `Parameters` and `ReturnType`, and the intrinsic string mappings).
 
+use crate::typescript_messages as ts;
 use std::collections::BTreeMap;
 
 use crate::{ObjectField, Package, Type, TypeKind};
@@ -977,7 +978,10 @@ impl Evaluator<'_> {
             return Err("the indexed type expands too deeply".into());
         }
         let next = depth + 1;
-        let cannot = || format!("Type `{key}` cannot be used to index type `{object}`");
+        let cannot = || match key.peel() {
+            Type::String | Type::Number => ts::no_index_signature_for_type(object, key),
+            _ => ts::not_an_index_type(key),
+        };
         match object {
             Type::Alias { ty, .. } | Type::Refined { ty, .. } => {
                 return self.index_one(ty, key, depth);
@@ -997,9 +1001,7 @@ impl Evaluator<'_> {
                     .map(|member| self.index_one(member, key, next))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|_| match key_name(key) {
-                        Some(name) => {
-                            format!("Property `{name}` does not exist on type `{object}`")
-                        }
+                        Some(name) => ts::property_does_not_exist(name, object),
                         None => cannot(),
                     })?;
                 return Ok(Type::union(parts));
@@ -1030,10 +1032,10 @@ impl Evaluator<'_> {
                     return Ok(variadic_elem);
                 }
             }
-            return Err(format!(
-                "Tuple type `{object}` of length {} has no element at index {}",
+            return Err(ts::tuple_index_out_of_range(
+                object,
                 tuple.elements.len(),
-                crate::runtime::number::format_number_js(value.0)
+                crate::runtime::number::format_number_js(value.0),
             ));
         }
         // A tuple's length is each count its optional elements allow
@@ -1096,9 +1098,7 @@ impl Evaluator<'_> {
             }) {
                 return Ok(*index.value);
             }
-            return Err(format!(
-                "Property `{name}` does not exist on type `{object}`"
-            ));
+            return Err(ts::property_does_not_exist(name, object));
         }
         // A key type reads the signature tsc applies to it; a `string`
         // signature also takes `number`.

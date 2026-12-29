@@ -137,20 +137,14 @@ impl<'a> Inferer<'a> {
         };
         let alias_package = self.type_package(name);
         if arg_annots.len() != generics.len() {
-            let expected = written_type_args(name, &generics).len();
-            let plural = if expected == 1 {
-                "argument"
-            } else {
-                "arguments"
-            };
+            let written = generics.select_names(written_type_args(name, &generics));
             self.error(
                 span,
-                format!(
-                    "type alias `{}` expects {} type {}, got {}",
+                super::resolve_type::type_argument_arity_message(
                     display_type_name(name),
-                    expected,
-                    plural,
-                    written_type_args(name, arg_annots).len(),
+                    &written,
+                    written.len(),
+                    false,
                 ),
             );
             return Ok(Type::Error);

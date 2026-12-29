@@ -1,4 +1,5 @@
-// expect-error: cannot assign to read-only accessor `value`
+// expect-error: Cannot assign to 'value' because it is a read-only property.
+// expect-help: cannot assign to read-only accessor `value`
 class Box {
   private stored: number = 7;
   get value(): number {

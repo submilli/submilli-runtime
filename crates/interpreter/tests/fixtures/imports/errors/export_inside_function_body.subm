@@ -1,4 +1,5 @@
-// expect-error: must appear at the top of the file
+// expect-error: Modifiers cannot appear here.
+// expect-help: move this `export` to the top level of the module
 function main(): void {
   export const X: number = 1;
   assert(X === 1, "unreachable");

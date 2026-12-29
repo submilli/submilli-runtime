@@ -1,4 +1,5 @@
-// expect-error: cannot read field `length`
+// expect-error: 'x' is possibly 'null'.
+// expect-help: cannot read field `length`
 function check(x: string | null, skip: boolean): number {
   let n = 0;
   do {

@@ -2,9 +2,12 @@
 // rules around them: a data field and an accessor still cannot redeclare each
 // other, and a property with only one half in the whole chain is still one-way.
 //
-// expect-error: `p` redeclares an inherited accessor as a field
-// expect-error: `q` redeclares an inherited field as an accessor
-// expect-error: cannot assign to read-only accessor `g` on `StillGetOnly`
+// expect-error: 'p' is defined as an accessor in class 'FieldOverAccessorBase', but is overridden here in 'FieldOverAccessor' as an instance property.
+// expect-help: `p` redeclares an inherited accessor as a field
+// expect-error: 'q' is defined as a property in class 'AccessorOverFieldBase', but is overridden here in 'AccessorOverField' as an accessor.
+// expect-help: `q` redeclares an inherited field as an accessor
+// expect-error: Cannot assign to 'g' because it is a read-only property.
+// expect-help: cannot assign to read-only accessor `g` on `StillGetOnly`
 // expect-error: property `s` is write-only (no getter)
 class FieldOverAccessorBase {
   get p(): number {

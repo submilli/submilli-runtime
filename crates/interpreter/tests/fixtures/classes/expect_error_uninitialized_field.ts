@@ -1,4 +1,5 @@
-// expect-error: has no initializer and is not assigned in the constructor
+// expect-error: Property 'count' has no initializer and is not definitely assigned in the constructor.
+// expect-help: give it an initializer (`count: T = …`) or assign `this.count` in the constructor
 class Broken {
   name: string;
   count: number;

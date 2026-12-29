@@ -39,5 +39,5 @@ line 35: c6
 errors:
 line 35: tsc TS2488: Type 'F' must have a '[Symbol.iterator]()' method that returns an iterator. (we accept)
 line 11: ours: interface base must be an interface or structural object type (tsc accepts)
-line 16: ours: expected `J`, got `[number, number, number]` (tsc accepts)
-line 18: ours: field `length` does not exist on `J` (tsc accepts)
+line 16: ours: Type '[number, number, number]' is not assignable to type 'J'. (tsc accepts)
+line 18: ours: Property 'length' does not exist on type 'J'. (tsc accepts)

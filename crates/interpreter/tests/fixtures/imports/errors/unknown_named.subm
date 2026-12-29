@@ -1,4 +1,4 @@
-// expect-error: package `submilli:uuid` does not export `nope`
+// expect-error: Module '"submilli:uuid"' has no exported member 'nope'.
 import { nope } from "submilli:uuid";
 
 function main(): void { }

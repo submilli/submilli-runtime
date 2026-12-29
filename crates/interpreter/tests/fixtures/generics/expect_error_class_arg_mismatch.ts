@@ -1,4 +1,4 @@
-// expect-error: expected `Pair<number, number>`
+// expect-error: Argument of type 'Pair<number, string>' is not assignable to parameter of type 'Pair<number, number>'.
 class Pair<K, V> {
   constructor(
     readonly k: K,

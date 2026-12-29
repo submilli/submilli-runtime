@@ -37,7 +37,7 @@ line 27: e
   ours: never
 
 errors:
-line 8: ours: cannot read field `toUpperCase` on non-object type `never` (tsc accepts)
-line 12: ours: cannot read field `toUpperCase` on non-object type `never` (tsc accepts)
-line 20: ours: expected `Error`, got `number` (tsc accepts)
-line 27: ours: cannot read field `toUpperCase` on non-object type `never` (tsc accepts)
+line 8: ours: Property 'toUpperCase' does not exist on type 'never'. (tsc accepts)
+line 12: ours: Property 'toUpperCase' does not exist on type 'never'. (tsc accepts)
+line 20: ours: Type 'number' is not assignable to type 'Error'. (tsc accepts)
+line 27: ours: Property 'toUpperCase' does not exist on type 'never'. (tsc accepts)

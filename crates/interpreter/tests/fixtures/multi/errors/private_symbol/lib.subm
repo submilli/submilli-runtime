@@ -1,4 +1,5 @@
-// expect-error: private to
+// expect-error: Module '"./util"' declares 'hidden' locally, but it is not exported.
+// expect-help: add `export` to `hidden` in module `util` to make it importable
 import { hidden } from "./util";
 
 export const y: number = 1;

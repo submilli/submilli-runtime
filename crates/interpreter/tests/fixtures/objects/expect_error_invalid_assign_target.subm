@@ -1,4 +1,5 @@
-// expect-error: invalid assignment target
+// expect-error: The left-hand side of an assignment expression must be a variable or a property access.
+// expect-help: assign to a variable, a field (`o.f = …`), or an element (`a[i] = …`)
 
 function main(): void {
   1 + 2 = 3;

@@ -1,6 +1,8 @@
-// expect-error: unreachable code
-// expect-error: field `peek` initializer is `() => number | undefined`, expected `() => number`
-// expect-error: no fallthrough
+// expect-error: Unreachable code detected.
+// expect-error: Type '() => number | undefined' is not assignable to type '() => number'.
+// expect-help: field `peek` initializer is `() => number | undefined`, expected `() => number`
+// expect-error: Fallthrough case in switch.
+// expect-help: no fallthrough
 // expect-error-count: 4
 class Machine {
   private state: number = 0;

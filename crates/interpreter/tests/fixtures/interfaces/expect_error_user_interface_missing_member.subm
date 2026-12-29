@@ -1,7 +1,8 @@
-// expect-error: no method `loog` on `Logger`
-// expect-error: did you mean `log`?
-// expect-error: interface Logger
-// expect-error: log(msg: string): void
+// expect-error: Property 'loog' does not exist on type 'Logger'. Did you mean 'log'?
+// expect-help: no method `loog` on `Logger`
+// expect-help: did you mean `log`?
+// expect-help: interface Logger
+// expect-help: log(msg: string): void
 
 interface Logger { log(msg: string): void; }
 

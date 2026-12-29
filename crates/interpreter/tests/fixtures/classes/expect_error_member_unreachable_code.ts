@@ -1,4 +1,4 @@
-// expect-error: unreachable code
+// expect-error: Unreachable code detected.
 // expect-error-count: 3
 class Counter {
   private count: number = 0;

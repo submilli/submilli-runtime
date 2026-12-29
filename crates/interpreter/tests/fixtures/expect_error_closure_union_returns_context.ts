@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `string`
+// expect-error: Type 'string' is not assignable to type 'number'.
 // expect-error-count: 1
 function main(): void {
   const pick: (x: number) => number = x => {

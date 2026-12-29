@@ -1,4 +1,4 @@
-// expect-error: expected `never`, got
+// expect-error: Argument of type '{ base: number; height: number; kind: "tri" }' is not assignable to parameter of type 'never'.
 
 function assertNever(x: never): never {
   throw new Error("unreachable");

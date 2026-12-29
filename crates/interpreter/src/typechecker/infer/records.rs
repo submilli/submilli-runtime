@@ -1,6 +1,7 @@
 //! Index signatures, one or several per object type, share the structural
 //! object representation.
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use std::collections::BTreeMap;
 
@@ -535,7 +536,7 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<Type, CompilerFailure> {
         let [key, value] = args else {
-            self.error(span, "`Record<K, V>` expects two type arguments".into());
+            self.error(span, ts::type_arguments_required("Record<K, T>", 2));
             return Ok(Type::Error);
         };
         let key = self.resolve_type(key)?;
@@ -556,7 +557,11 @@ impl Inferer<'_> {
                     | Type::Null
                     | Type::Undefined
             ) {
-                self.error(span, "Record keys must satisfy `string | number`".into());
+                self.error_with_help(
+                    span,
+                    ts::constraint_not_satisfied(member, "string | number | symbol"),
+                    vec!["Record keys must satisfy `string | number`".to_string()],
+                );
                 return Ok(Type::Error);
             }
             if let Some(keys) = finite_string_keys(member, self.resolver()) {
@@ -568,7 +573,7 @@ impl Inferer<'_> {
             } else {
                 self.error_with_help(
                     span,
-                    format!("unsupported Record key type `{key}`"),
+                    ts::constraint_not_satisfied(member, "string | number | symbol"),
                     vec!["Record keys must satisfy `string | number`".into()],
                 );
                 return Ok(Type::Error);
@@ -600,10 +605,7 @@ impl Inferer<'_> {
                 .iter()
                 .any(|earlier| earlier.key.peel() == index.key.peel())
             {
-                self.error(
-                    annotation.span,
-                    format!("duplicate index signature for type `{}`", index.key),
-                );
+                self.error(annotation.span, ts::duplicate_index_signature(&index.key));
                 continue;
             }
             indexes.push(index);
@@ -617,7 +619,19 @@ impl Inferer<'_> {
     ) -> Result<IndexSignature, CompilerFailure> {
         let key = self.resolve_type(&annotation.key)?;
         if !valid_index_domain(&key) && !matches!(key.peel(), Type::Error) {
-            self.error(annotation.key.span, "index signature keys must satisfy `string | number` and cannot be literal or enum types; use Record for finite keys".into());
+            self.error_with_help(
+                annotation.key.span,
+                if holds_literal(&key) {
+                    ts::index_signature_literal_parameter_type()
+                } else {
+                    ts::index_signature_parameter_type()
+                },
+                vec![
+                    "index signature keys must satisfy `string | number` and cannot be literal \
+                     or enum types; use Record for finite keys"
+                        .to_string(),
+                ],
+            );
         }
         Ok(IndexSignature {
             string_keyof_includes_number: true,
@@ -685,9 +699,11 @@ impl Inferer<'_> {
                 {
                     self.error(
                         check.span,
-                        format!(
-                            "property `{name}` of type `{}` does not satisfy index signature `[key: {}]: {}`",
-                            field.ty, index.key, index.value
+                        ts::property_not_assignable_to_index(
+                            name,
+                            &field.ty,
+                            &index.key,
+                            &index.value,
                         ),
                     );
                 }
@@ -726,10 +742,7 @@ impl Inferer<'_> {
     ) {
         self.error(
             span,
-            format!(
-                "`{}` index type `{}` is not assignable to `{}` index type `{}`",
-                narrow.key, narrow.value, wide.key, wide.value
-            ),
+            ts::index_not_assignable_to_index(&narrow.key, &narrow.value, &wide.key, &wide.value),
         );
     }
 
@@ -818,9 +831,12 @@ impl Inferer<'_> {
             &Type::union(vec![Type::String, Type::Number]),
             self.resolver(),
         ) {
-            self.error(
+            self.error_with_help(
                 span,
-                format!("object index requires a string or number key, got `{key}`"),
+                ts::not_an_index_type(key),
+                vec![format!(
+                    "object index requires a string or number key, got `{key}`"
+                )],
             );
             return Type::Error;
         }
@@ -851,7 +867,11 @@ impl Inferer<'_> {
                     self.note_missable_read();
                     values.push(index.read_ty());
                 } else {
-                    self.error(span, format!("no field `{key}` on type `{receiver}`"));
+                    self.error_with_help(
+                        span,
+                        ts::implicit_any_index(format!("\"{key}\""), receiver),
+                        vec![format!("no field `{key}` on type `{receiver}`")],
+                    );
                     return Type::Error;
                 }
             }
@@ -865,9 +885,10 @@ impl Inferer<'_> {
             }) else {
                 let domain =
                     Type::union(indexes.iter().map(|index| (*index.key).clone()).collect());
-                self.error(
+                self.error_with_help(
                     span,
-                    format!("index key `{key}` does not satisfy `{domain}`"),
+                    ts::implicit_any_index(key, receiver),
+                    vec![format!("index key `{key}` does not satisfy `{domain}`")],
                 );
                 return Type::Error;
             };
@@ -876,9 +897,12 @@ impl Inferer<'_> {
         }
         self.error_with_help(
             span,
-            "objects can only be indexed by a string literal or a finite union of their keys"
-                .into(),
-            vec!["add a `Record<string, V>` annotation for arbitrary string keys".into()],
+            ts::implicit_any_index(key, receiver),
+            vec![
+                "objects can only be indexed by a string literal or a finite union of their keys"
+                    .to_string(),
+                "add a `Record<string, V>` annotation for arbitrary string keys".into(),
+            ],
         );
         Type::Error
     }
@@ -919,15 +943,12 @@ impl Inferer<'_> {
         for key in keys {
             if let Some(field) = fields.get(&key) {
                 if field.readonly {
-                    self.error(span, format!("cannot assign to readonly property `{key}`"));
+                    self.error(span, ts::read_only_property(&key));
                 }
                 targets.push(field.read_ty());
             } else if let Some(index) = self.index_for_finite_key(receiver, &key, numeric_key) {
                 if index.readonly {
-                    self.error(
-                        span,
-                        "cannot assign through readonly index signature".into(),
-                    );
+                    self.error(span, ts::read_only_index_signature(receiver));
                 }
                 targets.push((*index.value).clone());
             }
@@ -978,10 +999,7 @@ impl Inferer<'_> {
             }
         }
         if readonly_signature {
-            self.error(
-                span,
-                "cannot assign through readonly index signature".into(),
-            );
+            self.error(span, ts::read_only_index_signature(receiver));
         }
         for name in readonly_fields {
             self.error(
@@ -1153,11 +1171,12 @@ impl Inferer<'_> {
                         &Type::union(vec![Type::String, Type::Number]),
                         self.resolver(),
                     ) {
-                        self.error(
+                        self.error_with_help(
                             span,
-                            format!(
+                            ts::computed_property_name_type(),
+                            vec![format!(
                                 "computed property requires a string or number key, got `{ty}`"
-                            ),
+                            )],
                         );
                     }
                     (key, ty, value)
@@ -1389,10 +1408,17 @@ impl Inferer<'_> {
                 }
             };
             let Some(ready) = ready else {
-                for id in pending.values() {
-                    self.error(
+                for (name, id) in &pending {
+                    // tsc reports the interfaces of the cycle, not one that
+                    // only extends it.
+                    let sentence = self.interface_extends_itself(name, &pending)?.then(|| {
+                        ts::recursive_base_type(crate::lower_local_types::display_type_name(name))
+                    });
+                    self.error_with_fact(
                         self.ast.try_stmt(*id).map_err(super::arena_failure)?.span,
-                        "cyclic interface inheritance".into(),
+                        sentence,
+                        "cyclic interface inheritance".to_string(),
+                        vec![],
                     );
                 }
                 break;
@@ -1462,6 +1488,37 @@ impl Inferer<'_> {
         }
 
         Ok(())
+    }
+
+    /// Whether the bases `name` writes lead back to it.
+    fn interface_extends_itself(
+        &self,
+        name: &str,
+        pending: &BTreeMap<String, crate::StmtId>,
+    ) -> Result<bool, CompilerFailure> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut to_visit = vec![name];
+        while let Some(current) = to_visit.pop() {
+            let Some(id) = pending.get(current) else {
+                continue;
+            };
+            let crate::StmtKind::InterfaceDecl { extends, .. } =
+                &self.ast.try_stmt(*id).map_err(super::arena_failure)?.kind
+            else {
+                continue;
+            };
+            for base in extends {
+                if let crate::TypeAnnotationKind::Name { name: base, .. } = &base.kind {
+                    if base.name == name {
+                        return Ok(true);
+                    }
+                    if seen.insert(base.name.as_str()) {
+                        to_visit.push(&base.name);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn next_ready_interface(
@@ -1611,7 +1668,10 @@ impl Inferer<'_> {
         let parameters = self.push_declared_generics(generics)?;
         let opaque = self.push_body_generics(parameters)?;
         self.pop_body_generics();
-        let mut inherited = BTreeMap::new();
+        // Each inherited member with the base it comes from, for naming both
+        // sides of a conflict.
+        let mut inherited: BTreeMap<String, (Type, _)> = BTreeMap::new();
+        let mut earlier_bases: Vec<(Type, Vec<IndexSignature>)> = Vec::new();
         let (mut inherited_call, mut inherited_construct) = (None, None);
         for annotation in bases {
             let Some(base) = self.interface_base_contract(annotation)? else {
@@ -1630,24 +1690,39 @@ impl Inferer<'_> {
                         None => false,
                     };
                     if incompatible {
-                        self.error(
+                        self.error_with_help(
                             name.span,
-                            format!("incompatible inherited member `{member}`"),
+                            ts::interface_incorrectly_extends(
+                                crate::lower_local_types::display_type_name(&name.name),
+                                &base.ty,
+                            ),
+                            vec![format!("incompatible inherited member `{member}`")],
                         );
                     }
                 } else {
-                    let conflicts = match inherited.get(&member) {
-                        Some(previous) => !self.same_interface_member(previous, &field, &opaque)?,
-                        None => false,
+                    let conflicting_base = match inherited.get(&member) {
+                        Some((from, previous))
+                            if !self.same_interface_member(previous, &field, &opaque)? =>
+                        {
+                            Some(from)
+                        }
+                        _ => None,
                     };
-                    if conflicts {
-                        self.error(
+                    if let Some(from) = conflicting_base {
+                        self.error_with_help(
                             annotation.span,
-                            format!("incompatible inherited member `{member}`"),
+                            ts::cannot_extend_both(
+                                crate::lower_local_types::display_type_name(&name.name),
+                                from,
+                                &base.ty,
+                            ),
+                            vec![format!("incompatible inherited member `{member}`")],
                         );
                     }
                 }
-                inherited.entry(member).or_insert(field);
+                inherited
+                    .entry(member)
+                    .or_insert_with(|| (base.ty.clone(), field));
             }
             // An own call or construct signature must fit the one it replaces;
             // without one, the bases' signatures must agree, as their members
@@ -1701,6 +1776,7 @@ impl Inferer<'_> {
             }
             // The interface's signature of a base signature's key, its own
             // or another base's, must fit it.
+            let base_ty = base.ty.clone();
             let incompatible = base.indexes.iter().find(|base| {
                 indexes.iter().any(|own| {
                     own.key.peel() == base.key.peel()
@@ -1708,14 +1784,34 @@ impl Inferer<'_> {
                 })
             });
             if let Some(base) = incompatible {
-                self.error(
+                let earlier = earlier_bases
+                    .iter()
+                    .find(|(_, indexes)| {
+                        indexes
+                            .iter()
+                            .any(|index| index.key.peel() == base.key.peel())
+                    })
+                    .map(|(ty, _)| ty);
+                self.error_with_help(
                     annotation.span,
-                    format!(
+                    match earlier {
+                        Some(earlier) => ts::cannot_extend_both(
+                            crate::lower_local_types::display_type_name(&name.name),
+                            earlier,
+                            &base_ty,
+                        ),
+                        None => ts::interface_incorrectly_extends(
+                            crate::lower_local_types::display_type_name(&name.name),
+                            &base_ty,
+                        ),
+                    },
+                    vec![format!(
                         "incompatible inherited index signatures for key `{}`",
                         base.key
-                    ),
+                    )],
                 );
             }
+            earlier_bases.push((base_ty, base.indexes));
         }
         for index in &indexes {
             self.check_generic_method_indexes(&fields, index, &opaque, name.span)?;
@@ -1751,9 +1847,11 @@ impl Inferer<'_> {
             {
                 self.error(
                     span,
-                    format!(
-                        "property `{name}` of type `{}` does not satisfy index signature `[key: {}]: {}`",
-                        member.field.ty, index.key, index.value
+                    ts::property_not_assignable_to_index(
+                        name,
+                        &member.field.ty,
+                        &index.key,
+                        &index.value,
                     ),
                 );
             }
@@ -2162,9 +2260,21 @@ impl Inferer<'_> {
                 )
             }
             _ => {
-                self.error(
+                // tsc extends a class, an array, a tuple or a function type.
+                let sentence = (!matches!(
+                    ty.peel(),
+                    Type::ClassRef { .. }
+                        | Type::Array(_)
+                        | Type::Tuple(_)
+                        | Type::Function { .. }
+                        | Type::Uint8Array
+                ))
+                .then(ts::interface_base_not_object);
+                self.error_with_fact(
                     span,
-                    "interface base must be an interface or structural object type".into(),
+                    sentence,
+                    "interface base must be an interface or structural object type".to_string(),
+                    vec![],
                 );
                 return Ok(None);
             }
@@ -2403,6 +2513,19 @@ fn substitute_base_names(
             .collect::<Result<_, _>>()?;
     }
     Ok(result)
+}
+
+/// Whether `key` names particular keys, as a literal or an enum does.
+fn holds_literal(key: &Type) -> bool {
+    super::utility_types::members(key).iter().any(|member| {
+        matches!(
+            member.peel(),
+            Type::StringLiteral(_)
+                | Type::NumberLiteral(_)
+                | Type::StringEnum { .. }
+                | Type::NumberEnum { .. }
+        )
+    })
 }
 
 fn valid_index_domain(ty: &Type) -> bool {

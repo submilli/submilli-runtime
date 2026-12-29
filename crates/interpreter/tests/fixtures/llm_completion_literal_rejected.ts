@@ -2,10 +2,12 @@
 // one — and one of a different shape is not. The arms are checked as any
 // declared interface is: a required field cannot be missing, an unknown field
 // is refused, and each field's type holds.
-// expect-error: missing required field `retryable`
-// expect-error: unknown field `extra`
-// expect-error: field `value`: expected `string`, got `number`
-// expect-error: field `reason`: expected `"cancelled"
+// expect-error: Property 'retryable' is missing in type '{ message: string; ok: boolean; reason: string }' but required in type 'Failure'.
+// expect-error: Object literal may only specify known properties, and 'extra' does not exist in type 'Completion<string>'.
+// expect-error: Type 'number' is not assignable to type 'string'.
+// expect-help: this is field `value`
+// expect-error: Type '"nope"' is not assignable to type '"cancelled" | "content-filtered" | "incomplete" | "invalid-output" | "provider-unavailable" | "rate-limited" | "request-rejected" | "transport" | "truncated"'.
+// expect-help: this is field `reason`
 import llm from "submilli:llm";
 
 function text(r: llm.Completion<string>): string {

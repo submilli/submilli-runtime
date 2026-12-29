@@ -1,4 +1,4 @@
-// expect-error: duplicate public export `Made`
+// expect-error: Cannot redeclare exported variable 'Made'.
 // A class is a value as well as a type, as in TypeScript, so a specifier may
 // not export another value under an exported class's name.
 

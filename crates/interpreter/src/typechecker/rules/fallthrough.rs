@@ -5,6 +5,7 @@ use super::body_walk::{self, Visitor};
 use super::control_flow::case_terminates;
 use super::declarations::TypeDeclarations;
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 use crate::{Diagnostic, Severity, TypedAst, TypedStmt, TypedStmtKind};
 
 pub(super) fn run(
@@ -41,10 +42,12 @@ impl Visitor for Fallthrough<'_, '_> {
             self.diags.push(Diagnostic {
                 severity: Severity::Error,
                 span: case.span,
-                message: "`switch` case body must end with `break` or `return` — no fallthrough"
-                    .to_string(),
+                message: ts::switch_fallthrough(),
                 help: vec![
-                    "add `break;` at the end of the case body, or `return …;` if the body returns from the enclosing function"
+                    "`switch` case body must end with `break` or `return` — no fallthrough"
+                        .to_string(),
+                    "add `break;` at the end of the case body, or `return …;` if the body \
+                     returns from the enclosing function"
                         .to_string(),
                 ],
                 notes: vec![],
@@ -64,7 +67,9 @@ mod tests {
             "function f(x: number): void { switch (x) { case 1: { let y: number = 2; } case 2: break; } }",
         );
         assert!(
-            diags.iter().any(|d| d.message.contains("no fallthrough")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("Fallthrough case in switch.")),
             "expected fallthrough diagnostic, got: {diags:?}"
         );
     }
@@ -154,7 +159,7 @@ class C {
         let lines: Vec<usize> = run_lines(source)
             .into_iter()
             .map(|(message, line)| {
-                assert!(message.contains("no fallthrough"), "{message}");
+                assert!(message.contains("Fallthrough case in switch."), "{message}");
                 line
             })
             .collect();

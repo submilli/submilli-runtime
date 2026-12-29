@@ -2,4 +2,4 @@ types: 4 of 21 tsc entries compared, 0 differ
 
 errors:
 line 8: tsc TS17011: 'super' must be called before accessing a property of 'super' in the constructor of a derived class. (we accept)
-line 9: ours: `super(...)` must be called before accessing `this` or a `super` member (tsc accepts)
+line 9: ours: 'super' must be called before accessing 'this' in the constructor of a derived class. (tsc accepts)

@@ -1,4 +1,4 @@
-// expect-error: unreachable `catch` clause: `Derived` extends `Base`
+// expect-error: unreachable `catch` clause: `Derived` extends `Base`, which an earlier clause already catches
 
 class Base extends Error {
   constructor(m: string) {

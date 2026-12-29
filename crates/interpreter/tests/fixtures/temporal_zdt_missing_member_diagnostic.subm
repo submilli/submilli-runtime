@@ -1,7 +1,7 @@
-// expect-error: field `withTimeZon` does not exist on `Temporal.ZonedDateTime`
-// expect-error: did you mean `withTimeZone`?
-// expect-error: class Temporal.ZonedDateTime
-// expect-error: withTimeZone(tz: string | Temporal.ZonedDateTime): Temporal.ZonedDateTime
+// expect-error: Property 'withTimeZon' does not exist on type 'Temporal.ZonedDateTime'. Did you mean 'withTimeZone'?
+// expect-help: did you mean `withTimeZone`?
+// expect-help: class Temporal.ZonedDateTime
+// expect-help: withTimeZone(tz: string | Temporal.ZonedDateTime): Temporal.ZonedDateTime
 
 function main(): void {
   const z: Temporal.ZonedDateTime =

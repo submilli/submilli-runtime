@@ -13,4 +13,4 @@ line 32: v
   ours: T & E
 
 errors:
-line 21: ours: expected `T`, got `(T & C) | (U & C)` (tsc accepts)
+line 21: ours: Type '(T & C) | (U & C)' is not assignable to type 'T'. (tsc accepts)

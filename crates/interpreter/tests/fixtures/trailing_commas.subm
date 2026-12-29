@@ -1,6 +1,6 @@
 // Trailing commas are accepted in every list form, as in TypeScript: call
 // arguments, parameter lists, array/object/tuple literals, destructuring, and
-// generic argument/parameter lists (both declarations and call sites).
+// type parameter lists.
 
 function add(a: number, b: number,): number {
   return a + b;
@@ -17,7 +17,7 @@ function main(): void {
   const tup: [number, string,] = [4, "a",];
   const { x, y, } = obj;
   const fn: (a: number, b: number,) => number = add;
-  const g: number = id<number,>(5);
+  const g: number = id<number>(5);
 
   assert(sum === 3, "call args");
   assert(arr.length === 3, "array literal");

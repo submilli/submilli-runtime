@@ -1,4 +1,4 @@
-// expect-error: field `toFixed` does not exist on `string`
+// expect-error: Property 'toFixed' does not exist on type 'string'.
 // expect-error-count: 1
 // Every earlier clause's labels run before a clause matches, so a label that
 // writes the operand of `switch (typeof x)` leaves the matched tag a fact

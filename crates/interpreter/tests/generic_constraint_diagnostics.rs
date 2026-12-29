@@ -15,9 +15,9 @@ fn inferred_constraint_violation_has_one_argument_error() {
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert!(
-        diagnostics[0]
-            .message
-            .contains("expected `{ id: number }`, got `string`"),
+        diagnostics[0].message.contains(
+            "Argument of type 'string' is not assignable to parameter of type '{ id: number }'."
+        ),
         "{diagnostics:?}"
     );
 }
@@ -43,7 +43,7 @@ fn unrelated_union_alias_is_preserved_in_member_diagnostics() {
             "type Id = string | number;\nfunction read(value: Id): string {{ return {access}; }}\nfunction main(): void {{}}"
         ));
         assert!(
-            diagnostics.iter().any(|d| d.message.contains("`Id`")),
+            diagnostics.iter().any(|d| d.message.contains("'Id'")),
             "{diagnostics:?}"
         );
     }
