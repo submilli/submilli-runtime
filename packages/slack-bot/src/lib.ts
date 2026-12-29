@@ -352,7 +352,7 @@ function postMessage(body: MessageWriteRequest, metadata: MessageMetadata | unde
  * When reading a thread reply, set `ref.threadTs` to the root message timestamp.
  * @param ref Stable Slack coordinates for the root message or reply.
   * @returns The message, or `null` when no message with that timestamp is found.
- * @capability slack.com/bot/getMessage { channelId: string, ts: number, threadTs: number } - `threadTs` is null for a root message.
+ * @capability slack.com/bot/getMessage { channelId: string, ts: number, threadTs: number } - `threadTs` is null when the caller omits it.
  */
 export function getMessage(ref: MessageRef): SlackMessage | null {
     const { channelId, ts, threadTs } = ref;
