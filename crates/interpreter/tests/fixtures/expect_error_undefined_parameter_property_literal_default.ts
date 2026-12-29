@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `undefined`
+// expect-error: Type 'undefined' is not assignable to type 'number'.
 class InferredNumberValue {
   constructor(public value = 1) {}
 }

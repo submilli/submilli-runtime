@@ -1,5 +1,5 @@
-// expect-error: expected `number`, got `number | undefined`
-// expect-error: expected `number`, got `string | undefined`
+// expect-error: Type 'number | undefined' is not assignable to type 'number'.
+// expect-error: Type 'string | undefined' is not assignable to type 'number'.
 // expect-error-count: 2
 function choose(counts: Map<string, number>, labels: Map<string, string>, chooseA: boolean): number {
   let plays: number;

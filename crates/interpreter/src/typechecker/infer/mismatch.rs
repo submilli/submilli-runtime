@@ -3,11 +3,72 @@
 use super::Inferer;
 use crate::lower_local_types::display_type_name;
 use crate::rendering::RenderError;
-use crate::{MangledName, Package, Span, Type};
+use crate::typescript_messages as ts;
+use crate::{ExprId, MangledName, Package, Span, Type};
+
+/// What a value was being used for when it didn't fit. TypeScript words the
+/// two differently.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MismatchSite {
+    /// An initializer, a write, a returned value, a field or an element.
+    Assignment,
+    /// The argument of a call or of `new`.
+    Argument,
+}
 
 impl Inferer<'_> {
-    pub(super) fn mismatch_message(&self, expected: &Type, got: &Type) -> String {
-        self.mismatch_details(expected, got).0
+    /// TypeScript's sentence for a value that doesn't fit where it is used.
+    pub(super) fn mismatch_message(
+        &self,
+        site: MismatchSite,
+        expected: &Type,
+        got: &Type,
+    ) -> String {
+        match site {
+            MismatchSite::Argument => ts::argument_not_assignable(got, expected),
+            MismatchSite::Assignment => self
+                .mismatch_reason(expected, got)
+                .unwrap_or_else(|| assignment_message(expected, got)),
+        }
+    }
+
+    /// The sentence TypeScript uses for one particular reason a value doesn't
+    /// fit: it is readonly, it shares no property with an all-optional type, or
+    /// it misses required properties.
+    fn mismatch_reason(&self, expected: &Type, got: &Type) -> Option<String> {
+        if drops_readonly_array(expected, got) {
+            return Some(ts::readonly_assigned_to_mutable(got, expected));
+        }
+        if super::type_diff::shares_no_field_with_weak_type(expected, got, self.resolver()) {
+            return Some(ts::no_properties_in_common(got, expected));
+        }
+        let missing = super::type_diff::missing_required_fields(expected, got, self.resolver());
+        properties_missing_message(&missing, got, expected)
+    }
+
+    /// The expression is an argument of a call or of `new`. Asked only once an
+    /// error is being reported, so the arguments are collected on first use.
+    pub(super) fn mismatch_site(&self, expr: ExprId) -> MismatchSite {
+        let arguments = self
+            .argument_exprs
+            .get_or_init(|| self.ast.argument_expressions());
+        if arguments.contains(&expr) {
+            MismatchSite::Argument
+        } else {
+            MismatchSite::Assignment
+        }
+    }
+
+    /// Whether `diagnostic` is the mismatch of `expected` and `got`.
+    pub(super) fn reports_mismatch(
+        &self,
+        diagnostic: &crate::Diagnostic,
+        expected: &Type,
+        got: &Type,
+    ) -> bool {
+        [MismatchSite::Assignment, MismatchSite::Argument]
+            .into_iter()
+            .any(|site| diagnostic.message == self.mismatch_message(site, expected, got))
     }
 
     pub(super) fn error_type_mismatch(
@@ -17,13 +78,24 @@ impl Inferer<'_> {
         got: &Type,
         help: Vec<String>,
     ) {
-        self.error_type_mismatch_with_context(span, "", expected, got, help);
+        self.report_mismatch(MismatchSite::Assignment, span, expected, got, help);
     }
 
-    pub(super) fn error_type_mismatch_with_context(
+    /// The type of an argument that doesn't fit its parameter.
+    pub(super) fn error_argument_mismatch(
         &mut self,
         span: Span,
-        context: &str,
+        parameter: &Type,
+        argument: &Type,
+        help: Vec<String>,
+    ) {
+        self.report_mismatch(MismatchSite::Argument, span, parameter, argument, help);
+    }
+
+    pub(super) fn report_mismatch(
+        &mut self,
+        site: MismatchSite,
+        span: Span,
         expected: &Type,
         got: &Type,
         mut help: Vec<String>,
@@ -45,8 +117,14 @@ impl Inferer<'_> {
                 .to_string(),
             );
         }
-        let (message, collision) = self.mismatch_details(expected, got);
-        if let Some((expected_name, got_name)) = collision {
+        if let Some((expected_name, got_name)) = self.same_name_collision(expected, got) {
+            let expected_text = expected.to_string();
+            let got_text = got.to_string();
+            help.push(format!(
+                "expected `{expected_text}`{}, got `{got_text}`{}",
+                self.mismatch_origin(&expected_text, expected_name),
+                self.mismatch_origin(&got_text, got_name),
+            ));
             let expected_shape = self.mismatch_shape(expected_name);
             let got_shape = self.mismatch_shape(got_name);
             let diff = if expected_shape == got_shape {
@@ -75,36 +153,37 @@ impl Inferer<'_> {
                 ));
             }
         }
-        self.error_with_help(span, format!("{context}{message}"), help);
+        // The help for a dropped `readonly` already says so.
+        let says_readonly = drops_readonly_array(expected, got)
+            && help
+                .iter()
+                .any(|line| line.contains(super::type_diff::READONLY_FACT));
+        if site == MismatchSite::Argument
+            && !says_readonly
+            && let Some(reason) = self.mismatch_reason(expected, got)
+        {
+            help.insert(0, reason);
+        }
+        self.error_with_help(span, self.mismatch_message(site, expected, got), help);
     }
 
-    fn mismatch_details<'t>(
+    /// The two types of one name that `expected` and `got` name, when the two
+    /// print alike and only their declarations tell them apart.
+    fn same_name_collision<'t>(
         &self,
         expected: &'t Type,
         got: &'t Type,
-    ) -> (String, Option<(&'t Type, &'t Type)>) {
-        let expected_text = expected.to_string();
-        let got_text = got.to_string();
-        let collision = if expected_text == got_text {
-            match colliding_names(expected, got) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    self.render_help(Err(error));
-                    None
-                }
+    ) -> Option<(&'t Type, &'t Type)> {
+        if expected.to_string() != got.to_string() {
+            return None;
+        }
+        match colliding_names(expected, got) {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.render_help(Err(error));
+                None
             }
-        } else {
-            None
-        };
-        let message = match collision {
-            Some((expected_name, got_name)) => format!(
-                "expected `{expected_text}`{}, got `{got_text}`{}",
-                self.mismatch_origin(&expected_text, expected_name),
-                self.mismatch_origin(&got_text, got_name),
-            ),
-            None => super::diagnostics::mismatch_message(&expected_text, &got_text),
-        };
-        (message, collision)
+        }
     }
 
     fn mismatch_origin(&self, whole: &str, named: &Type) -> String {
@@ -226,6 +305,12 @@ fn named_types(ty: &Type) -> Result<Vec<&Type>, RenderError> {
     Ok(names)
 }
 
+/// `got` is a readonly array or tuple and `expected` a mutable one.
+fn drops_readonly_array(expected: &Type, got: &Type) -> bool {
+    matches!(expected.peel(), Type::Array(_) | Type::Tuple(_))
+        && super::assignable::drops_readonly(got, expected)
+}
+
 fn named_type(ty: &Type) -> Option<(&str, &MangledName, &Package)> {
     match ty {
         Type::Alias {
@@ -266,6 +351,46 @@ fn named_type(ty: &Type) -> Option<(&str, &MangledName, &Package)> {
         } => Some((name, mangled, package)),
         _ => None,
     }
+}
+
+/// Types that print alike are two declarations of one name.
+fn assignment_message(expected: &Type, got: &Type) -> String {
+    let (expected, got) = (expected.to_string(), got.to_string());
+    if expected == got {
+        ts::unrelated_types_with_one_name(got, expected)
+    } else {
+        ts::type_not_assignable(got, expected)
+    }
+}
+
+/// How many missing properties TypeScript lists before it shortens the list,
+/// and how many it keeps then.
+const LISTED_PROPERTIES: usize = 5;
+const SHORTENED_PROPERTIES: usize = 4;
+
+/// TypeScript's sentence for the required properties a value misses, `None`
+/// when it misses none.
+pub(super) fn properties_missing_message(
+    missing: &[String],
+    got: &impl std::fmt::Display,
+    expected: &impl std::fmt::Display,
+) -> Option<String> {
+    Some(match missing {
+        [] => return None,
+        [property] => ts::property_missing(property, got, expected),
+        _ if missing.len() <= LISTED_PROPERTIES => {
+            ts::properties_missing(got, expected, missing.join(", "))
+        }
+        _ => {
+            let listed = missing.get(..SHORTENED_PROPERTIES).unwrap_or(missing);
+            ts::properties_missing_and_more(
+                got,
+                expected,
+                listed.join(", "),
+                missing.len().saturating_sub(listed.len()),
+            )
+        }
+    })
 }
 
 /// Why a value holding a generic function or method fails a conversion
@@ -337,7 +462,7 @@ mod tests {
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(
             diagnostics[0].message,
-            "expected `T` declared at line 1, got `T` declared at line 3"
+            "Argument of type 'T' is not assignable to parameter of type 'T'."
         );
         assert!(
             diagnostics[0]
@@ -353,7 +478,10 @@ mod tests {
         let diagnostics = diagnostics(
             "interface Expected { x: number }\ninterface Actual { y: string }\nfunction main(): void { const actual: Actual = { y: \"x\" }; take(actual); }\nfunction take(value: Expected): void {}",
         );
-        assert_eq!(diagnostics[0].message, "expected `Expected`, got `Actual`");
+        assert_eq!(
+            diagnostics[0].message,
+            "Argument of type 'Actual' is not assignable to parameter of type 'Expected'."
+        );
     }
 
     #[test]
@@ -392,7 +520,7 @@ mod tests {
         );
         assert_eq!(
             diagnostics[0].message,
-            "expected `T` declared at line 1, got `T` declared at line 4"
+            "Argument of type 'T' is not assignable to parameter of type 'T'."
         );
         assert!(
             diagnostics[0]
@@ -416,7 +544,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 error.message,
-                "expected `T` declared in `lib` at line 2, got `T` declared in `other` at line 2"
+                "Property 'id' is missing in type 'T' but required in type 'T'."
             );
             assert!(
                 error
@@ -435,7 +563,7 @@ mod tests {
         );
         assert_eq!(
             diagnostics[0].message,
-            "expected `T` declared at line 1, got `T` declared at line 4"
+            "Argument of type 'T' is not assignable to parameter of type 'T'."
         );
         let help = diagnostics[0].help.join("\n");
         assert!(
@@ -452,7 +580,7 @@ mod tests {
         );
         assert_eq!(
             diagnostics[0].message,
-            "expected `T` declared at line 2, got `T` declared at line 5"
+            "Argument of type 'T' is not assignable to parameter of type 'T'."
         );
     }
 
@@ -463,7 +591,7 @@ mod tests {
         );
         assert_eq!(
             diagnostics[0].message,
-            "expected `Wrapper<T>` (`T` declared at line 2), got `Wrapper<T>` (`T` declared at line 5)"
+            "Argument of type 'Wrapper<T>' is not assignable to parameter of type 'Wrapper<T>'."
         );
         assert!(
             diagnostics[0]
@@ -513,7 +641,7 @@ mod tests {
             assert_eq!(error.diagnostics.len(), 1, "{error:?}");
             assert_eq!(
                 error.diagnostics[0].message,
-                "expected `PaymentCard` from `@appworld/venmo`, got `PaymentCard` from `@appworld/supervisor`"
+                "Argument of type 'PaymentCard' is not assignable to parameter of type 'PaymentCard'."
             );
             assert!(
                 error.diagnostics[0]

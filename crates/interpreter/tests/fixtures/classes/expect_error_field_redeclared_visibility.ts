@@ -1,5 +1,7 @@
-// expect-error: field `balance` redeclares an inherited field at a different visibility
-// expect-error: field `token` redeclares an inherited field at a different visibility
+// expect-error: Class 'Tagged' incorrectly extends base class 'Account'.
+// expect-help: field `balance` redeclares an inherited field at a different visibility
+// expect-error: Class 'Locked' incorrectly extends base class 'Session'.
+// expect-help: field `token` redeclares an inherited field at a different visibility
 // The redeclaration shares the inherited field's one storage slot, so a
 // visibility mismatch aliases the parent's storage through the wrong access
 // level — in either direction.

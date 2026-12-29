@@ -1,7 +1,7 @@
-// expect-error: variable `ternary` is used before being assigned
-// expect-error: variable `and` is used before being assigned
-// expect-error: variable `or` is used before being assigned
-// expect-error: variable `invoked` is used before being assigned
+// expect-error: Variable 'ternary' is used before being assigned.
+// expect-error: Variable 'and' is used before being assigned.
+// expect-error: Variable 'or' is used before being assigned.
+// expect-error: Variable 'invoked' is used before being assigned.
 function check(flag: boolean): void {
   let ternary: number;
   flag ? (ternary = 1) : 2;

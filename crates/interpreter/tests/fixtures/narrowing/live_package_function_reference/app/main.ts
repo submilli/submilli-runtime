@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `number | null`
+// expect-error: Argument of type 'number | null' is not assignable to parameter of type 'number'.
 // A call in the condition invalidates the preceding module-variable guard.
 import { relay } from "@test/live";
 let current: number | null = 3;

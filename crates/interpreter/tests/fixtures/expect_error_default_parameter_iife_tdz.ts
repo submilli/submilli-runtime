@@ -1,4 +1,4 @@
-// expect-error: cannot access `later` before its initialization
+// expect-error: Parameter 'value' cannot reference identifier 'later' declared after it.
 function read(value: number = (() => later)(), later: number = 5): number {
   return value;
 }

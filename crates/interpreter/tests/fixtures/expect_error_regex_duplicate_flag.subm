@@ -1,4 +1,5 @@
-// expect-error: duplicate regex flag `g`
+// expect-error: Duplicate regular expression flag.
+// expect-help: duplicate regex flag `g`
 
 function main(): void {
   const r = /abc/gg;

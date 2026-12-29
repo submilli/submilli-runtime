@@ -1,7 +1,9 @@
 //! Prelude population and explicit-import resolution.
 //! Runs before signature inference so imported type names are in scope for function signatures.
 
+use super::diagnostics::with_fact;
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::{
     Diagnostic, Ident, NamespaceSymbol, PackageDeclaration, Severity, StmtKind, Type, TypeKind,
@@ -322,20 +324,28 @@ impl<'a> Inferer<'a> {
                     let help = self.available_mcp_servers_help();
                     self.error_with_help(
                         module_span,
-                        format!(
-                            "MCP server `{server}` is unavailable — `{module}` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings"
+                        ts::cannot_find_module(&module),
+                        with_fact(
+                            format!(
+                                "MCP server `{server}` is unavailable — `{module}` is absent \
+                                 from the discovered catalog; check the blueprint's `mcp:` \
+                                 block and discovery warnings"
+                            ),
+                            help,
                         ),
-                        help,
                     );
                     continue;
                 }
                 if module == crate::runtime::TOOLS_PACKAGE {
                     self.error_with_help(
                         module_span,
-                        "`@tools` is unavailable — this session offers no application tools"
-                            .to_string(),
+                        ts::cannot_find_module(&module),
                         vec![
-                            "application tools exist only in an HTTP session whose harness declared them, under a blueprint with a `tools.call` rule".to_string(),
+                            "`@tools` is unavailable — this session offers no application tools"
+                                .to_string(),
+                            "application tools exist only in an HTTP session whose harness \
+                             declared them, under a blueprint with a `tools.call` rule"
+                                .to_string(),
                         ],
                     );
                     continue;
@@ -346,16 +356,24 @@ impl<'a> Inferer<'a> {
                     }
                     self.error_with_help(
                         module_span,
-                        format!("`{ns}` is built in — remove the import and use it directly"),
-                        vec![format!(
-                            "prelude namespaces ({}) are auto-imported into every module; never `import` them",
-                            self.prelude_namespace_help_list()
-                        )],
+                        ts::cannot_find_module(&module),
+                        vec![
+                            format!("`{ns}` is built in — remove the import and use it directly"),
+                            format!(
+                                "prelude namespaces ({}) are auto-imported into every module; \
+                                 never `import` them",
+                                self.prelude_namespace_help_list()
+                            ),
+                        ],
                     );
                     continue;
                 }
                 if let Some((message, help)) = crate::stdlib::unavailable_import(&module) {
-                    self.error_with_help(module_span, message, help);
+                    self.error_with_help(
+                        module_span,
+                        ts::cannot_find_module(&module),
+                        with_fact(message, help),
+                    );
                     continue;
                 }
                 // In the closure but not declared here: the types resolve, the
@@ -379,8 +397,8 @@ impl<'a> Inferer<'a> {
                 let available = self.available_packages_help();
                 self.error_with_help(
                     module_span,
-                    format!("package `{module}` not found"),
-                    available,
+                    ts::cannot_find_module(&module),
+                    with_fact(format!("package `{module}` not found"), available),
                 );
                 continue;
             };
@@ -417,9 +435,13 @@ impl<'a> Inferer<'a> {
             Err(crate::source::RelativeImportError::EscapesRoot) => {
                 self.error_with_help(
                     module_span,
-                    format!("import escapes package root: `{module}` climbs above the package root"),
+                    ts::cannot_find_module(module),
                     vec![
-                        "a relative import may not use `..` to leave the package; import a package specifier or a module at or below the root instead"
+                        format!(
+                            "import escapes package root: `{module}` climbs above the package root"
+                        ),
+                        "a relative import may not use `..` to leave the package; import a \
+                         package specifier or a module at or below the root instead"
                             .to_string(),
                     ],
                 );
@@ -429,8 +451,11 @@ impl<'a> Inferer<'a> {
         let Some(imported_module) = self.inferred_modules.get(&resolved).cloned() else {
             self.error_with_help(
                 module_span,
-                format!("no such module `{module}`"),
-                self.available_modules_help(),
+                ts::cannot_find_module(module),
+                with_fact(
+                    format!("no such module `{module}`"),
+                    self.available_modules_help(),
+                ),
             );
             return;
         };
@@ -462,10 +487,7 @@ impl<'a> Inferer<'a> {
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: local.span,
-                    message: format!(
-                        "duplicate declaration of `{}` (import collides with an existing binding)",
-                        local.name,
-                    ),
+                    message: ts::import_conflicts_with_local(&local.name),
                     help: vec![],
                     notes: vec![(
                         existing.declaration_span,
@@ -490,12 +512,10 @@ impl<'a> Inferer<'a> {
         if let Some(type_sym) = imported_module.exported_type(imported) {
             found = true;
             if self.types.blocking_type(&local.name).is_some() {
-                self.error(
+                self.error_with_help(
                     local.span,
-                    format!(
-                        "duplicate declaration of type `{}` (import collides with an existing type)",
-                        local.name,
-                    ),
+                    ts::duplicate_identifier(&local.name),
+                    vec!["the import collides with an existing type".to_string()],
                 );
             } else {
                 let mut sym = type_sym.clone();
@@ -516,7 +536,7 @@ impl<'a> Inferer<'a> {
         if is_private {
             self.error_with_help(
                 spec.imported_name.span,
-                format!("`{imported}` is private to `{specifier}`"),
+                ts::declared_but_not_exported(super::diagnostics::quoted(specifier), imported),
                 vec![format!(
                     "add `export` to `{imported}` in module `{}` to make it importable",
                     resolved.as_str(),
@@ -527,7 +547,11 @@ impl<'a> Inferer<'a> {
 
         self.error_with_help(
             spec.imported_name.span,
-            format!("module `{specifier}` does not export `{imported}`"),
+            super::diagnostics::missing_export_message(
+                specifier,
+                imported,
+                imported_module.exported_names(),
+            ),
             imported_module.exports_help(),
         );
     }
@@ -544,17 +568,13 @@ impl<'a> Inferer<'a> {
         kind: &crate::ImportKind,
     ) {
         let Ok(resolved) = test.importer.resolve_relative(specifier) else {
-            self.error_with_help(
-                module_span,
-                format!(
+            self.error_with_help(module_span, ts::cannot_find_module(specifier), vec![format!(
                     "import escapes package directory: `{specifier}` climbs above the package root"
                 ),
-                vec![
                     "a test may import only its own package's `src/` modules by relative path; \
                      import another package by name: `import { … } from \"@org/pkg\"`"
                         .to_string(),
-                ],
-            );
+                ]);
             return;
         };
         let to_src = test_relative_src_prefix(test.importer);
@@ -566,19 +586,25 @@ impl<'a> Inferer<'a> {
                 .unwrap_or(resolved.as_str());
             self.error_with_help(
                 module_span,
-                format!("`{specifier}` resolves to `{resolved}`, outside the package's `src/`"),
-                vec![format!(
-                    "move shared code into `src/` (e.g. `{to_src}{file_name}`) or import the \
+                ts::cannot_find_module(specifier),
+                vec![
+                    format!("`{specifier}` resolves to `{resolved}`, outside the package's `src/`"),
+                    format!(
+                        "move shared code into `src/` (e.g. `{to_src}{file_name}`) or import the \
                      other package by name"
-                )],
+                    ),
+                ],
             );
             return;
         };
         if module_path == "lib" {
             self.error_with_help(
                 module_span,
-                format!("`{specifier}` is the package's entry module"),
-                vec![format!("import it by name: `from \"{}\"`", test.owner)],
+                ts::cannot_find_module(specifier),
+                vec![
+                    format!("`{specifier}` is the package's entry module"),
+                    format!("import it by name: `from \"{}\"`", test.owner),
+                ],
             );
             return;
         }
@@ -593,7 +619,11 @@ impl<'a> Inferer<'a> {
             } else {
                 vec![format!("modules in src/: {}", modules.join(", "))]
             };
-            self.error_with_help(module_span, format!("no such module `{specifier}`"), help);
+            self.error_with_help(
+                module_span,
+                ts::cannot_find_module(specifier),
+                with_fact(format!("no such module `{specifier}`"), help),
+            );
             return;
         };
         self.typed_ast
@@ -607,7 +637,7 @@ impl<'a> Inferer<'a> {
             } else if imported.unexported.contains(name) {
                 self.error_with_help(
                     spec.imported_name.span,
-                    format!("`{name}` is not exported from `{specifier}`"),
+                    ts::declared_but_not_exported(super::diagnostics::quoted(specifier), name),
                     vec![format!(
                         "add `export` to `{name}` in `src/{module_path}`; non-entry exports \
                          reach only this package's tests, never programs or `submilli docs`"
@@ -623,7 +653,15 @@ impl<'a> Inferer<'a> {
                 ));
                 self.error_with_help(
                     spec.imported_name.span,
-                    format!("module `{specifier}` does not export `{name}`"),
+                    super::diagnostics::missing_export_message(
+                        specifier,
+                        name,
+                        declaration
+                            .values
+                            .keys()
+                            .chain(declaration.types.keys())
+                            .map(String::as_str),
+                    ),
                     help,
                 );
             }
@@ -653,32 +691,27 @@ impl<'a> Inferer<'a> {
     /// importer is the root module (its directory is the package root, empty).
     fn reject_relative_import(&mut self, specifier: &str, span: crate::Span) {
         let importer = crate::source::ModulePath::from("");
-        match importer.resolve_relative(specifier) {
-            Err(crate::source::RelativeImportError::EscapesRoot) => self.error_with_help(
-                span,
+        let help = match importer.resolve_relative(specifier) {
+            Err(crate::source::RelativeImportError::EscapesRoot) => vec![
                 format!(
-                    "import escapes package root: `{specifier}` climbs above the package's top-level module"
+                    "import escapes package root: `{specifier}` climbs above the package's \
+                     top-level module"
                 ),
-                vec![
-                    "a relative import may not use `..` to leave the package; import a \
-                     package specifier (e.g. `submilli:http`) or a module at or below the \
-                     root instead"
-                        .to_string(),
-                ],
-            ),
-            Ok(_canonical) => self.error_with_help(
-                span,
+                "a relative import may not use `..` to leave the package; import a package \
+                 specifier (e.g. `submilli:http`) or a module at or below the root instead"
+                    .to_string(),
+            ],
+            Ok(_canonical) => vec![
                 format!(
                     "this package has no sibling modules: `{specifier}` refers to another file, \
                      but this is a single-file program"
                 ),
-                vec![
-                    "inline the code you need, or import from a package specifier \
-                     (e.g. `submilli:http`); relative-path imports require a multi-file package"
-                        .to_string(),
-                ],
-            ),
-        }
+                "inline the code you need, or import from a package specifier (e.g. \
+                 `submilli:http`); relative-path imports require a multi-file package"
+                    .to_string(),
+            ],
+        };
+        self.error_with_help(span, ts::cannot_find_module(specifier), help);
     }
 
     /// The auto-imported prelude namespaces: those `populate_prelude` loaded into
@@ -747,10 +780,7 @@ impl<'a> Inferer<'a> {
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: local.span,
-                    message: format!(
-                        "duplicate declaration of `{}` (import collides with an existing binding)",
-                        local.name,
-                    ),
+                    message: ts::import_conflicts_with_local(&local.name),
                     help: vec![],
                     notes: vec![(prev_span, "previously declared here".to_string())],
                 });
@@ -780,12 +810,10 @@ impl<'a> Inferer<'a> {
         if let Some(type_sym) = pkg.types.get(imported) {
             found = true;
             if self.types.blocking_type(&local.name).is_some() {
-                self.error(
+                self.error_with_help(
                     local.span,
-                    format!(
-                        "duplicate declaration of type `{}` (import collides with an existing type)",
-                        local.name,
-                    ),
+                    ts::duplicate_identifier(&local.name),
+                    vec!["the import collides with an existing type".to_string()],
                 );
             } else if local.name == imported {
                 self.types
@@ -806,9 +834,13 @@ impl<'a> Inferer<'a> {
             );
             self.error_with_help(
                 spec.imported_name.span,
-                format!(
-                    "package `{}` does not export `{}`",
-                    pkg.package_name, imported,
+                super::diagnostics::missing_export_message(
+                    &pkg.package_name,
+                    imported,
+                    pkg.values
+                        .keys()
+                        .chain(pkg.types.keys())
+                        .map(String::as_str),
                 ),
                 exports,
             );
@@ -821,11 +853,12 @@ impl<'a> Inferer<'a> {
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: local_name.span,
-                message: format!(
-                    "duplicate declaration of `{}` (namespace import collides with an existing binding)",
+                message: ts::duplicate_identifier(&local_name.name),
+                help: vec![format!(
+                    "duplicate declaration of `{}` (namespace import collides with an existing \
+                     binding)",
                     local_name.name,
-                ),
-                help: vec![],
+                )],
                 notes: vec![(prev_span, "previously declared here".to_string())],
             });
             return;
@@ -835,8 +868,8 @@ impl<'a> Inferer<'a> {
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: local_name.span,
-                message: format!("duplicate namespace import `{}`", local_name.name,),
-                help: vec![],
+                message: ts::duplicate_identifier(&local_name.name),
+                help: vec![format!("duplicate namespace import `{}`", local_name.name,)],
                 notes: vec![(prev_span, "previously imported here".to_string())],
             });
             return;
@@ -946,9 +979,9 @@ mod tests {
     fn relative_import_in_single_file_is_rejected() {
         let (_ta, diags) = run("import { x } from \"./util\";\nfunction main(): void {}");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("this package has no sibling modules")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Cannot find module './util' or its corresponding type declarations.")),
             "expected no-siblings diagnostic, got: {diags:?}",
         );
     }
@@ -957,9 +990,9 @@ mod tests {
     fn relative_import_escaping_root_is_rejected() {
         let (_ta, diags) = run("import { x } from \"../x\";\nfunction main(): void {}");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("import escapes package root")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Cannot find module '../x' or its corresponding type declarations.")),
             "expected escapes-root diagnostic, got: {diags:?}",
         );
     }
@@ -968,13 +1001,16 @@ mod tests {
     fn parent_climb_escapes_before_sibling_check() {
         let (_ta, diags) = run("import { x } from \"../../x\";\nfunction main(): void {}");
         assert!(
-            diags
+            diags.iter().any(|d| d
+                .help
                 .iter()
-                .any(|d| d.message.contains("escapes package root")),
+                .any(|h| h.contains("import escapes package root: `../../x`"))),
             "expected escapes-root diagnostic, got: {diags:?}",
         );
         assert!(
-            !diags.iter().any(|d| d.message.contains("sibling")),
+            !diags
+                .iter()
+                .any(|d| d.help.iter().any(|h| h.contains("sibling"))),
             "escape must win over the no-siblings message: {diags:?}",
         );
     }

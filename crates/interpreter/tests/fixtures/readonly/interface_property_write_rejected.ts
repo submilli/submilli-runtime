@@ -1,4 +1,5 @@
-// expect-error: cannot assign to readonly property `id`
+// expect-error: Cannot assign to 'id' because it is a read-only property.
+// expect-help: cannot assign to readonly property `id`
 interface Issue {
   readonly id: string;
   title: string;

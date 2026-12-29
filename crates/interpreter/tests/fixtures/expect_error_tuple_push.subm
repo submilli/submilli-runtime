@@ -1,4 +1,4 @@
-// expect-error: cannot call `push` on tuple
+// expect-error: cannot call `push` on tuple `[number, string]`
 function main(): void {
   const pair: [number, string] = [42, "hello"];
   pair.push(1);

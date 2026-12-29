@@ -2,12 +2,8 @@
 // and then suggesting the same name back reads as "retry verbatim".
 //
 // expect-error: cannot assign to method `m` on `C`
-// expect-error: cannot assign to method `m` on `C`
-// expect-error: cannot assign to method `m` on `C`
 // expect-error: cannot assign to method `m` on `I`
-// expect-error: cannot assign to method `m` on `I`
-// expect-error: cannot assign to method `m` on `I`
-// expect-error: methods are fixed at their declaration
+// expect-help: methods are fixed at their declaration
 interface I {
   m(a: number): number;
 }

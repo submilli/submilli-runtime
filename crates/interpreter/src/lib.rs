@@ -43,6 +43,7 @@ pub mod token;
 pub mod tree_height;
 pub mod type_info;
 pub mod typechecker;
+pub(crate) mod typescript_messages;
 
 pub use asi::Asi;
 pub use ast::{

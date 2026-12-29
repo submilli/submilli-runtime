@@ -1,7 +1,7 @@
 // An element read from an array literal of mixed elements holds their union,
 // so a use only one of them allows needs narrowing first, as in tsc.
-// expect-error: expected `number`, got `number | string`
-// expect-error: cannot read field `toUpperCase` on non-object type `number | string`
+// expect-error: Type 'number | string' is not assignable to type 'number'.
+// expect-error: Property 'toUpperCase' does not exist on type 'number | string'.
 // expect-error-count: 2
 function main(): void {
   const row = [1, "x"];

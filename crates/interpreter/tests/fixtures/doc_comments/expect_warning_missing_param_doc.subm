@@ -1,4 +1,4 @@
-// expect-warning: parameter `name` is undocumented
+// expect-warning: parameter `name` is undocumented (missing `@param name`)
 import { check } from "submilli:security";
 
 /**

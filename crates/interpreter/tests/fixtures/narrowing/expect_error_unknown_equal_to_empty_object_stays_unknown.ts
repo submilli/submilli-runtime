@@ -1,4 +1,4 @@
-// expect-error: expected `object`, got `unknown`
+// expect-error: Type 'unknown' is not assignable to type 'object'.
 // expect-error-count: 1
 // `{}` holds primitives too, so an `unknown` equal to one isn't an `object`.
 function f(x: unknown, y: {}): string {

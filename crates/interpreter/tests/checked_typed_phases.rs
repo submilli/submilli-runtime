@@ -61,7 +61,7 @@ fn rules_keep_diagnostics_collected_before_a_fatal_failure() {
         error
             .diagnostics
             .iter()
-            .any(|d| d.message.contains("does not return")),
+            .any(|d| d.help.iter().any(|h| h.contains("does not return"))),
         "{:?}",
         error.diagnostics
     );

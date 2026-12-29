@@ -1,4 +1,7 @@
-// expect-error: mixing `??` with `||` / `&&` requires parentheses
+// expect-error: '??' and '||' operations cannot be mixed without parentheses.
+// expect-error: '??' and '&&' operations cannot be mixed without parentheses.
+// expect-error: '||' and '??' operations cannot be mixed without parentheses.
+// expect-error: '&&' and '??' operations cannot be mixed without parentheses.
 // expect-error-count: 9
 const none: number | null = null;
 const zero: number | null = 0;

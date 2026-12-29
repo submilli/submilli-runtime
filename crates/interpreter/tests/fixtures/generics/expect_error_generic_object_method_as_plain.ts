@@ -1,6 +1,6 @@
 // An object's generic method can't stand for a method without type
 // parameters once the object has its own type (tsc accepts).
-// expect-error: expected `NumLoader`, got `Loader`
+// expect-error: Type 'Loader' is not assignable to type 'NumLoader'.
 // expect-error-count: 1
 interface NumLoader {
   load(key: string): number | undefined;

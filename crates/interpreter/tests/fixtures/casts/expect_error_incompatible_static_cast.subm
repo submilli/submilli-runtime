@@ -1,5 +1,5 @@
-// expect-error: cannot cast `string` to `number`
-// expect-error: no assignable direction between these types
+// expect-error: Conversion of type 'string' to type 'number' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+// expect-help: re-check the target — a typed value is usually usable directly. For a deliberate dynamic reinterpretation, cast through `unknown`: `x as unknown as number`
 
 function main(): void {
   const s: string = "hi";

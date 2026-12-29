@@ -1,4 +1,4 @@
-// expect-error: cannot read field `toFixed`
+// expect-error: Property 'toFixed' does not exist on type 'number | boolean'.
 function render(value: number | boolean): string {
   return value.toFixed(2);
 }

@@ -1,7 +1,8 @@
 // An object literal for an interface with methods binds the interface's type
 // parameters from its members, so a member that disagrees with the others
 // is rejected, as in tsc.
-// expect-error: field `v`: expected `string`, got `number`
+// expect-error: Type 'number' is not assignable to type 'string'.
+// expect-help: this is field `v`
 // expect-error-count: 1
 interface Getter<T> {
   v: T;

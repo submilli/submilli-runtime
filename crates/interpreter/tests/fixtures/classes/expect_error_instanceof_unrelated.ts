@@ -1,4 +1,4 @@
-// expect-error: is always false
+// expect-error: `Cat instanceof Dog` is always false: the types are not related
 // Unrelated types: a `Cat` value can never be an instance of `Dog`, so the test
 // is statically always false (docs/classes.md §9).
 class Dog {

@@ -13,6 +13,7 @@ use super::format_signature::SignatureKind;
 use super::lookup::FieldWrite;
 use crate::did_you_mean;
 use crate::typechecker::type_param_substitution::TypeParamSubstitution;
+use crate::typescript_messages as ts;
 
 use super::{Inferer, format_definition, format_signature, narrowing};
 
@@ -22,22 +23,13 @@ use super::{Inferer, format_definition, format_signature, narrowing};
 /// you" pointer to a primary diagnostic.
 type DiagnosticAddon = (Vec<String>, Vec<(Span, String)>);
 
-/// The message every plain type mismatch reports. Callers that drop a
-/// duplicate mismatch match against it, so the wording lives only here.
-pub(super) fn mismatch_message(
-    expected: &impl std::fmt::Display,
-    got: &impl std::fmt::Display,
-) -> String {
-    format!("expected `{expected}`, got `{got}`")
-}
-
 /// Whether a type *spells* `null` or `undefined` — the signal that a failing
 /// read is about a missing narrowing rather than an unrelated mismatch.
 /// Deliberately narrower than `infer::expr`'s `type_admits_nullish`, which
 /// answers the semantic question: `unknown` admits both too, but its callers
 /// gate on assignability and `unknown` is assignable to nothing, so it would
 /// never reach a hint here.
-fn spells_nullish(ty: &Type) -> bool {
+pub(super) fn spells_nullish(ty: &Type) -> bool {
     ty.spells_null() || ty.spells_undefined()
 }
 
@@ -61,7 +53,30 @@ impl Absence {
         match (self.null, self.undefined) {
             (true, false) => "`null`",
             (false, true) => "`undefined`",
-            _ => "nullish",
+            _ => "`null` or `undefined`",
+        }
+    }
+
+    /// TypeScript's sentence for reading through a value that may be absent.
+    /// `name` is the value's source when it is a name or a path of names.
+    fn sentence(self, name: Option<&str>) -> String {
+        match (name, self.null, self.undefined) {
+            (Some("null" | "undefined"), ..) => ts::value_cannot_be_used(name.unwrap_or("null")),
+            (Some(name), true, false) => ts::possibly_null(name),
+            (Some(name), false, true) => ts::possibly_undefined(name),
+            (Some(name), ..) => ts::possibly_null_or_undefined(name),
+            (None, true, false) => ts::object_possibly_null(),
+            (None, false, true) => ts::object_possibly_undefined(),
+            (None, ..) => ts::object_possibly_null_or_undefined(),
+        }
+    }
+
+    /// TypeScript's sentence for calling a value that may be absent.
+    fn call_sentence(self) -> String {
+        match (self.null, self.undefined) {
+            (true, false) => ts::invokes_possibly_null(),
+            (false, true) => ts::invokes_possibly_undefined(),
+            _ => ts::invokes_possibly_null_or_undefined(),
         }
     }
 
@@ -72,6 +87,74 @@ impl Absence {
             _ => format!("{recv} !== null && {recv} !== undefined"),
         }
     }
+}
+
+/// TypeScript's sentence for reading through a value of type `ty`, which
+/// admits `null`, `undefined` or both; `name` is the value's source when it is
+/// a path of names.
+pub(super) fn possibly_absent_sentence(ty: &Type, name: Option<&str>) -> String {
+    Absence::of(ty).sentence(name)
+}
+
+/// TypeScript's sentence for a call with the wrong number of arguments;
+/// `max` is `None` when the last parameter is a rest parameter.
+pub(super) fn argument_count_message(min: usize, max: Option<usize>, got: usize) -> String {
+    match max {
+        None => ts::argument_count_at_least(min, got),
+        Some(max) if max == min => ts::argument_count(min, got),
+        Some(max) => ts::argument_count(format!("{min}-{max}"), got),
+    }
+}
+
+/// TypeScript's sentence for a member `ty` doesn't have. `closest` is the
+/// member the name is nearest to.
+pub(super) fn property_miss_message(
+    name: &str,
+    ty: impl std::fmt::Display,
+    closest: Option<&str>,
+) -> String {
+    match did_you_mean::typescript_suggestion(name, closest) {
+        Some(suggestion) => ts::property_does_not_exist_did_you_mean(name, ty, suggestion),
+        None => ts::property_does_not_exist(name, ty),
+    }
+}
+
+/// A module specifier as TypeScript quotes it in a sentence.
+pub(super) fn quoted(specifier: &str) -> String {
+    format!("\"{specifier}\"")
+}
+
+/// TypeScript's sentence for importing a name `module` doesn't export, where
+/// `exported` are the names it does.
+pub(super) fn missing_export_message<'a>(
+    module: &str,
+    name: &str,
+    exported: impl Iterator<Item = &'a str>,
+) -> String {
+    let suggestion = did_you_mean::closest_match(name, exported);
+    match did_you_mean::typescript_suggestion(name, suggestion) {
+        Some(suggestion) => ts::no_exported_member_did_you_mean(quoted(module), name, suggestion),
+        None => ts::no_exported_member(quoted(module), name),
+    }
+}
+
+/// The message and help of an error: TypeScript's `sentence`, with `fact`
+/// first in the help, or `fact` alone where TypeScript has no such error.
+pub(in crate::typechecker) fn message_and_help(
+    sentence: Option<String>,
+    fact: String,
+    repairs: Vec<String>,
+) -> (String, Vec<String>) {
+    match sentence {
+        Some(sentence) => (sentence, with_fact(fact, repairs)),
+        None => (fact, repairs),
+    }
+}
+
+/// `help` with one more fact ahead of it.
+pub(in crate::typechecker) fn with_fact(fact: String, mut help: Vec<String>) -> Vec<String> {
+    help.insert(0, fact);
+    help
 }
 
 /// Which side of the assignment a member access sits on. A write carries the
@@ -186,6 +269,18 @@ impl<'a> Inferer<'a> {
         self.error_with_help_and_notes(span, message, help, vec![]);
     }
 
+    /// Report the error [`message_and_help`] builds.
+    pub(super) fn error_with_fact(
+        &mut self,
+        span: Span,
+        sentence: Option<String>,
+        fact: String,
+        repairs: Vec<String>,
+    ) {
+        let (message, help) = message_and_help(sentence, fact, repairs);
+        self.error_with_help(span, message, help);
+    }
+
     /// How many *errors* have been reported so far.
     ///
     /// Callers that suppress a follow-on diagnostic must count errors, not all
@@ -209,7 +304,11 @@ impl<'a> Inferer<'a> {
         ];
         self.error_with_help(
             span,
-            format!("expected a value in this condition, got `{ty}`"),
+            if ty.is_void() {
+                ts::void_tested_for_truthiness()
+            } else {
+                format!("expected a value in this condition, got `{ty}`")
+            },
             help,
         );
     }
@@ -219,7 +318,7 @@ impl<'a> Inferer<'a> {
     pub(super) fn report_import_write(&mut self, target: &crate::Ident, import_span: Span) {
         self.error_with_help_and_notes(
             target.span,
-            format!("cannot assign to `{}` because it is an import", target.name),
+            ts::cannot_assign_to_import(&target.name),
             vec![
                 "assign it in the module that declares it, for example in a function that module exports"
                     .to_string(),
@@ -237,13 +336,13 @@ impl<'a> Inferer<'a> {
     ) {
         let (message, help, note) = if entry.nested_function.is_some() {
             (
-                format!("cannot assign to function `{}`", target.name),
+                ts::cannot_assign_to_function(&target.name),
                 "functions are immutable; declare a `let f = …` binding to reassign".to_string(),
                 "declared as a function here",
             )
         } else {
             (
-                format!("cannot assign to const binding `{}`", target.name),
+                ts::cannot_assign_to_constant(&target.name),
                 format!(
                     "declare with `let` if reassignment is required: `let {} = …;`",
                     target.name
@@ -774,6 +873,16 @@ impl<'a> Inferer<'a> {
     /// of an enclosing `switch` gets its own message: JavaScript scopes the
     /// clauses together, but the declaration only runs when its own clause does.
     pub(super) fn report_unresolved_identifier(&mut self, name: &str, span: Span) {
+        self.report_unresolved_name(name, span, false);
+    }
+
+    /// [`report_unresolved_identifier`](Self::report_unresolved_identifier) for
+    /// the target of an assignment.
+    pub(super) fn report_unresolved_target(&mut self, name: &str, span: Span) {
+        self.report_unresolved_name(name, span, true);
+    }
+
+    fn report_unresolved_name(&mut self, name: &str, span: Span, is_write: bool) {
         if let Some(declaration) = self.declaration_in_another_case_clause(name) {
             // A read above the declaration already has its use-before-declaration error.
             let reported = self
@@ -783,18 +892,22 @@ impl<'a> Inferer<'a> {
             if reported {
                 return;
             }
+            let fact = format!("`{name}` is declared in another `case` clause");
+            let repair =
+                format!("declare `{name}` before the `switch` to use it in more than one clause");
+            // tsc reports the read and accepts a write.
+            let sentence = (!is_write).then(|| ts::variable_used_before_assignment(name));
+            let (message, help) = message_and_help(sentence, fact, vec![repair]);
             self.error_with_help_and_notes(
                 span,
-                format!("`{name}` is declared in another `case` clause"),
-                vec![format!(
-                    "declare `{name}` before the `switch` to use it in more than one clause"
-                )],
+                message,
+                help,
                 vec![(declaration, format!("`{name}` is declared here"))],
             );
             return;
         }
         // An assignment to a local enum names it by its key.
-        let message = format!("unresolved identifier `{}`", display_type_name(name));
+        let message = ts::cannot_find_name(display_type_name(name));
         if name == "await" {
             self.error_with_help(
                 span,
@@ -825,8 +938,26 @@ impl<'a> Inferer<'a> {
             }
             return;
         }
-        let mut help: Vec<String> = self
-            .closest_local_or_global(name)
+        let suggestion = self.closest_local_or_global(name);
+        let shown = display_type_name(name);
+        let is_primitive = matches!(
+            name,
+            "any" | "string" | "number" | "boolean" | "never" | "unknown"
+        );
+        let message = match self.lookup_named_type(name).map(|sym| &sym.kind) {
+            // Reading one of these is reported elsewhere, so this is a write.
+            Some(TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. }) => {
+                ts::cannot_assign_to_enum(shown)
+            }
+            Some(TypeKind::Class { .. }) => ts::cannot_assign_to_class(shown),
+            Some(_) => ts::type_used_as_value(shown),
+            None if is_primitive => ts::type_used_as_value(shown),
+            None => did_you_mean::typescript_suggestion(shown, suggestion.as_deref())
+                .map_or(message, |suggestion| {
+                    ts::cannot_find_name_did_you_mean(shown, suggestion)
+                }),
+        };
+        let mut help: Vec<String> = suggestion
             .map(|s| vec![format!("did you mean `{}`?", s)])
             .unwrap_or_default();
         help.extend(self.package_value_import_help(name));
@@ -938,12 +1069,9 @@ impl<'a> Inferer<'a> {
         if self.receiver_inherits_unresolved_parent(receiver_ty) {
             return;
         }
+        let message = self.property_does_not_exist(receiver_ty, name);
         let help = self.interface_member_miss_help(receiver_ty, name);
-        self.error_with_help(
-            span,
-            format!("field `{name}` does not exist on `{receiver_ty}`"),
-            help,
-        );
+        self.error_with_help(span, message, help);
     }
 
     /// Reports a failing member *read* that is really a method named without
@@ -1085,14 +1213,16 @@ impl<'a> Inferer<'a> {
         let op_text = op.text();
         self.error_with_help(
             name.span,
-            format!(
-                "`{}` on `{receiver_ty}` is {shape}; `{op_text}` requires a field that is never {}",
+            absence.sentence(self.entity_name(crate::Span {
+                start: receiver_span.start,
+                ..name.span
+            })),
+            vec![format!(
+                "`{}` on `{receiver_ty}` is {shape}, and `{op_text}` requires a field that is \
+                 never {}; narrowing does not reach the target of `{op_text}`; write the assignment out: \
+                 `if ({}) {{ {target} = {target} {rewrite}; }}`",
                 name.name,
                 absence.describe(),
-            ),
-            vec![format!(
-                "narrowing does not reach the target of `{op_text}`; write the assignment out: \
-                 `if ({}) {{ {target} = {target} {rewrite}; }}`",
                 absence.guard(&target),
             )],
         );
@@ -1110,11 +1240,7 @@ impl<'a> Inferer<'a> {
         name: &str,
     ) {
         let help = vec![self.format_definition(receiver_ty)];
-        self.error_with_help(
-            span,
-            format!("field `{name}` does not exist on `{receiver_ty}`"),
-            help,
-        );
+        self.error_with_help(span, ts::property_does_not_exist(name, receiver_ty), help);
     }
 
     pub(super) fn report_unassigned_local_read(&mut self, name: &crate::Ident, span: Span) -> bool {
@@ -1137,7 +1263,7 @@ impl<'a> Inferer<'a> {
         }
         self.error_with_help(
             span,
-            format!("variable `{}` is used before being assigned", name.name),
+            ts::variable_used_before_assignment(&name.name),
             vec![format!(
                 "assign `{}` on every path before reading it, or declare it with `| undefined`",
                 name.name
@@ -1174,13 +1300,27 @@ impl<'a> Inferer<'a> {
             name,
             MemberSide::Read,
         );
+        // A destructured name is read at the name, so the receiver isn't in the
+        // source to quote or to rewrite.
+        let destructured = recv_span.end == span.end;
         let (message, mut help) = match nullable {
-            Some(fix) => (
-                format!(
-                    "cannot read field `{name}` on `{receiver_ty}`: the receiver can be {}",
+            Some(_) if destructured => (
+                ts::property_does_not_exist(name, receiver_ty),
+                vec![format!(
+                    "cannot destructure field `{name}` of `{receiver_ty}`: the value can be {}; \
+                     check it first, or give a fallback with `??`",
                     Absence::of(receiver_ty).describe(),
-                ),
-                vec![fix],
+                )],
+            ),
+            Some(fix) => (
+                self.possibly_absent_message(recv_span, receiver_ty),
+                vec![
+                    format!(
+                        "cannot read field `{name}` on `{receiver_ty}`: the receiver can be {}",
+                        Absence::of(receiver_ty).describe(),
+                    ),
+                    fix,
+                ],
             ),
             None if receiver_ty.interface_routing().is_some()
                 && !matches!(
@@ -1189,12 +1329,19 @@ impl<'a> Inferer<'a> {
                 ) =>
             {
                 (
-                    format!("field `{name}` does not exist on `{receiver_ty}`"),
+                    self.property_does_not_exist(receiver_ty, name),
                     self.interface_member_miss_help(receiver_ty, name),
                 )
             }
+            None if spells_nullish(receiver_ty) && !destructured => (
+                self.possibly_absent_message(recv_span, receiver_ty),
+                with_fact(
+                    format!("cannot read field `{name}` on `{receiver_ty}`"),
+                    self.definition_help(receiver_ty),
+                ),
+            ),
             None => (
-                format!("cannot read field `{name}` on non-object type `{receiver_ty}`"),
+                ts::property_does_not_exist(name, receiver_ty),
                 self.definition_help(receiver_ty),
             ),
         };
@@ -1221,21 +1368,21 @@ impl<'a> Inferer<'a> {
         miss: super::lookup::MemberFieldMiss,
     ) {
         use super::lookup::MemberFieldMiss;
-        let message = match miss {
-            MemberFieldMiss::Absent => format!(
-                "field `{name}` does not exist on all members of `{receiver_ty}` \
-                 (missing on `{missing}`)"
+        let (message, why) = match miss {
+            MemberFieldMiss::Absent => (
+                ts::property_does_not_exist(name, receiver_ty),
+                Some(union_miss_help(name, missing)),
             ),
-            MemberFieldMiss::Method => {
+            MemberFieldMiss::Method => (
                 format!(
                     "`{name}` is a method on `{missing}`, and a union receiver reads only fields"
-                )
-            }
+                ),
+                None,
+            ),
         };
-        let mut help = vec![
-            self.format_definition(missing),
-            union_narrow_help(receiver_ty),
-        ];
+        let mut help: Vec<String> = why.into_iter().collect();
+        help.push(self.format_definition(missing));
+        help.push(union_narrow_help(receiver_ty));
         let mut notes: Vec<(Span, String)> = Vec::new();
         if let Some((extra_help, extra_notes)) =
             receiver_path.and_then(|p| self.narrowing_hint_for_path(p))
@@ -1290,12 +1437,10 @@ impl<'a> Inferer<'a> {
                 .err()
                 .map(|reason| (m.clone(), reason))
         });
+        let absent = matches!(miss, Some((_, MemberFieldMiss::Absent)));
         let (message, missing) = match miss {
             Some((missing, MemberFieldMiss::Absent)) => (
-                format!(
-                    "field `{field}` does not exist on all members of `{receiver_ty}` \
-                     (missing on `{missing}`)"
-                ),
+                ts::property_does_not_exist(field, receiver_ty),
                 Some(missing),
             ),
             Some((missing, MemberFieldMiss::Method)) => (
@@ -1318,6 +1463,9 @@ impl<'a> Inferer<'a> {
         let mut help = Vec::new();
         match missing {
             Some(m) => {
+                if absent {
+                    help.push(union_miss_help(field, &m));
+                }
                 help.push(self.format_definition(&m));
                 help.push(union_narrow_help(receiver_ty));
             }
@@ -1375,19 +1523,27 @@ impl<'a> Inferer<'a> {
         ) {
             Some(fix) => self.error_with_help(
                 name.span,
-                format!(
-                    "cannot assign to field `{}` of `{receiver_ty}`: the receiver can be {}",
-                    name.name,
-                    Absence::of(receiver_ty).describe(),
-                ),
-                vec![fix],
+                self.possibly_absent_message(recv_span, receiver_ty),
+                vec![
+                    format!(
+                        "cannot assign to field `{}` of `{receiver_ty}`: the receiver can be {}",
+                        name.name,
+                        Absence::of(receiver_ty).describe(),
+                    ),
+                    fix,
+                ],
+            ),
+            None if spells_nullish(receiver_ty) => self.error_with_help(
+                recv_span,
+                self.possibly_absent_message(recv_span, receiver_ty),
+                vec![format!("cannot assign to a field of `{receiver_ty}`")],
             ),
             // Nothing to narrow and no member to name, so this keeps the
             // receiver anchor; the union messages name the field and anchor at
             // it, as the read side does.
             None => self.error(
                 recv_span,
-                format!("cannot assign to field of `{receiver_ty}`"),
+                ts::property_does_not_exist(&name.name, receiver_ty),
             ),
         }
     }
@@ -1656,8 +1812,22 @@ impl<'a> Inferer<'a> {
         })
     }
 
+    /// TypeScript's sentence for a member a type doesn't have, naming the
+    /// member it is close to when there is one.
+    pub(super) fn property_does_not_exist(&self, receiver_ty: &Type, name: &str) -> String {
+        let suggestion = self.closest_member(receiver_ty, name);
+        property_miss_message(name, receiver_ty, suggestion.as_deref())
+    }
+
     pub(super) fn interface_member_miss_help(&self, receiver_ty: &Type, name: &str) -> Vec<String> {
-        let mut help = Vec::new();
+        self.closest_member(receiver_ty, name)
+            .map(|suggestion| format!("did you mean `{suggestion}`?"))
+            .into_iter()
+            .chain([self.format_definition(receiver_ty)])
+            .collect()
+    }
+
+    fn closest_member(&self, receiver_ty: &Type, name: &str) -> Option<String> {
         if let Some((mangled, _, iface_name, _)) = receiver_ty.interface_routing()
             && let Some(sym) = self.lookup_structural_type(&mangled, iface_name)
         {
@@ -1693,12 +1863,41 @@ impl<'a> Inferer<'a> {
                     .collect(),
                 _ => Vec::new(),
             };
-            if let Some(suggestion) = did_you_mean::closest_match(name, candidates) {
-                help.push(format!("did you mean `{suggestion}`?"));
-            }
+            return did_you_mean::closest_match(name, candidates).map(str::to_string);
         }
-        help.push(self.format_definition(receiver_ty));
-        help
+        None
+    }
+
+    /// TypeScript's sentence for reading through `span`, whose type `ty`
+    /// admits `null`, `undefined` or both.
+    pub(super) fn possibly_absent_message(&self, span: Span, ty: &Type) -> String {
+        Absence::of(ty).sentence(self.entity_name(span))
+    }
+
+    /// TypeScript's sentence for calling a value whose type `ty` admits
+    /// `null`, `undefined` or both.
+    pub(super) fn possibly_absent_call_message(ty: &Type) -> String {
+        Absence::of(ty).call_sentence()
+    }
+
+    /// TypeScript's sentence for using the `unknown` value at `span`.
+    pub(super) fn unknown_value_message(&self, span: Span) -> String {
+        self.entity_name(span)
+            .map_or_else(ts::object_is_unknown, ts::is_unknown)
+    }
+
+    /// The source of `span` when it is a name or a path of names, which is
+    /// when TypeScript quotes it; it says "Object" for any other expression.
+    fn entity_name(&self, span: Span) -> Option<&'a str> {
+        let text = self.source.get(span.start as usize..span.end as usize)?;
+        let is_name = |part: &str| {
+            part.starts_with(|c: char| c == '_' || c == '$' || unicode_ident::is_xid_start(c))
+                && part
+                    .chars()
+                    .all(|c| c == '$' || unicode_ident::is_xid_continue(c))
+        };
+        let is_path = text.split('.').all(is_name) && text.split('.').next() != Some("this");
+        is_path.then_some(text)
     }
 
     /// Build the fix trio for a nullable value in a string context —
@@ -1717,15 +1916,12 @@ impl<'a> Inferer<'a> {
         )]
     }
 
-    /// Remove the generic "expected `T`, got `U`" an expression reported under
+    /// Remove the plain type mismatch an expression reported under
     /// its contextual type, when the caller reports the same mismatch better.
     pub(super) fn drop_contextual_mismatch(&mut self, span: Span, expected: &Type, got: &Type) {
-        let message = self.mismatch_message(expected, got);
-        if let Some(index) = self
-            .diagnostics
-            .iter()
-            .rposition(|diagnostic| diagnostic.span == span && diagnostic.message == message)
-        {
+        if let Some(index) = self.diagnostics.iter().rposition(|diagnostic| {
+            diagnostic.span == span && self.reports_mismatch(diagnostic, expected, got)
+        }) {
             self.diagnostics.remove(index);
         }
     }
@@ -1831,7 +2027,7 @@ mod missing_import_tests {
         let (_, diagnostics) =
             run_with_packages("function main(value: Contact): void {}", &[&package]);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "unknown type `Contact`");
+        assert_eq!(diagnostics[0].message, "Cannot find name 'Contact'.");
         assert!(
             diagnostics[0]
                 .help
@@ -1884,6 +2080,11 @@ mod missing_import_tests {
         assert_eq!(diagnostics[0].help[0], "did you mean `v44`?");
         assert!(diagnostics[0].help[1].contains("import { v4 }"));
     }
+}
+
+/// Which member of a union receiver doesn't have the field.
+fn union_miss_help(name: &str, missing: &Type) -> String {
+    format!("field `{name}` is missing on `{missing}`, one of the union's members")
 }
 
 /// The narrow-first advice every union member-access diagnostic ends on. One

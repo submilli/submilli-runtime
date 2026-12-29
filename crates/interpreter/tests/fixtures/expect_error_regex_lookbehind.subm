@@ -1,4 +1,4 @@
-// expect-error: lookbehind (`(?<=...)` / `(?<!...)`) is not supported
+// expect-error: lookbehind (`(?<=...)` / `(?<!...)`) is not supported by the Submilli regex engine
 
 function main(): void {
   const r = /(?<=foo)bar/;

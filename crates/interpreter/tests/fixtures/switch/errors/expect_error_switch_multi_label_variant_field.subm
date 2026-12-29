@@ -1,4 +1,4 @@
-// expect-error: side
+// expect-error: Property 'side' does not exist on type '{ base: number; h: number; kind: "tri" } | { h: number; kind: "rect"; w: number }'.
 
 function area(
   s: { kind: "sq"; side: number }

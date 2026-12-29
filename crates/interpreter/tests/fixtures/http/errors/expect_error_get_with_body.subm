@@ -1,4 +1,5 @@
-// expect-error: expected 1-2 argument(s), got 3
+// expect-error: Expected 1-2 arguments, but got 3.
+// expect-error: Argument of type 'string' is not assignable to parameter of type 'Headers | undefined'.
 
 import { get } from "submilli:http";
 

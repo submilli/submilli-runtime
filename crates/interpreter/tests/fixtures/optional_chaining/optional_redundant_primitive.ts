@@ -1,4 +1,7 @@
-// expect-warning: optional chain on non-nullable receiver
+// expect-warning: optional chain on non-nullable receiver `number` is redundant
+// expect-warning: optional chain on non-nullable receiver `true` is redundant
+// expect-warning: optional chain on non-nullable receiver `Holder` is redundant
+// expect-warning: optional chain on non-nullable receiver `string` is redundant
 // A `?.` whose receiver is a non-nullable `number`/`boolean` is redundant — a
 // warning, not an error. Its slot is an f64/i32, which `ref.is_null` does not
 // accept, so the step has to lower as a straight-line access with no

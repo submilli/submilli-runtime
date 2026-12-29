@@ -1,4 +1,4 @@
-// expect-error: undefined
+// expect-error: Object is possibly 'undefined'.
 function main(): void {
   const pick = (x: number) => {
     if (x > 0) return { n: x };

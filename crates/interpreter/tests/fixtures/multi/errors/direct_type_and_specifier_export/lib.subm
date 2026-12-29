@@ -1,4 +1,4 @@
-// expect-error: duplicate public export `Point`
+// expect-error: Cannot redeclare exported variable 'Point'.
 // A specifier that adds nothing to a directly exported type exports it twice,
 // as TypeScript reports it (TS2484).
 

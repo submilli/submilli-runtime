@@ -1,4 +1,4 @@
 types: 31 of 71 tsc entries compared, 0 differ
 
 errors:
-line 29: ours: field `toLocaleLowerCase` does not exist on `string` (tsc accepts)
+line 29: ours: Property 'toLocaleLowerCase' does not exist on type 'string'. (tsc accepts)

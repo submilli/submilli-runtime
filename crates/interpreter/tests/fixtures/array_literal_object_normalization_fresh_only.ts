@@ -2,10 +2,14 @@
 // fields may hold the others, with any type, so reading them through a
 // normalized union could read the wrong type. The same holds one level down,
 // and for a `{}`-typed value joined with an all-optional object.
-// expect-error: field `b` does not exist on all members of `{ a: number } | { a: number; b: number }` (missing on `{ a: number }`)
-// expect-error: field `x` does not exist on all members of `{ a: number } | { x: number }` (missing on `{ a: number }`)
-// expect-error: field `foo` does not exist on all members of `{} | { foo?: string }` (missing on `{}`)
-// expect-error: field `c` does not exist on all members of `{ a: number } | { a: number; c: number }` (missing on `{ a: number }`)
+// expect-error: Property 'b' does not exist on type '{ a: number } | { a: number; b: number }'.
+// expect-help: field `b` is missing on `{ a: number }`
+// expect-error: Property 'x' does not exist on type '{ a: number } | { x: number }'.
+// expect-help: field `x` is missing on `{ a: number }`
+// expect-error: Property 'foo' does not exist on type '{} | { foo?: string }'.
+// expect-help: field `foo` is missing on `{}`
+// expect-error: Property 'c' does not exist on type '{ a: number } | { a: number; c: number }'.
+// expect-help: field `c` is missing on `{ a: number }`
 // expect-error-count: 4
 function main(): void {
   const source = { a: 3, b: "s", x: "s", foo: 42, c: "s" };

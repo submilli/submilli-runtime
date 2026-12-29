@@ -1,5 +1,4 @@
-// expect-error: expects 0 type argument(s), got 1
-// expect-error: non-generic call expects 0 type arguments
+// expect-error: Expected 0 type arguments, but got 1.
 import { Response } from "submilli:http";
 function method(r: Response | null): void { r?.toString<number>(); }
 function property(r: { call: () => number } | null): void { r?.call<number>(); }

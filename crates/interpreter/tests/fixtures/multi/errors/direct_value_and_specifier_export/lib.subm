@@ -1,4 +1,4 @@
-// expect-error: duplicate public export `one`
+// expect-error: Cannot redeclare exported variable 'one'.
 // A function exported directly and again by a specifier is exported twice, as
 // TypeScript reports it (TS2323).
 

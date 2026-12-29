@@ -1,4 +1,4 @@
-// expect-error: tuple index 2 out of bounds
+// expect-error: Tuple type '[string, number]' of length '2' has no element at index '2'.
 function main(): void {
   const t: [string, number] = ["x", 1];
   const v = t[2];

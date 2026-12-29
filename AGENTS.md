@@ -406,7 +406,10 @@ its committed divergences, and edit their `.triage` explanations by hand, includ
 those citing a bug it fixes; see [After a change to the compiler](crates/conformance/typescript/README.md#after-a-change-to-the-compiler).
 
 Use focused tests while iterating. Interpreter fixtures use assertions to verify
-runtime behavior; compile-error fixtures use `// expect-error: <substring>`.
+runtime behavior; compile-error fixtures use `// expect-error: <substring>` for the
+message and `// expect-help: <substring>` for its help and notes. An error TypeScript has
+too opens with TypeScript's sentence (`typescript_messages.rs`), with the facts and repairs
+in `help`; a rule only Submilli has keeps its own words.
 Keep snapshots when the rendered diagnostic or declaration is the contract under test.
 
 ### Conditional HTTP tests

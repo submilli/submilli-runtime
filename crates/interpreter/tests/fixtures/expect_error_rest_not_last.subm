@@ -1,3 +1,4 @@
-// expect-error: rest parameter must be the last parameter
+// expect-error: A rest parameter must be last in a parameter list.
+// expect-help: move the rest parameter to the end of the list: it takes every argument that is left
 function f(...xs: number[], y: number): void {}
 function main(): void {}

@@ -1,4 +1,4 @@
-// expect-error: overrides one field with more than 512 optional spreads
+// expect-error: an object literal overrides one field with more than 512 optional spreads
 type O = { a?: number };
 function main(): void {
   const x: O = {};

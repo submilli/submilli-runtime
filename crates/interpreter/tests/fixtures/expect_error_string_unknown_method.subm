@@ -1,4 +1,4 @@
-// expect-error: toUppperCase
+// expect-error: Property 'toUppperCase' does not exist on type 'string'. Did you mean 'toUpperCase'?
 
 function main(): void {
 let s: string = "hello";

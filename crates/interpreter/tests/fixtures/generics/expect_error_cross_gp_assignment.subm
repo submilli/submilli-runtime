@@ -1,4 +1,4 @@
-// expect-error: expected `T`, got `U`
+// expect-error: Type 'U' is not assignable to type 'T'.
 
 function identity<T>(x: T): T { return x; }
 

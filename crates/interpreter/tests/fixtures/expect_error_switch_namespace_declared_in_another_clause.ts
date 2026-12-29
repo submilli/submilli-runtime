@@ -1,7 +1,8 @@
 // The first clause's `Math` shadows the built-in namespace across the whole
 // switch body, so `default`, entered directly, reaches it before its
 // declaration has run (TS2454).
-// expect-error: `Math` is declared in another `case` clause
+// expect-error: Variable 'Math' is used before being assigned.
+// expect-help: `Math` is declared in another `case` clause
 // expect-error-count: 1
 function pick(kind: number): number {
   switch (kind) {

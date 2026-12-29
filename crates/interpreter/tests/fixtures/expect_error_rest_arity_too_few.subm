@@ -1,4 +1,5 @@
-// expect-error: expected 1+ argument(s), got 0
+// expect-error: Expected at least 1 arguments, but got 0.
+// expect-help: function tag(label: string, ...vals: number[]): string
 function tag(label: string, ...vals: number[]): string {
   return label;
 }

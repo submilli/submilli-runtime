@@ -1,7 +1,7 @@
-// expect-warning: constructor parameter `n` is undocumented
-// expect-warning: method parameter `n` is undocumented
-// expect-warning: parameter `n` is undocumented
-// expect-warning: missing `@returns`
+// expect-warning: constructor parameter `n` is undocumented (missing `@param n`)
+// expect-warning: method parameter `n` is undocumented (missing `@param n`)
+// expect-warning: parameter `n` is undocumented (missing `@param n`)
+// expect-warning: missing `@returns` on a non-`void`-returning function
 
 class Counter {
     /** Construct. */

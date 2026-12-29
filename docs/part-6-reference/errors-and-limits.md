@@ -415,18 +415,20 @@ error: Error: customer pied_piper not found
 ## Errors before the run
 
 A program that doesn't compile never runs. The error lists each diagnostic
-with its position and, where one applies, a `help:` line:
+with its position and, where they apply, `help:` lines:
 
 ```text
-error: `+` not defined for `string` and `boolean`
- --> scan.ts:6:46
+error: 'first' is possibly 'undefined'.
+ --> first.ts:4:12
   |
-5 |         const big = e.size > 1000;
-6 |         out += e.path + " " + e.size + " " + big + "\n";
-  |                                              ^^^
-7 |     }
+3 |     const first = names.find((n) => n === "c");
+4 |     return first.length;
+  |            ^^^^^^^^^^^^
+5 | }
   |
-help: `+` converts only a number or an `Error` onto a string; write `String(big)` to concatenate
+help: cannot read field `length` on `string | undefined`: the receiver can be `undefined`
+  |
+help: guard first — `if (first !== undefined) { … first.length … }` — or read it as `first?.length`, or assert non-null with `first!.length`
 ```
 
 An import of a Package the Blueprint doesn't provide, or of an MCP server
@@ -443,7 +445,7 @@ The server reports a failed run as an `error` object with a `kind`, a
 
 | `kind` | Meaning | Example `message` |
 | --- | --- | --- |
-| `compile_error` | The program doesn't compile. `diagnostics` lists each with `severity`, `line`, `column`, and `message`. | ``error: `*` not defined for `string` and `number` `` and the source excerpt |
+| `compile_error` | The program doesn't compile. `diagnostics` lists each with `severity`, `line`, `column`, `message`, and, where they apply, `help` and `notes`. | `error: Type 'string' is not assignable to type 'number'.` and the source excerpt |
 | `fuel_exhausted` | The run used its fuel. | `error: fuel exhausted` and the source excerpt |
 | `timeout` | The run passed `max_execution_time`. | `error: timeout exceeded` and the source excerpt |
 | `memory_exhausted` | The run passed `max_execution_memory`. | `memory exhausted: GC heap out of memory: no capacity for allocation of 2000044 bytes` |

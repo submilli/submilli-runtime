@@ -5,12 +5,18 @@
 // the declared members that accept the value, not to the value's own type,
 // so `readonly` nested in an object type survives too. Each line matches a `tsc --strict` error.
 // expect-error-count: 15
-// expect-error: cannot call `push` on `readonly number[]`
-// expect-error: cannot assign to an element of `readonly number[]`
-// expect-error: expected `number[]`, got `readonly number[]`
-// expect-error: cannot assign to readonly property `x`
-// expect-error: cannot assign to readonly property `cb`
-// expect-error: cannot assign to readonly property `id`
+// expect-error: Property 'push' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `push` on `readonly number[]`
+// expect-error: Index signature in type 'readonly number[]' only permits reading.
+// expect-help: cannot assign to an element of `readonly number[]`
+// expect-error: The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type 'number[]'.
+// expect-error: Cannot assign to 'x' because it is a read-only property.
+// expect-help: cannot assign to readonly property `x`
+// expect-error: Cannot assign to 'cb' because it is a read-only property.
+// expect-help: cannot assign to readonly property `cb`
+// expect-error: Cannot assign to 'id' because it is a read-only property.
+// expect-help: cannot assign to readonly property `id`
+// expect-error: cannot assign to `x` through `{ x: number; y: number } | { readonly x: number }`: a union receiver has no single field layout to write
 
 let shared: readonly number[] = [];
 

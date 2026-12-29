@@ -33,7 +33,11 @@ function main(): void {
   assert(JSON.stringify(["a", "b"]) === "[\"a\",\"b\"]", "array toJson of strings");
 
   // --- array structural equals: slot 2, element-wise via element slots.
-  assert([1, 2, 3] === [1, 2, 3], "array equals: equal contents");
-  assert(!([1, 2] === [1, 2, 3]), "array equals: length mismatch");
-  assert(!([1, 2, 3] === [1, 9, 3]), "array equals: element mismatch");
+  const base = [1, 2, 3];
+  const same = [1, 2, 3];
+  const shorter = [1, 2];
+  const changed = [1, 9, 3];
+  assert(base === same, "array equals: equal contents");
+  assert(!(shorter === base), "array equals: length mismatch");
+  assert(!(base === changed), "array equals: element mismatch");
 }

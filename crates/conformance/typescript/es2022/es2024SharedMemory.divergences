@@ -1,10 +1,10 @@
 types: 4 of 57 tsc entries compared, 0 differ
 
 errors:
-line 10: ours: unresolved identifier `SharedArrayBuffer` (tsc accepts)
-line 11: ours: unresolved identifier `Int32Array` (tsc accepts)
-line 12: ours: unresolved identifier `SharedArrayBuffer` (tsc accepts)
-line 13: ours: unresolved identifier `BigInt64Array` (tsc accepts)
-line 14: ours: unresolved identifier `Atomics` (tsc accepts)
-line 15: ours: unresolved identifier `Atomics` (tsc accepts)
-line 16: ours: unresolved identifier `Atomics` (tsc accepts)
+line 10: ours: Cannot find name 'SharedArrayBuffer'. (tsc accepts)
+line 11: ours: Cannot find name 'Int32Array'. (tsc accepts)
+line 12: ours: Cannot find name 'SharedArrayBuffer'. (tsc accepts)
+line 13: ours: Cannot find name 'BigInt64Array'. (tsc accepts)
+line 14: ours: Cannot find name 'Atomics'. (tsc accepts)
+line 15: ours: Cannot find name 'Atomics'. (tsc accepts)
+line 16: ours: Cannot find name 'Atomics'. (tsc accepts)

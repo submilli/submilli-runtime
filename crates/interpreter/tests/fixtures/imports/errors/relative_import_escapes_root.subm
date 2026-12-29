@@ -1,4 +1,5 @@
-// expect-error: import escapes package root
+// expect-error: Cannot find module '../x' or its corresponding type declarations.
+// expect-help: import escapes package root
 import { x } from "../x";
 
 function main(): void { }

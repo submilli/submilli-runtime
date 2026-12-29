@@ -230,11 +230,14 @@ runtime before using them.
 ## Errors
 
 A compile error shows the line, marks the position, and says how to fix it.
+Where TypeScript reports the same error, the message is TypeScript's, and the
+`help:` lines add what it leaves out. Submilli's own rules have their own
+messages.
 For a misspelled field it names the closest one and prints the type's
 declaration:
 
 ```text
-error: field `amout` does not exist on `Credit`
+error: Property 'amout' does not exist on type 'Credit'. Did you mean 'amount'?
   --> credit.ts:15:29
    |
 14 |   const credit = applyCredit("pied_piper", 1500);

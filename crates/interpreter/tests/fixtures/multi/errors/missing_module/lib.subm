@@ -1,4 +1,5 @@
-// expect-error: no such module
+// expect-error: Cannot find module './missing' or its corresponding type declarations.
+// expect-help: modules in this package: `lib`
 import { x } from "./missing";
 
 export const y: number = 1;

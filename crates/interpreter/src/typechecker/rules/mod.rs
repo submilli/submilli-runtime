@@ -424,7 +424,7 @@ mod public_entry_tests {
         let full = check_script(&typed_ast, &[]).unwrap();
         assert!(
             full.iter()
-                .any(|diagnostic| diagnostic.message.contains("unreachable"))
+                .any(|diagnostic| diagnostic.message.contains("Unreachable code detected."))
         );
         assert!(check_script_submilli(&typed_ast, &[]).unwrap().is_empty());
         let (without_main, _) = infer_script("function helper(): void {}");

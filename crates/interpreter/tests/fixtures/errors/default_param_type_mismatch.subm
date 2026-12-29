@@ -1,4 +1,5 @@
-// expect-error: not assignable to parameter type
+// expect-error: Type 'string' is not assignable to type 'number'.
+// expect-help: this is the default value of parameter `x`
 
 function f(x: number = "hi"): void {
   return;

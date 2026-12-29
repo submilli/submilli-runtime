@@ -1,7 +1,7 @@
 // SUB-2148: a `?.` on a receiver that may be missing and whose type also
 // allows `null` can short-circuit on the `null`, so the chain is
 // `T | undefined`, as tsc types it.
-// expect-error: expected `Inner`, got `Inner | undefined`
+// expect-error: Type 'Inner | undefined' is not assignable to type 'Inner'.
 interface Inner {
   z: number;
 }

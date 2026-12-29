@@ -1,4 +1,5 @@
-// expect-error: mixing `??` with `||` / `&&` requires parentheses
+// expect-error: '||' and '??' operations cannot be mixed without parentheses.
+// expect-help: add parentheses to choose the grouping: `(a || b) ?? c` or `a || (b ?? c)`
 
 function main(): void {
   const a: boolean = true;

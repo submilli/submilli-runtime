@@ -1,4 +1,4 @@
-// expect-error: not compatible with switch discriminant
+// expect-error: Type '1' is not comparable to type 'string'.
 function main(): void {
   let s: string = "hi";
   switch (s) {

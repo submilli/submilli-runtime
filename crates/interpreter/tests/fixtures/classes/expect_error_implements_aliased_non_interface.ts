@@ -1,7 +1,8 @@
 // expect-error-count: 4
-// expect-error: a class can only `implements` an interface or object type, but `number` is neither
-// expect-error: a class can only `implements` an interface or object type, but `A | B` is neither
-// expect-error: a class can only `implements` an interface or object type, but `() => number` is neither
+// expect-error: A class can only implement an object type or intersection of object types with statically known members.
+// expect-help: an interface or object type, but `number` is neither
+// expect-help: an interface or object type, but `A | B` is neither
+// expect-help: an interface or object type, but `() => number` is neither
 // expect-error: a class can only `implements` an interface or object type, but `K` is neither
 // The other side of admitting an aliased interface or object type: an alias whose
 // body is neither must still be rejected, and the message names the body rather

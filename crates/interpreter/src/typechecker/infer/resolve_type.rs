@@ -1,5 +1,7 @@
 use crate::compiler_error::CompilerFailure;
+use crate::did_you_mean;
 use crate::lower_local_types::{display_type_name, written_type_args};
+use crate::typescript_messages as ts;
 use crate::{Package, Type, TypeAnnotation, TypeAnnotationKind, TypeKind, TypeSymbol};
 
 use super::Inferer;
@@ -24,6 +26,32 @@ fn readonly_of(operand: Type) -> Type {
     }
 }
 
+/// TypeScript's sentence for a type reference with the wrong number of type
+/// arguments. An interface or a class is named with its parameters
+/// (`Map<K, V>`), a type alias without them.
+pub(super) fn type_argument_arity_message(
+    name: &str,
+    generics: &crate::GenericParameters,
+    required: usize,
+    names_parameters: bool,
+) -> String {
+    let count = generics.len();
+    if count == 0 {
+        return ts::type_not_generic(name);
+    }
+    let shown = if names_parameters {
+        let parameters: Vec<&str> = generics.iter().map(String::as_str).collect();
+        format!("{name}<{}>", parameters.join(", "))
+    } else {
+        name.to_string()
+    };
+    if required == count {
+        ts::type_arguments_required(shown, count)
+    } else {
+        ts::type_arguments_required_between(shown, required, count)
+    }
+}
+
 impl<'a> Inferer<'a> {
     fn resolve_imported_alias_reference(
         &mut self,
@@ -38,20 +66,9 @@ impl<'a> Inferer<'a> {
             return Ok(Type::Error);
         };
         if arg_annots.len() != generics.len() {
-            let plural = if generics.len() == 1 {
-                "argument"
-            } else {
-                "arguments"
-            };
             self.error(
                 span,
-                format!(
-                    "type alias `{}` expects {} type {}, got {}",
-                    display_name,
-                    generics.len(),
-                    plural,
-                    arg_annots.len(),
-                ),
+                type_argument_arity_message(display_name, &generics, generics.len(), false),
             );
             return Ok(Type::Error);
         }
@@ -99,14 +116,14 @@ impl<'a> Inferer<'a> {
         Ok(match &sym.kind {
             TypeKind::NumberEnum { .. } => {
                 if !args.is_empty() {
-                    self.error(span, format!("enum `{display_name}` is not a generic type"));
+                    self.error(span, ts::type_not_generic(display_name));
                     return Ok(Type::Error);
                 }
                 Type::number_enum(package, type_name, mangled)
             }
             TypeKind::StringEnum { .. } => {
                 if !args.is_empty() {
-                    self.error(span, format!("enum `{display_name}` is not a generic type"));
+                    self.error(span, ts::type_not_generic(display_name));
                     return Ok(Type::Error);
                 }
                 Type::string_enum(package, type_name, mangled)
@@ -117,20 +134,9 @@ impl<'a> Inferer<'a> {
                         display_name,
                         generics,
                     ));
-                    let plural = if generics.len() == 1 {
-                        "argument"
-                    } else {
-                        "arguments"
-                    };
                     self.error_with_help(
                         span,
-                        format!(
-                            "interface `{}` expects {} type {}, got {}",
-                            display_name,
-                            generics.len(),
-                            plural,
-                            args.len(),
-                        ),
+                        type_argument_arity_message(display_name, generics, generics.len(), true),
                         vec![header],
                     );
                     return Ok(Type::Error);
@@ -188,34 +194,16 @@ impl<'a> Inferer<'a> {
         let required = super::generic::required_type_argument_count(generics);
         if args.len() < required || args.len() > generics.len() {
             if generics.is_empty() {
-                self.error(
-                    span,
-                    format!("class `{display_name}` is not a generic type"),
-                );
+                self.error(span, ts::type_not_generic(display_name));
                 return Ok(Type::Error);
             }
             let header = self.render_help(format_definition::format_class_header(
                 display_name,
                 generics,
             ));
-            let expected = if required == generics.len() {
-                let plural = if generics.len() == 1 {
-                    "argument"
-                } else {
-                    "arguments"
-                };
-                format!("{} type {}", generics.len(), plural)
-            } else {
-                format!("{required}-{} type arguments", generics.len())
-            };
             self.error_with_help(
                 span,
-                format!(
-                    "class `{}` expects {}, got {}",
-                    display_name,
-                    expected,
-                    args.len(),
-                ),
+                type_argument_arity_message(display_name, generics, required, true),
                 vec![header],
             );
             return Ok(Type::Error);
@@ -361,20 +349,14 @@ impl<'a> Inferer<'a> {
                 // Body context checked first: `T` in a function body resolves to GenericParam, not the signature TypeVar.
                 if let Some(gp) = self.lookup_body_gp(text) {
                     if !args.is_empty() {
-                        self.error(
-                            annot.span,
-                            format!("type parameter `{text}` is not generic"),
-                        );
+                        self.error(annot.span, ts::type_not_generic(text));
                         return Ok(Type::Error);
                     }
                     return Ok(gp.clone());
                 }
                 if self.is_generic_in_scope(text) {
                     if !args.is_empty() {
-                        self.error(
-                            annot.span,
-                            format!("type parameter `{text}` is not generic"),
-                        );
+                        self.error(annot.span, ts::type_not_generic(text));
                         return Ok(Type::Error);
                     }
                     return Ok(Type::TypeVar(text.to_string()));
@@ -400,7 +382,7 @@ impl<'a> Inferer<'a> {
                 };
                 if let Some(prim) = primitive {
                     if !args.is_empty() {
-                        self.error(annot.span, format!("`{text}` is not a generic type"));
+                        self.error(annot.span, ts::type_not_generic(text));
                         return Ok(Type::Error);
                     }
                     return Ok(prim);
@@ -414,7 +396,7 @@ impl<'a> Inferer<'a> {
                     if args.len() != 1 {
                         self.error_with_help(
                             annot.span,
-                            format!("`Array<T>` expects 1 type argument, got {}", args.len()),
+                            ts::type_arguments_required("Array<T>", 1),
                             vec!["write `Array<T>` or equivalently `T[]`".to_string()],
                         );
                         return Ok(Type::Error);
@@ -427,10 +409,7 @@ impl<'a> Inferer<'a> {
                     if args.len() != 1 {
                         self.error_with_help(
                             annot.span,
-                            format!(
-                                "`ReadonlyArray<T>` expects 1 type argument, got {}",
-                                args.len()
-                            ),
+                            ts::type_arguments_required("ReadonlyArray<T>", 1),
                             vec![
                                 "write `ReadonlyArray<T>` or equivalently `readonly T[]`"
                                     .to_string(),
@@ -450,20 +429,14 @@ impl<'a> Inferer<'a> {
                     return Ok(match &sym.kind {
                         TypeKind::NumberEnum { .. } => {
                             if !args.is_empty() {
-                                self.error(
-                                    annot.span,
-                                    format!("enum `{shown}` is not a generic type"),
-                                );
+                                self.error(annot.span, ts::type_not_generic(shown));
                                 return Ok(Type::Error);
                             }
                             Type::number_enum(package, text.to_string(), mangled)
                         }
                         TypeKind::StringEnum { .. } => {
                             if !args.is_empty() {
-                                self.error(
-                                    annot.span,
-                                    format!("enum `{shown}` is not a generic type"),
-                                );
+                                self.error(annot.span, ts::type_not_generic(shown));
                                 return Ok(Type::Error);
                             }
                             Type::string_enum(package, text.to_string(), mangled)
@@ -475,19 +448,13 @@ impl<'a> Inferer<'a> {
                                 let header = self.render_help(
                                     format_definition::format_interface_header(shown, &written),
                                 );
-                                let plural = if written.len() == 1 {
-                                    "argument"
-                                } else {
-                                    "arguments"
-                                };
                                 self.error_with_help(
                                     annot.span,
-                                    format!(
-                                        "interface `{}` expects {} type {}, got {}",
+                                    type_argument_arity_message(
                                         shown,
+                                        &written,
                                         written.len(),
-                                        plural,
-                                        written_type_args(text, args).len(),
+                                        true,
                                     ),
                                     vec![header],
                                 );
@@ -531,9 +498,12 @@ impl<'a> Inferer<'a> {
                 if text == "WeakMap" {
                     self.error_with_help(
                         annot.span,
-                        "`WeakMap` is not supported".to_string(),
+                        ts::cannot_find_name("WeakMap"),
                         vec![
-                            "use `Map<K, V>` instead — Submilli has no weak references, so `WeakMap` would behave identically to `Map`".to_string(),
+                            "`WeakMap` is not supported".to_string(),
+                            "use `Map<K, V>` instead — Submilli has no weak references, so \
+                             `WeakMap` would behave identically to `Map`"
+                                .to_string(),
                         ],
                     );
                     return Ok(Type::Error);
@@ -541,9 +511,12 @@ impl<'a> Inferer<'a> {
                 if text == "WeakSet" {
                     self.error_with_help(
                         annot.span,
-                        "`WeakSet` is not supported".to_string(),
+                        ts::cannot_find_name("WeakSet"),
                         vec![
-                            "use `Set<T>` instead — Submilli has no weak references, so `WeakSet` would behave identically to `Set`".to_string(),
+                            "`WeakSet` is not supported".to_string(),
+                            "use `Set<T>` instead — Submilli has no weak references, so \
+                             `WeakSet` would behave identically to `Set`"
+                                .to_string(),
                         ],
                     );
                     return Ok(Type::Error);
@@ -553,7 +526,11 @@ impl<'a> Inferer<'a> {
                         annot.span,
                         "`Date` is not supported".to_string(),
                         vec![
-                            "use `Temporal.Now.instant()` for wall-clock time, or `Temporal.ZonedDateTime` / `Temporal.Instant` for time values. `Date` is intentionally out of scope — see Temporal for a correct, immutable, timezone-aware time API.".to_string(),
+                            "use `Temporal.Now.instant()` for wall-clock time, or \
+                             `Temporal.ZonedDateTime` / `Temporal.Instant` for time values. \
+                             `Date` is intentionally out of scope — see Temporal for a \
+                             correct, immutable, timezone-aware time API."
+                                .to_string(),
                         ],
                     );
                     return Ok(Type::Error);
@@ -567,12 +544,16 @@ impl<'a> Inferer<'a> {
                     };
                     self.error_with_help(
                         annot.span,
-                        "`Promise` is not supported".to_string(),
-                        vec![format!(
-                            "calls return their value directly: {}",
-                            rewrite
-                                .unwrap_or_else(|| "write `T` instead of `Promise<T>`".to_string())
-                        )],
+                        ts::cannot_find_name("Promise"),
+                        vec![
+                            "`Promise` is not supported".to_string(),
+                            format!(
+                                "calls return their value directly: {}",
+                                rewrite.unwrap_or_else(
+                                    || "write `T` instead of `Promise<T>`".to_string()
+                                )
+                            ),
+                        ],
                     );
                     return Ok(Type::Error);
                 }
@@ -582,12 +563,26 @@ impl<'a> Inferer<'a> {
                 if let Some(member_ty) = self.enum_member_type(text, args, annot.span) {
                     return Ok(member_ty);
                 }
-                let mut help: Vec<String> = self
-                    .closest_type_name(name)
-                    .map(|s| vec![format!("did you mean `{}`?", s)])
-                    .unwrap_or_default();
+                if self.names_a_value(text) {
+                    self.error_with_help(
+                        annot.span,
+                        ts::value_used_as_type(text),
+                        vec![format!("write `typeof {text}` for the type of `{text}`")],
+                    );
+                    return Ok(Type::Error);
+                }
+                let suggestion = self.closest_type_name(name);
+                let mut help: Vec<String> = suggestion
+                    .iter()
+                    .map(|name| format!("did you mean `{name}`?"))
+                    .collect();
                 help.extend(self.package_type_import_help(text));
-                self.error_with_help(annot.span, format!("unknown type `{text}`"), help);
+                let message = match did_you_mean::typescript_suggestion(text, suggestion.as_deref())
+                {
+                    Some(suggestion) => ts::cannot_find_name_did_you_mean(text, suggestion),
+                    None => ts::cannot_find_name(text),
+                };
+                self.error_with_help(annot.span, message, help);
                 Type::Error
             }
             TypeAnnotationKind::Qualified { path, args } => {
@@ -602,20 +597,14 @@ impl<'a> Inferer<'a> {
                     return Ok(match &sym.kind {
                         TypeKind::NumberEnum { .. } => {
                             if !args.is_empty() {
-                                self.error(
-                                    annot.span,
-                                    format!("enum `{text}` is not a generic type"),
-                                );
+                                self.error(annot.span, ts::type_not_generic(&text));
                                 return Ok(Type::Error);
                             }
                             Type::number_enum(package, text, mangled)
                         }
                         TypeKind::StringEnum { .. } => {
                             if !args.is_empty() {
-                                self.error(
-                                    annot.span,
-                                    format!("enum `{text}` is not a generic type"),
-                                );
+                                self.error(annot.span, ts::type_not_generic(&text));
                                 return Ok(Type::Error);
                             }
                             Type::string_enum(package, text, mangled)
@@ -625,19 +614,13 @@ impl<'a> Inferer<'a> {
                                 let header = self.render_help(
                                     format_definition::format_interface_header(&text, generics),
                                 );
-                                let plural = if generics.len() == 1 {
-                                    "argument"
-                                } else {
-                                    "arguments"
-                                };
                                 self.error_with_help(
                                     annot.span,
-                                    format!(
-                                        "interface `{}` expects {} type {}, got {}",
-                                        text,
+                                    type_argument_arity_message(
+                                        &text,
+                                        generics,
                                         generics.len(),
-                                        plural,
-                                        args.len(),
+                                        true,
                                     ),
                                     vec![header],
                                 );
@@ -698,12 +681,20 @@ impl<'a> Inferer<'a> {
                     let help = ns.members.exports_help();
                     self.error_with_help(
                         annot.span,
-                        format!("package `{package_name}` does not export type `{member_name}`"),
+                        ts::no_exported_namespace_member(
+                            format!("\"{package_name}\""),
+                            &member_name,
+                        ),
                         help,
                     );
                     return Ok(Type::Error);
                 }
-                self.error(annot.span, format!("unknown type `{text}`"));
+                let message = if self.lookup_named_type(root).is_some() {
+                    ts::type_used_as_namespace(root)
+                } else {
+                    ts::cannot_find_namespace(root)
+                };
+                self.error_with_help(annot.span, message, vec![format!("unknown type `{text}`")]);
                 Type::Error
             }
             TypeAnnotationKind::Array(elem) => {
@@ -807,7 +798,18 @@ impl<'a> Inferer<'a> {
                             Type::union(keys.into_iter().map(Type::StringLiteral).collect())
                         });
                     if !valid_template_hole(&ty) && !matches!(ty.peel(), Type::Error) {
-                        self.error(annotation.span, "template substitution must be string, number, bigint, boolean, null, or undefined".into());
+                        self.error_with_help(
+                            annotation.span,
+                            ts::type_not_assignable(
+                                &ty,
+                                "string | number | bigint | boolean | null | undefined",
+                            ),
+                            vec![
+                                "template substitution must be string, number, bigint, \
+                                 boolean, null, or undefined"
+                                    .to_string(),
+                            ],
+                        );
                     }
                     holes.push(ty);
                 }
@@ -931,7 +933,7 @@ impl<'a> Inferer<'a> {
         for (index, seg) in rest.iter().enumerate() {
             let field = seg.name.clone();
             let Some(next) = self.field_type_of(&ty, &field, seg.span)? else {
-                self.error(seg.span, format!("`{field}` is not a field of `{ty}`"));
+                self.error(seg.span, self.property_does_not_exist(&ty, &field));
                 return Ok(Type::Error);
             };
             ty = self
@@ -971,17 +973,44 @@ impl<'a> Inferer<'a> {
     /// `typeof` whose root names no value. An enum member reads as its enum, as
     /// `E.A` does in an expression; a class or a whole enum is a type, not a
     /// value, so there is nothing for `typeof` to take.
+    /// Whether `name` is a value here, bound yet or not.
+    fn names_a_value(&self, name: &str) -> bool {
+        self.lookup_value_type(name).is_some()
+            || self.is_later_global(name)
+            || self.ast.top_level.iter().any(|id| {
+                matches!(
+                    self.ast.try_stmt(*id).map(|stmt| &stmt.kind),
+                    Ok(crate::StmtKind::Let { name: declared, .. }
+                        | crate::StmtKind::Const { name: declared, .. }
+                        | crate::StmtKind::Function { name: declared, .. })
+                    if declared.name == name
+                )
+            })
+    }
+
+    /// The name `annot` is, when it names a value and no type.
+    pub(super) fn value_only_name<'n>(&self, annot: &'n TypeAnnotation) -> Option<&'n str> {
+        let TypeAnnotationKind::Name { name, .. } = &annot.kind else {
+            return None;
+        };
+        let name = name.name.as_str();
+        (name != "undefined" && self.lookup_named_type(name).is_none() && self.names_a_value(name))
+            .then_some(name)
+    }
+
     fn typeof_type_name(&mut self, root: &crate::Ident, rest: &[crate::Ident]) -> Type {
         let name = &root.name;
         let Some(sym) = self.lookup_named_type(name) else {
-            self.error_with_help(
+            // TypeScript also reads a value declared later, or inside its own
+            // annotation.
+            let sentence = (!self.names_a_value(name)).then(|| ts::cannot_find_name(name));
+            self.error_with_fact(
                 root.span,
-                format!("unresolved identifier `{name}`"),
-                vec![
-                    "`typeof` names a value declared before the annotation: a binding can't \
-                     name its own type, nor a parameter its own signature's"
-                        .to_string(),
-                ],
+                sentence,
+                "`typeof` names a value declared before the annotation: a binding can't name its \
+                 own type, nor a parameter its own signature's"
+                    .to_string(),
+                vec![],
             );
             return Type::Error;
         };
@@ -998,20 +1027,28 @@ impl<'a> Inferer<'a> {
                 }
             }
             (TypeofRoot::Enum { .. }, [member]) => {
-                self.error(
+                self.error_with_help(
                     member.span,
-                    format!(
+                    ts::property_does_not_exist(
+                        &member.name,
+                        format!("typeof {}", display_type_name(name)),
+                    ),
+                    vec![format!(
                         "no variant `{}` on enum `{}`",
                         member.name,
                         display_type_name(name)
-                    ),
+                    )],
                 );
                 Type::Error
             }
-            (TypeofRoot::Enum { .. }, [_, field, ..]) => {
-                self.error(
+            (TypeofRoot::Enum { .. }, [member, field, ..]) => {
+                self.error_with_help(
                     field.span,
-                    "`typeof` of a path past an enum member is not supported".to_string(),
+                    ts::property_does_not_exist(
+                        &field.name,
+                        format!("{}.{}", display_type_name(name), member.name),
+                    ),
+                    vec!["`typeof` of a path past an enum member is not supported".to_string()],
                 );
                 Type::Error
             }
@@ -1045,7 +1082,7 @@ impl<'a> Inferer<'a> {
     }
 
     /// The declared type of a value, locals shadowing globals.
-    fn lookup_value_type(&self, name: &str) -> Option<Type> {
+    pub(super) fn lookup_value_type(&self, name: &str) -> Option<Type> {
         if let Some(local) = self.scopes.get(name) {
             return Some(local.ty.clone());
         }
@@ -1247,20 +1284,19 @@ impl Inferer<'_> {
         let variants = super::comparable::enum_variant_values(&sym.kind)?;
         let shown = display_type_name(enum_text);
         if !args.is_empty() {
-            self.error(
+            self.error_with_help(
                 span,
-                format!("enum member `{shown}.{member}` is not a generic type"),
+                ts::type_not_generic(member),
+                vec![format!(
+                    "enum member `{shown}.{member}` is not a generic type"
+                )],
             );
             return Some(Type::Error);
         }
         let Some((_, value)) = variants.iter().find(|(name, _)| name == member) else {
             let help =
                 super::expr::enum_variant_help(enum_text, variants.iter().map(|(name, _)| name));
-            self.error_with_help(
-                span,
-                format!("no variant `{member}` on enum `{shown}`"),
-                help,
-            );
+            self.error_with_help(span, ts::no_exported_namespace_member(shown, member), help);
             return Some(Type::Error);
         };
         Some(enum_ty.with_enum_member(member, value.clone(), variants.len()))
@@ -1393,7 +1429,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("unknown type `NoSuchNs.Foo`")),
+                .any(|d| d.message.contains("Cannot find namespace 'NoSuchNs'.")),
             "expected unknown-type diagnostic, got: {diags:?}",
         );
     }
@@ -1404,7 +1440,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("unknown type `Foo.Bar.Baz`")),
+                .any(|d| d.message.contains("Cannot find namespace 'Foo'.")),
             "expected three-level unknown-type diagnostic, got: {diags:?}",
         );
     }
@@ -1433,7 +1469,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("interface `ns.Box` expects 1 type argument, got 0")),
+                .contains("Generic type 'ns.Box<T>' requires 1 type argument(s).")),
             "expected arity diagnostic, got: {diags:?}",
         );
         assert!(
@@ -1467,7 +1503,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("package `test:ns` does not export type `Missing`")),
+                .contains("Namespace '\"test:ns\"' has no exported member 'Missing'.")),
             "expected namespace type diagnostic, got: {diags:?}",
         );
         assert!(
@@ -1516,7 +1552,7 @@ mod tests {
              function main(f: Foo<number>): void { }");
         let msg = &diags[0].message;
         assert!(
-            msg.contains("interface `Foo` expects 2 type arguments, got 1"),
+            msg.contains("Generic type 'Foo<T, U>' requires 2 type argument(s)."),
             "unexpected message: {msg}"
         );
         assert!(
@@ -1535,7 +1571,7 @@ mod tests {
              function main(f: Foo<number, string>): void { }");
         let msg = &diags[0].message;
         assert!(
-            msg.contains("interface `Foo` expects 1 type argument, got 2"),
+            msg.contains("Generic type 'Foo<T>' requires 1 type argument(s)."),
             "unexpected message: {msg}"
         );
     }
@@ -1546,7 +1582,7 @@ mod tests {
              function main(f: Foo): void { }");
         let msg = &diags[0].message;
         assert!(
-            msg.contains("interface `Foo` expects 1 type argument, got 0"),
+            msg.contains("Generic type 'Foo<T>' requires 1 type argument(s)."),
             "unexpected message: {msg}"
         );
     }
@@ -1557,7 +1593,7 @@ mod tests {
              function main(f: Foo<number>): void { }");
         let msg = &diags[0].message;
         assert!(
-            msg.contains("interface `Foo` expects 0 type arguments, got 1"),
+            msg.contains("Type 'Foo' is not generic."),
             "unexpected message: {msg}"
         );
     }
@@ -1567,7 +1603,7 @@ mod tests {
         let (_ta, diags) = run("function main(x: number<string>): void { }");
         let msg = &diags[0].message;
         assert!(
-            msg.contains("`number` is not a generic type"),
+            msg.contains("Type 'number' is not generic."),
             "unexpected message: {msg}"
         );
     }
@@ -1579,7 +1615,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("unknown type `unknown_type`")),
+                .any(|d| d.message.contains("Cannot find name 'unknown_type'.")),
             "expected unknown-type diagnostic, got: {diags:?}"
         );
     }
@@ -1626,7 +1662,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("`Array<T>` expects 1 type argument, got 2")),
+                .contains("Generic type 'Array<T>' requires 1 type argument(s).")),
             "expected arity diagnostic, got: {diags:?}",
         );
     }
@@ -1659,7 +1695,7 @@ mod tests {
     fn unknown_type_in_param_diagnoses() {
         let (ta, diags) = run("function f(a: foo): void { }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unknown type `foo`");
+        assert_eq!(diags[0].message, "Cannot find name 'foo'.");
         let reg = PackageDeclaration::from_typed_ast(&ta);
         match &reg.values.get("f").unwrap().kind {
             ValueKind::Function { params, .. } => {
@@ -1673,7 +1709,7 @@ mod tests {
     fn unknown_type_in_return_diagnoses() {
         let (ta, diags) = run("function f(): foo { }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unknown type `foo`");
+        assert_eq!(diags[0].message, "Cannot find name 'foo'.");
         let reg = PackageDeclaration::from_typed_ast(&ta);
         match &reg.values.get("f").unwrap().kind {
             ValueKind::Function { ret, .. } => assert_eq!(*ret, Type::Error),
@@ -1685,7 +1721,7 @@ mod tests {
     fn unknown_type_in_let_diagnoses() {
         let (ta, diags) = run("let x: foo = 1;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unknown type `foo`");
+        assert_eq!(diags[0].message, "Cannot find name 'foo'.");
         let reg = PackageDeclaration::from_typed_ast(&ta);
         match &reg.values.get("x").unwrap().kind {
             ValueKind::Let { ty, .. } => assert_eq!(*ty, Type::Error),
@@ -1759,7 +1795,7 @@ mod tests {
         // rejected and `"toFixed"` accepted.
         let (_ta, diags) = run("function main(): void { const k: keyof number = \"x\"; }");
         assert!(
-            diags.iter().any(|d| d.message.contains("got `\"x\"`")),
+            diags.iter().any(|d| d.message.contains("Type '\"x\"' is not assignable to type '\"toExponential\" | \"toFixed\" | \"toJson\" | \"toPrecision\" | \"toString\" | \"valueOf\"'.")),
             "expected `\"x\"` rejected: {diags:?}"
         );
         let (_ta, diags) = run("function main(): void { const k: keyof number = \"toFixed\"; }");
@@ -1908,7 +1944,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("class `ns.Crate` expects 1 type argument, got 0")),
+                .contains("Generic type 'ns.Crate<T>' requires 1 type argument(s).")),
             "expected arity diagnostic, got: {diags:?}",
         );
         assert!(

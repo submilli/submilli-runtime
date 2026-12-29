@@ -1,6 +1,6 @@
-// expect-error: object literal has unknown field `completedAt` for the target type
-// expect-error: valid fields: `decompress`, `headers`, `maxBytes`, `overwrite`, `timeout`
-// expect-error: remove `completedAt` or rename it to a valid field
+// expect-error: Object literal may only specify known properties, and 'completedAt' does not exist in type 'DownloadOptions | undefined'.
+// expect-help: valid fields: `decompress`, `headers`, `maxBytes`, `overwrite`, `timeout`
+// expect-help: remove `completedAt` or rename it to a valid field
 
 import http from "submilli:http";
 

@@ -785,8 +785,8 @@ impl Inferer<'_> {
                 | ExprKind::Null
                 | ExprKind::Identifier(_)
                 | ExprKind::This
-                | ExprKind::ThisOutsideReceiver
-                | ExprKind::Super
+                | ExprKind::ThisOutsideReceiver { .. }
+                | ExprKind::Super { .. }
                 | ExprKind::Regex { .. } => true,
             },
         )

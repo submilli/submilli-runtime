@@ -1,4 +1,5 @@
-// expect-error: unterminated regex literal
+// expect-error: Unterminated regular expression literal.
+// expect-help: end the regular expression with `/` on the same line; write a `/` inside it as `\/`
 
 function main(): void {
   const r = /abc

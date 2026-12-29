@@ -1,5 +1,5 @@
 // One member is not another, as in TypeScript (TS2322).
-// expect-error: expected `Shape.Square`, got `Shape.Circle`
+// expect-error: Type 'Shape.Circle' is not assignable to type 'Shape.Square'.
 
 enum Shape {
   Circle = 1,

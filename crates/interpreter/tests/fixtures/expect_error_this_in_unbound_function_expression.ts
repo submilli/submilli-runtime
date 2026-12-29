@@ -3,7 +3,8 @@
 // (tsc: `this` implicitly has type `any`). A function-valued object field still
 // binds `this` to the object.
 // expect-error-count: 1
-// expect-error: `this` is only valid inside a class method or constructor body
+// expect-error: 'this' implicitly has type 'any' because it does not have a type annotation.
+// expect-help: `this` is only valid inside a class method or constructor body
 function main(): void {
   const unbound = function (): void {
     console.log(this);

@@ -1,7 +1,7 @@
 // A write through a constant key that names a field is a write to that field,
 // as in TypeScript: `pair[key] = 5` after `const key = "a"` ends a guard on
 // `pair.a` and narrows it to `number`.
-// expect-error: cannot read field `length` on non-object type `number`
+// expect-error: Property 'length' does not exist on type 'number'.
 // expect-error-count: 1
 type Pair = { a: string | number; b: string | number };
 

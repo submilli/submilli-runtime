@@ -1,9 +1,9 @@
 // The dump substitutes the parent's type parameters through the chain, and the
 // `extends` clause carries the arguments they were substituted against.
-// expect-error: field `nope` does not exist on `NumBox`
-// expect-error: class NumBox extends Base<number>
-// expect-error: v: number;  // from Base
-// expect-error: get(): number;  // from Base
+// expect-error: Property 'nope' does not exist on type 'NumBox'.
+// expect-help: class NumBox extends Base<number>
+// expect-help: v: number;  // from Base
+// expect-help: get(): number;  // from Base
 class Base<T> {
   v: T;
   constructor(v: T) {

@@ -1,5 +1,5 @@
 // expect-error: construct signatures are not supported in object types
-// expect-error: declare an `interface` with the `new (…)` signature
+// expect-help: declare an `interface` with the `new (…)` signature
 // expect-error-count: 5
 class Base {
   x: number = 1;

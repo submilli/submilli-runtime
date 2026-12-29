@@ -118,12 +118,11 @@ The runner typechecks each case, pairs each `tsc` entry with our expression or b
 of the same source text on the same line, and compares the two types. It then compares
 error lines: a line where `tsc` reports an error none of ours agrees with, and a line
 where we report an error `tsc` doesn't share. Ours agrees with an error `tsc` reports
-on the same line unless ours lacks support (a lexer/parser error or one naming a
-feature we lack, judged from the diagnostic itself), or unless ours reports
-`tsc`'s exact message. When `tsc` reports a syntax error in a case, semantic
+on the same line unless ours names a feature we lack, judged from the diagnostic
+itself, and isn't `tsc`'s exact message. When `tsc` reports a syntax error in a case, semantic
 `tsc` errors are not expected, since a script with a syntax error produces no
 typed tree. `tests/support/case_errors.rs` has the lists, including errors that
-name a feature we may lack, such as `unknown type`: those agree like type errors.
+name a feature we may lack, such as `Cannot find name`: those agree like type errors.
 A type that is error recovery isn't compared: ours holding `<error>` on a line
 where we report an error, which is recorded already, or matching `tsc`'s `any`
 recovery in a program with `tsc` errors, and `tsc`'s `any` on a line where the

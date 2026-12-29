@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  let x: number;\\n  console.log(x);\")"
 ---
-error: variable `x` is used before being assigned
+error: Variable 'x' is used before being assigned.
  --> test.subm:3:15
   |
 2 |   let x: number;

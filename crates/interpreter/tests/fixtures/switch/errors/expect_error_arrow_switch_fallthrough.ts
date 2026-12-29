@@ -1,4 +1,5 @@
-// expect-error: no fallthrough
+// expect-error: Fallthrough case in switch.
+// expect-help: no fallthrough
 // expect-error-count: 1
 function main(): void {
   const route = (code: number): void => {

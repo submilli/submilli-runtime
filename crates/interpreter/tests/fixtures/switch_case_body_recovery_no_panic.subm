@@ -1,4 +1,6 @@
-// expect-error: expected expression
+// expect-error: Expression expected.
+// expect-help: a value belongs here: a literal, a name, a call or an operation
+// expect-error: Fallthrough case in switch.
 // An unparseable first statement in a case body must recover with a clean
 // diagnostic, not a `start <= end` span panic.
 function f(x: number): number {

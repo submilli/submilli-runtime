@@ -1,4 +1,5 @@
-// expect-error: exported function `make` uses private type `Result`
+// expect-error: exported function `make` uses private type `Result` in its signature
+// expect-error: Module '"./util"' declares 'Result' locally, but it is not exported.
 interface Result {
   value: number;
 }

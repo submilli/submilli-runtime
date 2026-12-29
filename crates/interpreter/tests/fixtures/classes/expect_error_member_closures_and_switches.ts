@@ -1,7 +1,9 @@
-// expect-error: arrow function does not return a value on all paths
-// expect-error: function `inner` does not return a value on all paths
-// expect-error: unreachable code
-// expect-error: no fallthrough
+// expect-error: Function lacks ending return statement and return type does not include 'undefined'.
+// expect-help: arrow function does not return a value on all paths
+// expect-help: function `inner` does not return a value on all paths
+// expect-error: Unreachable code detected.
+// expect-error: Fallthrough case in switch.
+// expect-help: no fallthrough
 // expect-error-count: 8
 class Machine {
   private state: number = 0;

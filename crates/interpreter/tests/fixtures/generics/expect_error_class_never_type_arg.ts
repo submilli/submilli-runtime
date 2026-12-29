@@ -1,4 +1,4 @@
-// expect-error: `never` cannot be used as a type argument to class `Box`
+// expect-error: `never` cannot be used as a type argument to class `Box` — use a value type
 class Box<T> {
   constructor(private value: T) {}
 }

@@ -37,4 +37,4 @@ line 24: obj
   ours: <error>
 
 errors:
-line 22: ours: unsupported Record key type `"c" | Exclude<keyof T, "b">` (tsc accepts)
+line 22: ours: Type 'Exclude<keyof T, "b">' does not satisfy the constraint 'string | number | symbol'. (tsc accepts)

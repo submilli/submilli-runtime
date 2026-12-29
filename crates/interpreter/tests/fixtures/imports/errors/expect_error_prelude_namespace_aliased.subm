@@ -1,4 +1,6 @@
-// expect-error: `Temporal` is built in
+// expect-error: Cannot find module 'temporal' or its corresponding type declarations.
+// expect-help: `Temporal` is built in
+// expect-error: Cannot find name 'T'.
 
 import { Temporal as T } from "temporal";
 

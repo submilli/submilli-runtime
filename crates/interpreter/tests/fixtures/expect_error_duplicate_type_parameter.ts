@@ -1,10 +1,10 @@
 // A type parameter list may not name the same parameter twice (TS2300): the
 // second would shadow the first, leaving it unreachable. Every list goes through
 // one parser, so each declaration form is covered by checking one of each.
-// expect-error: duplicate type parameter `T`
-// expect-error: duplicate type parameter `U`
-// expect-error: duplicate type parameter `V`
-// expect-error: duplicate type parameter `W`
+// expect-error: Duplicate identifier 'T'.
+// expect-error: Duplicate identifier 'U'.
+// expect-error: Duplicate identifier 'V'.
+// expect-error: Duplicate identifier 'W'.
 function f<T, T>(x: T): T {
   return x;
 }

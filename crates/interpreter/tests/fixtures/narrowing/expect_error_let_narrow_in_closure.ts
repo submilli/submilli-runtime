@@ -1,4 +1,5 @@
-// expect-error: cannot read field `length` on `string | null`: the receiver can be `null`
+// expect-error: 's' is possibly 'null'.
+// expect-help: cannot read field `length` on `string | null`: the receiver can be `null`
 // A guard cannot cross a closure when the enclosing body later reassigns it.
 function main(): void {
   let s: string | null = "hi";

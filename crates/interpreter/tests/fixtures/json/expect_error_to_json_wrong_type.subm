@@ -1,4 +1,5 @@
-// expect-error: field `toJson` must have type `() => string`
+// expect-error: field `toJson` must have type `() => string` (got `number`)
+// expect-error: Type 'number' is not assignable to type '() => string'.
 
 function main(): void {
   let x: { toJson: number } = { toJson: 42 };

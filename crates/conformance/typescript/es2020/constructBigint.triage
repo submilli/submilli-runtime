@@ -1,1 +1,3 @@
 line 5, 7 extra: by-design spec §1.6 `BigInt` takes only a `string` or a `number`
+line 9 missed: by-design spec §Excluded-Features `Symbol` is excluded
+line 9 extra: by-design spec §Excluded-Features `Symbol` is excluded

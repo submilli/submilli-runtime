@@ -1,4 +1,5 @@
-// expect-error: cannot read field `foo`
+// expect-error: 'o' is possibly 'undefined'.
+// expect-help: cannot read field `foo`
 // expect-error-count: 1
 // A label of an earlier clause that clears the root of an optional chain
 // leaves a later clause's match saying nothing about the root.

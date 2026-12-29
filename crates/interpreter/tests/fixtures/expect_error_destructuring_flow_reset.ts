@@ -1,4 +1,5 @@
-// expect-error: cannot read field `length` on non-object type `null`
+// expect-error: 'x' is possibly 'null'.
+// expect-help: cannot read field `length` on `null`
 function main(): number {
   const source = { x: "ok" };
   let { x }: { x: string | null } = source;

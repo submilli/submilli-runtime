@@ -1,4 +1,4 @@
-// expect-error: expected `"b"`, got `"a"`
+// expect-error: Type '"a"' is not assignable to type '"b"'.
 // expect-error-count: 1
 // When no case matches, every label has run, so one that writes the
 // discriminant leaves what the cases ruled out a fact about the old value.

@@ -8,6 +8,7 @@
 //! diverges (returns/throws). It is sound and conservative: loops and `switch`
 //! contribute no guaranteed assignment.
 
+use crate::typescript_messages as ts;
 use std::collections::BTreeSet;
 
 use crate::{Diagnostic, Severity, StmtId, TypedAst, TypedExprKind, TypedStmtKind, TypedTypeDecl};
@@ -42,12 +43,10 @@ pub(super) fn run(
                 diags.push(Diagnostic {
                     severity: Severity::Error,
                     span: field.name.span,
-                    message: format!(
-                        "property `{}` has no initializer and is not assigned in the constructor",
-                        field.name.name
-                    ),
+                    message: ts::property_not_initialized(&field.name.name),
                     help: vec![format!(
-                        "give it an initializer (`{}: T = …`) or assign `this.{}` in the constructor",
+                        "give it an initializer (`{}: T = …`) or assign `this.{}` in the \
+                         constructor",
                         field.name.name, field.name.name
                     )],
                     notes: vec![],

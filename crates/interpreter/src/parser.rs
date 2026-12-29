@@ -1,4 +1,5 @@
 use crate::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use crate::typescript_messages as ts;
 use crate::{
     ArrayLiteralElement, ArrowBody, Ast, BinOp, Binding, CatchClause, ClassMember, Diagnostic,
     EnumInitializer, EnumMember, ExportedDecl, Expr, ExprId, ExprKind, FileId, Ident, ImportKind,
@@ -73,6 +74,7 @@ pub fn parse_checked(
         block_depth: 0,
         class_member_body_depth: 0,
         function_expression_body_depth: 0,
+        in_function_declaration: false,
         recursion_depth: 0,
         recursion_limit_span: None,
         resume_at_next_member: false,
@@ -159,6 +161,9 @@ pub(crate) struct Parser<'a> {
     /// Nonzero while parsing a class method or constructor body; gates `this`/`super`.
     class_member_body_depth: u32,
     function_expression_body_depth: u32,
+    /// True inside an object literal's shorthand method, where TypeScript has a
+    /// `this` and Submilli doesn't.
+    in_function_declaration: bool,
     recursion_depth: usize,
     recursion_limit_span: Option<Span>,
     /// Set by a class member that reported its error after reading its whole
@@ -279,7 +284,10 @@ impl<'a> Parser<'a> {
             } else {
                 "expression"
             };
-            self.error_at_peek(format!("expected `;` after {what}"));
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec![format!("end {what} with `;`")],
+            );
             return None;
         }
         let end = self.finish_statement();
@@ -366,7 +374,10 @@ impl<'a> Parser<'a> {
             };
             if !matches!(self.peek().kind, TokenKind::Comma) {
                 if !self.at_statement_end() {
-                    self.error_at_peek("expected `;` after declaration");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(";"),
+                        vec!["a declaration ends with `;`: `const name: T = value;`".to_string()],
+                    );
                     self.discard_detached_patterns(&declarators);
                     return None;
                 }
@@ -409,8 +420,10 @@ impl<'a> Parser<'a> {
         };
 
         let name = if binding.is_none() {
-            let name_tok =
-                self.expect_binding_identifier("expected identifier after `let`/`const`")?;
+            let name_tok = self.expect_binding_identifier(
+                ts::variable_declaration_expected,
+                "name the variable after `let` or `const`: `const name = value;`",
+            )?;
             Some(self.ident_from_token(&name_tok))
         } else {
             None
@@ -442,21 +455,14 @@ impl<'a> Parser<'a> {
             value
         } else {
             if !matches!(self.peek().kind, TokenKind::Equals) {
-                let (msg, help) = if is_const {
-                    (
-                        "`const` declaration requires an initializer",
-                        vec!["const x: T = expr;".to_string()],
-                    )
+                let keyword = if is_const { "const" } else { "let" };
+                let message = if binding.is_some() {
+                    ts::destructuring_needs_initializer()
                 } else {
-                    (
-                        "`let` declaration requires an initializer",
-                        vec![
-                            "let x: T = expr;".to_string(),
-                            "or declare one that starts empty: `let x: T | undefined;`".to_string(),
-                        ],
-                    )
+                    ts::declaration_needs_initializer(keyword)
                 };
-                self.error_at_peek_with_help(msg, help);
+                let help = vec![format!("give it a value: `{keyword} name: T = value;`")];
+                self.error_at_peek_with_help(message, help);
                 return None;
             }
             self.advance();
@@ -508,7 +514,14 @@ impl<'a> Parser<'a> {
             TokenKind::LeftBrace => self.parse_object_binding(),
             TokenKind::LeftBracket => self.parse_array_binding(),
             _ => {
-                self.error_at_peek("expected `{` or `[` to start a destructuring pattern");
+                self.error_at_peek_with_help(
+                    ts::variable_declaration_expected(),
+                    vec![
+                        "a destructuring pattern starts with `{` or `[`: `const { name } = \
+                         object;`, `const [first] = items;`"
+                            .to_string(),
+                    ],
+                );
                 None
             }
         }
@@ -527,11 +540,14 @@ impl<'a> Parser<'a> {
         loop {
             if matches!(self.peek().kind, TokenKind::DotDotDot) {
                 let dots = self.advance();
-                let name_tok = self.expect_binding_identifier("expected identifier after `...`")?;
+                let name_tok = self.expect_binding_identifier(
+                    ts::identifier_expected,
+                    "name the rest element after `...`: `...rest`",
+                )?;
                 let name = self.ident_from_token(&name_tok);
                 if !matches!(self.peek().kind, TokenKind::RightBrace) {
                     self.error_at_peek_with_help(
-                        "rest element must be the last element in a destructuring pattern",
+                        ts::rest_element_must_be_last(),
                         vec!["move `...` after every other binding".to_string()],
                     );
                     return None;
@@ -543,7 +559,10 @@ impl<'a> Parser<'a> {
                 break;
             }
 
-            let source_tok = self.expect_property_name("expected field name in object pattern")?;
+            let source_tok = self.expect_property_name(
+                ts::property_pattern_expected,
+                "write the name of a field: `const { name, other: alias } = object;`",
+            )?;
             let source = self.ident_from_token(&source_tok);
             let field_span_start = source.span.start;
 
@@ -562,7 +581,8 @@ impl<'a> Parser<'a> {
                     }
                     _ => {
                         let local_tok = self.expect_binding_identifier(
-                            "expected identifier after `:` in pattern",
+                            ts::identifier_expected,
+                            "name the binding after `:`: `const { name: alias } = object;`",
                         )?;
                         let local = self.ident_from_token(&local_tok);
                         let end = local.span.end;
@@ -571,7 +591,14 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 if !matches!(source_tok.kind, TokenKind::Identifier) {
-                    self.error_at_peek("expected `:` after keyword field name in object pattern");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(":"),
+                        vec![
+                            "a pattern that reads a keyword field names a binding for it: \
+                             `const { default: value } = object;`"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
                 self.reject_strict_mode_reserved_word(&source_tok);
@@ -611,14 +638,27 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightBrace => break,
                 _ => {
-                    self.error_at_peek("expected `,` or `}` in object pattern");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![
+                            "write `,` or `}` here: a pattern is written `const { name, other: \
+                             alias } = value;`"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}` to close object pattern");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec![
+                    "an object pattern ends with `}`: `const { name, other: alias } = value;`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         let close = self.advance();
@@ -655,12 +695,14 @@ impl<'a> Parser<'a> {
                 TokenKind::RightBracket => break,
                 TokenKind::DotDotDot => {
                     let dots = self.advance();
-                    let name_tok =
-                        self.expect_binding_identifier("expected identifier after `...`")?;
+                    let name_tok = self.expect_binding_identifier(
+                        ts::identifier_expected,
+                        "name the rest element after `...`: `...rest`",
+                    )?;
                     let name = self.ident_from_token(&name_tok);
                     if !matches!(self.peek().kind, TokenKind::RightBracket) {
                         self.error_at_peek_with_help(
-                            "rest element must be the last element in a destructuring pattern",
+                            ts::rest_element_must_be_last(),
                             vec!["move `...` after every other binding".to_string()],
                         );
                         return None;
@@ -682,8 +724,10 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 _ => {
-                    let name_tok =
-                        self.expect_binding_identifier("expected identifier in array pattern")?;
+                    let name_tok = self.expect_binding_identifier(
+                        ts::array_pattern_expected,
+                        "name the element: `const [first, second] = items;`",
+                    )?;
                     let name = self.ident_from_token(&name_tok);
 
                     let default = if matches!(self.peek().kind, TokenKind::Equals) {
@@ -704,7 +748,14 @@ impl<'a> Parser<'a> {
                         }
                         TokenKind::RightBracket => break,
                         _ => {
-                            self.error_at_peek("expected `,` or `]` in array pattern");
+                            self.error_at_peek_with_help(
+                                ts::token_expected(","),
+                                vec![
+                                    "write `,` or `]` here: an array pattern is written `const \
+                                     [first, second] = items;`"
+                                        .to_string(),
+                                ],
+                            );
                             return None;
                         }
                     }
@@ -713,7 +764,12 @@ impl<'a> Parser<'a> {
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
-            self.error_at_peek("expected `]` to close array pattern");
+            self.error_at_peek_with_help(
+                ts::token_expected("]"),
+                vec![
+                    "an array pattern ends with `]`: `const [first, second] = items;`".to_string(),
+                ],
+            );
             return None;
         }
         let close = self.advance();
@@ -730,7 +786,10 @@ impl<'a> Parser<'a> {
         let doc = self.take_leading_doc();
         let kw = self.advance();
 
-        let name_tok = self.expect_binding_identifier("expected function name")?;
+        let name_tok = self.expect_binding_identifier(
+            ts::identifier_expected,
+            "name the function: `function name(a: A): R { … }`",
+        )?;
         let name = self.ident_from_token(&name_tok);
         let is_main = self.block_depth == 0 && name.name == "main";
         let decl = self.parse_function_decl_after_name(doc, kw, name);
@@ -753,7 +812,10 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after function name");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a function is written `function name(a: A, b: B): R { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -772,7 +834,7 @@ impl<'a> Parser<'a> {
             // Read the body anyway, so its own errors are reported and recovery
             // does not resume inside it and misread its closing `}`.
             if matches!(self.peek().kind, TokenKind::LeftBrace) {
-                let _ = self.parse_outer_this_boundary(Self::parse_block);
+                let _ = self.parse_outer_this_boundary(true, Self::parse_block);
             }
             return None;
         }
@@ -782,7 +844,7 @@ impl<'a> Parser<'a> {
 
         // A declaration nested in a method has no receiver of its own, and
         // must not see the method's.
-        let body = self.parse_outer_this_boundary(Self::parse_block)?;
+        let body = self.parse_outer_this_boundary(true, Self::parse_block)?;
         let body_end = parse_arena_result(self.ast.try_stmt(body), &mut self.fatal)?
             .span
             .end;
@@ -816,7 +878,7 @@ impl<'a> Parser<'a> {
                 vec!["move this `class` outside any block or function body".to_string()],
             );
         }
-        let name = self.parse_type_decl_name("a", "class")?;
+        let name = self.parse_type_decl_name("class")?;
 
         let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
             self.parse_generic_param_list()?
@@ -845,7 +907,14 @@ impl<'a> Parser<'a> {
         }
 
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{` after class header");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec![
+                    "a class body follows the class header: `class Name { field: T = value; \
+                     method(a: A): R { … } }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -871,7 +940,10 @@ impl<'a> Parser<'a> {
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}` to close class");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec!["a class ends with `}`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -954,7 +1026,7 @@ impl<'a> Parser<'a> {
             if let Some(span) = modifiers.static_span {
                 self.error_at_with_help(
                     span,
-                    "a constructor cannot be `static`",
+                    ts::modifier_on_constructor("static"),
                     vec![
                         "remove `static` — the constructor already belongs to the class, not \
                          instances"
@@ -966,7 +1038,7 @@ impl<'a> Parser<'a> {
             if let Some(span) = modifiers.readonly {
                 self.error_at_with_help(
                     span,
-                    "a constructor cannot be `readonly`",
+                    ts::modifier_on_constructor("readonly"),
                     vec!["remove `readonly`; it applies to fields".to_string()],
                 );
                 return None;
@@ -974,7 +1046,10 @@ impl<'a> Parser<'a> {
             return self.parse_constructor(member_start, modifiers.visibility, doc);
         }
 
-        let name = self.expect_property_ident("expected class member name")?;
+        let name = self.expect_property_ident(
+            ts::class_member_expected,
+            "a class member starts with its name: `name: T = value;` or `method(a: A): R { … }`",
+        )?;
         let optional_span = if matches!(self.peek().kind, TokenKind::Question) {
             Some(self.advance().span)
         } else {
@@ -993,7 +1068,10 @@ impl<'a> Parser<'a> {
                 Vec::new()
             };
             if !matches!(self.peek().kind, TokenKind::LeftParen) {
-                self.error_at_peek("expected `(` to start the method parameter list");
+                self.error_at_peek_with_help(
+                    ts::token_expected("("),
+                    vec!["a method is written `name(a: A): R { … }`".to_string()],
+                );
                 return None;
             }
             self.advance();
@@ -1089,8 +1167,25 @@ impl<'a> Parser<'a> {
                     "class fields require a type annotation",
                     vec!["add `: T` before the initializer, e.g. `name: string = …`".to_string()],
                 );
+            } else if matches!(self.peek().kind, TokenKind::Bang) {
+                self.error_at_peek_with_help(
+                    "a definite assignment assertion (`name!: T`) is not supported",
+                    vec!["assign the field in the constructor, or give it a value".to_string()],
+                );
+            } else if matches!(
+                self.peek().kind,
+                TokenKind::Semicolon | TokenKind::RightBrace
+            ) {
+                self.error_at_peek_with_help(
+                    ts::member_implicitly_any(&name.name, "any"),
+                    vec!["write its type: `name: T`".to_string()],
+                );
             } else {
-                self.error_at_peek("expected `:` and a type for the class field");
+                // More of the member follows, such as `override`'s method.
+                self.error_at_peek_with_help(
+                    "expected `:` and a type for the class field",
+                    vec![format!("`{}` is read as the field's name", name.name)],
+                );
             }
             return None;
         }
@@ -1108,7 +1203,10 @@ impl<'a> Parser<'a> {
             None
         };
         if !matches!(self.peek().kind, TokenKind::Semicolon) {
-            self.error_at_peek("expected `;` after class field");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["a class field ends with `;`: `name: T = value;`".to_string()],
+            );
             return None;
         }
         let semi = self.advance();
@@ -1139,7 +1237,7 @@ impl<'a> Parser<'a> {
             let _ = self.parse_type_annotation();
             self.error_at_with_help(
                 colon.span,
-                "a constructor cannot declare a return type",
+                ts::constructor_type_annotation(),
                 vec![
                     "drop the `: T` — a constructor always returns the class instance".to_string(),
                 ],
@@ -1168,34 +1266,72 @@ impl<'a> Parser<'a> {
         doc: Option<crate::DocComment>,
     ) -> Option<crate::ClassMember> {
         self.advance(); // `get` / `set`
-        let name = self.expect_property_ident("expected accessor name")?;
+        let name = self.expect_property_ident(
+            ts::identifier_expected,
+            "name the accessor: `get name(): T { … }` or `set name(value: T) { … }`",
+        )?;
         self.advance(); // `(` — guaranteed by the caller
         let mut params = self.parse_class_member_params(false)?;
         self.advance(); // `)`
         let param = match kind {
             crate::AccessorKind::Get => {
                 if !params.is_empty() {
-                    self.error_at(name.span, "a getter cannot declare parameters");
+                    self.error_at_with_help(
+                        name.span,
+                        ts::getter_parameters(),
+                        vec![
+                            "remove the parameters: a getter is read as a field, with no \
+                             arguments; what needs an argument is a method"
+                                .to_string(),
+                        ],
+                    );
                 }
                 None
             }
             crate::AccessorKind::Set => {
                 if params.len() != 1 {
-                    self.error_at(name.span, "a setter must declare exactly one parameter");
+                    self.error_at_with_help(
+                        name.span,
+                        ts::setter_needs_one_parameter(),
+                        vec![
+                            "give the setter one parameter, the value assigned: `set \
+                             name(value: T) { … }`"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
                 let param = params.remove(0);
                 // An assignment always passes the value, so a setter's parameter
                 // can't be omitted or collect several.
                 if param.rest {
-                    self.error_at(
+                    self.error_at_with_help(
                         param.name.span,
-                        "a setter's parameter can't be a rest parameter",
+                        ts::setter_rest_parameter(),
+                        vec![
+                            "remove the `...`: an assignment passes the setter one value"
+                                .to_string(),
+                        ],
                     );
                 } else if param.default.is_some() {
-                    self.error_at(name.span, "a setter's parameter can't have a default value");
+                    self.error_at_with_help(
+                        name.span,
+                        ts::setter_parameter_initializer(),
+                        vec![
+                            "remove the default value: an assignment always passes the setter \
+                             a value"
+                                .to_string(),
+                        ],
+                    );
                 } else if param.optional {
-                    self.error_at(param.name.span, "a setter's parameter can't be optional");
+                    self.error_at_with_help(
+                        param.name.span,
+                        ts::setter_optional_parameter(),
+                        vec![
+                            "remove the `?`: an assignment always passes the setter a value"
+                                .to_string(),
+                        ],
+                    );
                 }
                 Some(Box::new(param))
             }
@@ -1254,7 +1390,7 @@ impl<'a> Parser<'a> {
                 if visibility_span.is_some() {
                     self.error_at_with_help(
                         tok.span,
-                        "a class member may have at most one visibility modifier",
+                        ts::accessibility_modifier_repeated(),
                         vec!["keep a single `public` or `private`".to_string()],
                     );
                     continue;
@@ -1267,7 +1403,7 @@ impl<'a> Parser<'a> {
                 if let Some(preceding) = preceding {
                     self.error_at_with_help(
                         tok.span,
-                        format!("`{word}` must come before `{preceding}`"),
+                        ts::modifier_must_precede(word, preceding),
                         vec![format!("write `{word} {preceding} <name>`")],
                     );
                 }
@@ -1278,7 +1414,11 @@ impl<'a> Parser<'a> {
             if self.peek_word_is_class_modifier("static") {
                 let tok = self.advance();
                 if static_span.is_some() {
-                    self.error_at(tok.span, "duplicate `static` modifier");
+                    self.error_at_with_help(
+                        tok.span,
+                        ts::modifier_repeated("static"),
+                        vec!["remove the second `static`".to_string()],
+                    );
                 } else {
                     static_span = Some(tok.span);
                 }
@@ -1287,7 +1427,11 @@ impl<'a> Parser<'a> {
             if self.peek_word_is_class_modifier("readonly") {
                 let tok = self.advance();
                 if readonly.is_some() {
-                    self.error_at(tok.span, "duplicate `readonly` modifier");
+                    self.error_at_with_help(
+                        tok.span,
+                        ts::modifier_repeated("readonly"),
+                        vec!["remove the second `readonly`".to_string()],
+                    );
                 } else {
                     readonly = Some(tok.span);
                 }
@@ -1340,7 +1484,7 @@ impl<'a> Parser<'a> {
     fn parse_interface_decl(&mut self) -> Option<StmtId> {
         let doc = self.take_leading_doc();
         let kw = self.advance();
-        let name = self.parse_type_decl_name("an", "interface")?;
+        let name = self.parse_type_decl_name("interface")?;
 
         let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
             self.parse_generic_param_list()?
@@ -1360,7 +1504,13 @@ impl<'a> Parser<'a> {
             }
         }
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{` after interface name");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec![
+                    "an interface is written `interface Name { field: T; method(a: A): R; }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -1372,7 +1522,8 @@ impl<'a> Parser<'a> {
             let member_doc = self.take_leading_doc();
             if matches!(self.peek().kind, TokenKind::LeftParen) {
                 let open = self.advance();
-                let (params, return_type) = self.parse_interface_signature_tail()?;
+                let (params, return_type) =
+                    self.parse_interface_signature_tail(ts::call_signature_implicit_any_return)?;
                 let end = self.finish_interface_member(return_type.span.end)?;
                 members.push(crate::InterfaceMember::CallSignature {
                     params,
@@ -1390,11 +1541,15 @@ impl<'a> Parser<'a> {
                     Vec::new()
                 };
                 if !matches!(self.peek().kind, TokenKind::LeftParen) {
-                    self.error_at_peek("expected `(` after construct signature type parameters");
+                    self.error_at_peek_with_help(
+                        ts::token_expected("("),
+                        vec!["a construct signature is written `new <T>(a: A): R;`".to_string()],
+                    );
                     return None;
                 }
                 self.advance();
-                let (params, return_type) = self.parse_interface_signature_tail()?;
+                let (params, return_type) = self
+                    .parse_interface_signature_tail(ts::construct_signature_implicit_any_return)?;
                 let end = self.finish_interface_member(return_type.span.end)?;
                 members.push(crate::InterfaceMember::ConstructSignature {
                     generics,
@@ -1422,7 +1577,10 @@ impl<'a> Parser<'a> {
                 members.push(crate::InterfaceMember::IndexSignature(signature));
                 continue;
             }
-            let member_name = self.expect_property_ident("expected interface member name")?;
+            let member_name = self.expect_property_ident(
+                ts::property_or_signature_expected,
+                "an interface member is written `name: T;`, `name?: T;` or `method(a: A): R;`",
+            )?;
             let optional = matches!(self.peek().kind, TokenKind::Question);
             if optional {
                 self.advance();
@@ -1460,7 +1618,13 @@ impl<'a> Parser<'a> {
             let params = self.parse_param_list(false)?;
             self.advance();
             if !matches!(self.peek().kind, TokenKind::Colon) {
-                self.error_at_peek("expected `:` and return type");
+                self.error_at_peek_with_help(
+                    ts::implicit_any_return(&member_name.name, "any"),
+                    vec![format!(
+                        "write the return type: `{}(…): T;`, with `void` when it returns nothing",
+                        member_name.name
+                    )],
+                );
                 return None;
             }
             self.advance();
@@ -1498,7 +1662,10 @@ impl<'a> Parser<'a> {
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}` to close interface");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec!["an interface ends with `}`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -1527,9 +1694,14 @@ impl<'a> Parser<'a> {
         let mut fields = Vec::new();
         for param in params {
             if param.pattern.is_some() || param.default.is_some() {
-                self.error_at(
+                self.error_at_with_help(
                     param.name.span,
-                    "a method declaration cannot contain a parameter pattern or default value",
+                    ts::parameter_initializer_outside_implementation(),
+                    vec![
+                        "remove the default value or the pattern: a method declaration has no \
+                         body, so it gives each parameter a name and a type"
+                            .to_string(),
+                    ],
                 );
                 return None;
             }
@@ -1556,7 +1728,7 @@ impl<'a> Parser<'a> {
     }
 
     fn finish_interface_member(&mut self, body_end: u32) -> Option<u32> {
-        self.finish_type_member(body_end, "expected `;`, `,`, or `}` after interface member")
+        self.finish_type_member(body_end)
     }
 
     /// Consume the separator after an interface or type-literal member and return
@@ -1564,13 +1736,16 @@ impl<'a> Parser<'a> {
     /// is optional. A line break also ends a member, as in TypeScript: ASI inserts
     /// `;` there, but keeps some tokens, such as `[` and `(`, attached. `body_end` is
     /// where the member ends when it carries no separator of its own.
-    fn finish_type_member(&mut self, body_end: u32, message: &str) -> Option<u32> {
+    fn finish_type_member(&mut self, body_end: u32) -> Option<u32> {
         match self.peek().kind {
             TokenKind::Semicolon | TokenKind::Comma => Some(self.advance().span.end),
             TokenKind::RightBrace => Some(body_end),
             _ if self.line_break_before_peek() => Some(body_end),
             _ => {
-                self.error_at_peek(message);
+                self.error_at_peek_with_help(
+                    ts::token_expected(";"),
+                    vec!["end each member with `;` or `,`, and the last one with `}`".to_string()],
+                );
                 None
             }
         }
@@ -1579,7 +1754,7 @@ impl<'a> Parser<'a> {
     fn parse_type_alias_decl(&mut self) -> Option<StmtId> {
         let doc = self.take_leading_doc();
         let kw = self.advance();
-        let name = self.parse_type_decl_name("a", "type alias")?;
+        let name = self.parse_type_decl_name("type alias")?;
 
         let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
             self.parse_generic_param_list()?
@@ -1588,7 +1763,10 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::Equals) {
-            self.error_at_peek("expected `=` after type alias name");
+            self.error_at_peek_with_help(
+                ts::token_expected("="),
+                vec!["a type alias is written `type Name = T;`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -1602,7 +1780,10 @@ impl<'a> Parser<'a> {
         } else if self.line_break_before_peek() {
             self.prev_token_end()
         } else {
-            self.error_at_peek("expected `;` after type alias body");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["a type alias ends with `;`: `type Name = T;`".to_string()],
+            );
             return None;
         };
 
@@ -1629,10 +1810,17 @@ impl<'a> Parser<'a> {
         }
         let doc = self.take_leading_doc();
         let kw = self.advance();
-        let name = self.parse_type_decl_name("an", "enum")?;
+        let name = self.parse_type_decl_name("enum")?;
 
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{` after enum name");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec![
+                    "an enum is written `enum Name { First, Second }`, or with values, `First \
+                     = \"first\"`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -1646,7 +1834,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let member_doc = self.take_leading_doc();
-            let member_name_tok = self.expect_identifier_name("expected enum member name")?;
+            let member_name_tok = self.expect_identifier_name(
+                ts::enum_member_expected,
+                "an enum is written `enum Name { First, Second }`, or with values, `First = \
+                 \"first\"`",
+            )?;
             let member_name = self.ident_from_token(&member_name_tok);
 
             let value = if matches!(self.peek().kind, TokenKind::Equals) {
@@ -1695,14 +1887,23 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightBrace | TokenKind::Eof => {}
                 _ => {
-                    self.error_at_peek("expected `,` or `}` after enum member");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![
+                            "write `,` or `}` after an enum member: `enum Name { First, Second }`"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}` to close enum");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec!["an enum ends with `}`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -1728,9 +1929,14 @@ impl<'a> Parser<'a> {
 
         let nested = self.block_depth > 0;
         if nested {
+            let is_list = matches!(self.peek().kind, TokenKind::LeftBrace | TokenKind::Star);
             self.error_at_with_help(
                 export_span,
-                "`export` statements must appear at the top of the file",
+                if is_list {
+                    ts::export_not_at_top_level()
+                } else {
+                    ts::modifiers_not_allowed()
+                },
                 vec!["move this `export` to the top level of the module".to_string()],
             );
             // Fall through to parse the declaration / list anyway so recovery
@@ -1806,7 +2012,7 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 self.error_at_peek_with_help(
-                    "expected a declaration after `export`",
+                    ts::declaration_or_statement_expected(),
                     vec![
                         "`export` may precede `function`, `class`, `const`, `let`, `type`, \
                          `interface`, or `enum`, or take the form `export { … }`"
@@ -1842,7 +2048,10 @@ impl<'a> Parser<'a> {
             let module = if let TokenKind::StringLiteral(s) = &module_tok.kind {
                 s.clone()
             } else {
-                self.error_at_peek("expected module specifier string after `from`");
+                self.error_at_peek_with_help(
+                    ts::string_literal_expected(),
+                    vec!["name the module in quotes after `from`: `from \"./module\"`".to_string()],
+                );
                 return None;
             };
             self.advance();
@@ -1852,7 +2061,10 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::Semicolon) {
-            self.error_at_peek("expected `;` after export statement");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["an export ends with `;`: `export { name } from \"./module\";`".to_string()],
+            );
             return None;
         }
         let semi = self.advance();
@@ -1879,7 +2091,7 @@ impl<'a> Parser<'a> {
         if nested {
             self.error_at_with_help(
                 kw_span,
-                "`import` statements must appear at the top of the file",
+                ts::import_not_at_top_level(),
                 vec!["move this `import` outside any block / function body".to_string()],
             );
             // Continue parsing to consume the whole import so recovery isn't confused.
@@ -1888,7 +2100,13 @@ impl<'a> Parser<'a> {
         let kind = self.parse_import_kind()?;
 
         if !self.peek_identifier_text_is("from") {
-            self.error_at_peek("expected `from` after import specifier list");
+            self.error_at_peek_with_help(
+                ts::token_expected("from"),
+                vec![
+                    "an import is written `import { name, other as alias } from \"package\";`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -1897,14 +2115,20 @@ impl<'a> Parser<'a> {
         let module = if let TokenKind::StringLiteral(s) = &module_tok.kind {
             s.clone()
         } else {
-            self.error_at_peek("expected module specifier string after `from`");
+            self.error_at_peek_with_help(
+                ts::string_literal_expected(),
+                vec!["name the module in quotes after `from`: `from \"package\"`".to_string()],
+            );
             return None;
         };
         let module_span = module_tok.span;
         self.advance();
 
         if !matches!(self.peek().kind, TokenKind::Semicolon) {
-            self.error_at_peek("expected `;` after import statement");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["an import ends with `;`: `import { name } from \"package\";`".to_string()],
+            );
             return None;
         }
         let semi = self.advance();
@@ -1953,7 +2177,14 @@ impl<'a> Parser<'a> {
                 if matches!(self.peek().kind, TokenKind::Comma) {
                     self.advance();
                     if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-                        self.error_at_peek("expected `{` after namespace import followed by `,`");
+                        self.error_at_peek_with_help(
+                            ts::token_expected("{"),
+                            vec![
+                                "after a namespace import, `,` starts a list of names: `import \
+                                 ns, { name } from \"package\";`"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     let (specs, _) = self.parse_specifier_list(SpecifierList::Import)?;
@@ -1967,7 +2198,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 if !self.peek_identifier_text_is("as") {
                     self.error_at_peek_with_help(
-                        "expected `as <name>` after `import *`",
+                        ts::token_expected("as"),
                         vec![
                             "name the namespace binding: \
                              `import * as ns from \"pkg\";` (or use the \
@@ -1978,7 +2209,10 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 self.advance();
-                let local_tok = self.expect_identifier("expected namespace name after `as`")?;
+                let local_tok = self.expect_identifier(
+                    ts::identifier_expected,
+                    "name the namespace after `as`: `import * as ns from \"package\";`",
+                )?;
                 let local_name = self.ident_from_token(&local_tok);
                 Some(ImportKind::Namespace { local_name })
             }
@@ -1994,7 +2228,14 @@ impl<'a> Parser<'a> {
                 None
             }
             _ => {
-                self.error_at_peek("expected `{` or namespace name after `import`");
+                self.error_at_peek_with_help(
+                    ts::token_expected("{"),
+                    vec![
+                        "an import is written `import { name } from \"package\";` or `import * \
+                         as ns from \"package\";`"
+                            .to_string(),
+                    ],
+                );
                 None
             }
         }
@@ -2033,14 +2274,19 @@ impl<'a> Parser<'a> {
             {
                 self.advance();
             }
-            let imported_tok =
-                self.expect_identifier_name(&format!("expected {what} specifier name"))?;
+            let imported_tok = self.expect_identifier_name(
+                ts::identifier_expected,
+                &format!("name {what} specifier: `{{ name, other as alias }}`"),
+            )?;
             let imported_name = self.ident_from_token(&imported_tok);
 
             let binds_local = list == SpecifierList::Import;
             let local_name = if self.peek_identifier_text_is("as") {
                 self.advance();
-                let local_tok = self.expect_identifier_name("expected local name after `as`")?;
+                let local_tok = self.expect_identifier_name(
+                    ts::identifier_expected,
+                    "write the local name after `as`: `{ name as alias }`",
+                )?;
                 if binds_local {
                     self.reject_strict_mode_reserved_word(&local_tok);
                 }
@@ -2063,14 +2309,20 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightBrace | TokenKind::Eof => {}
                 _ => {
-                    self.error_at_peek(format!("expected `,` or `}}` after {what} specifier"));
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![format!("write `,` or `}}` after {what} specifier")],
+                    );
                     return None;
                 }
             }
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek(format!("expected `}}` to close {what} specifier list"));
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec![format!("close {what} specifier list with `}}`")],
+            );
             return None;
         }
         self.advance();
@@ -2111,9 +2363,13 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let span = neg.map_or(tok.span, |t| self.span(t.span.start, tok.span.end));
-                self.error_at(
+                self.error_at_with_help(
                     span,
-                    "expected a number or string literal for enum initializer",
+                    "an enum member's value must be a number or string literal",
+                    vec![
+                        "give the member a literal value: `First = 1` or `First = \"first\"`"
+                            .to_string(),
+                    ],
                 );
                 None
             }
@@ -2184,7 +2440,11 @@ impl<'a> Parser<'a> {
             self.peek().kind,
             TokenKind::GreaterThan | TokenKind::GreaterEquals
         ) {
-            self.error_at(lt.span, "empty generic argument list `<>` is not allowed");
+            self.error_at_with_help(
+                lt.span,
+                ts::type_argument_list_empty(),
+                vec!["write the type arguments between `<` and `>`, or remove both".to_string()],
+            );
             return None;
         }
         let mut args = Vec::new();
@@ -2206,9 +2466,14 @@ impl<'a> Parser<'a> {
                     return Some((args, gt.span.end));
                 }
                 _ => {
-                    self.error_at(
+                    self.error_at_with_help(
                         lt.span,
-                        "expected `,` or `>` to close generic argument list",
+                        ts::token_expected(">"),
+                        vec![
+                            "type arguments are written `Name<A, B>`: write `,` between two \
+                             and `>` after the last"
+                                .to_string(),
+                        ],
                     );
                     return None;
                 }
@@ -2219,17 +2484,23 @@ impl<'a> Parser<'a> {
     /// The name a `class`, `interface`, `type` or `enum` declares, `noun` naming
     /// which. A built-in type's name is reported, as in TypeScript: `class number {}`
     /// would read as the built-in in some positions and the class in others.
-    fn parse_type_decl_name(&mut self, article: &str, noun: &str) -> Option<Ident> {
-        let name_tok = self.expect_identifier(&format!("expected {noun} name"))?;
+    fn parse_type_decl_name(&mut self, noun: &str) -> Option<Ident> {
+        let name_tok =
+            self.expect_identifier(ts::identifier_expected, &format!("name the {noun} here"))?;
         let name = self.ident_from_token(&name_tok);
         if BUILT_IN_TYPE_NAMES.contains(&name.name.as_str()) {
             self.error_at_with_help(
                 name.span,
-                format!(
-                    "`{}` is a built-in type and can't be used as {article} {noun} name",
+                match noun {
+                    "class" => ts::class_name_reserved(&name.name),
+                    "interface" => ts::interface_name_reserved(&name.name),
+                    "enum" => ts::enum_name_reserved(&name.name),
+                    _ => ts::type_alias_name_reserved(&name.name),
+                },
+                vec![format!(
+                    "rename the {noun}: `{}` is a built-in type",
                     name.name
-                ),
-                vec![format!("rename the {noun}")],
+                )],
             );
         }
         Some(name)
@@ -2241,12 +2512,19 @@ impl<'a> Parser<'a> {
             self.peek().kind,
             TokenKind::GreaterThan | TokenKind::GreaterEquals
         ) {
-            self.error_at(lt.span, "empty generic parameter list `<>` is not allowed");
+            self.error_at_with_help(
+                lt.span,
+                ts::type_parameter_list_empty(),
+                vec!["name a type parameter between `<` and `>`, or remove both".to_string()],
+            );
             return None;
         }
         let mut generics = Vec::new();
         loop {
-            let name_tok = self.expect_identifier("expected generic parameter name")?;
+            let name_tok = self.expect_identifier(
+                ts::type_parameter_expected,
+                "type parameters are written `<T, U extends Base>`",
+            )?;
             let name = self.ident_from_token(&name_tok);
             let constraint = if matches!(self.peek().kind, TokenKind::Extends) {
                 self.advance();
@@ -2268,7 +2546,7 @@ impl<'a> Parser<'a> {
             {
                 self.error_at_with_help(
                     name.span,
-                    format!("duplicate type parameter `{}`", name.name),
+                    ts::duplicate_identifier(&name.name),
                     vec!["give each type parameter its own name".to_string()],
                 );
             } else {
@@ -2293,7 +2571,14 @@ impl<'a> Parser<'a> {
                     return Some(generics);
                 }
                 _ => {
-                    self.error_at_peek("expected `,` or `>`");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![
+                            "type parameters are written `<T, U extends Base>`: write `,` \
+                             between two and `>` after the last"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
@@ -2313,7 +2598,15 @@ impl<'a> Parser<'a> {
                 TokenKind::Comma => {
                     if is_rest {
                         let comma = self.advance();
-                        self.error_at(comma.span, "rest parameter must be the last parameter");
+                        self.error_at_with_help(
+                            comma.span,
+                            ts::rest_parameter_must_be_last(),
+                            vec![
+                                "move the rest parameter to the end of the list: it takes \
+                                 every argument that is left"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     self.advance();
@@ -2323,7 +2616,14 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightParen => break,
                 _ => {
-                    self.error_at_peek("expected `,` or `)`");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![
+                            "parameters are written `(a: A, b: B)`: write `,` between two and \
+                             `)` after the last"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
@@ -2347,7 +2647,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.error_at_with_help(
                     span,
-                    "parameter properties are only allowed in a constructor",
+                    ts::parameter_property_outside_constructor(),
                     vec![
                         "move the `public`/`private`/`readonly` modifier to a constructor parameter"
                             .to_string(),
@@ -2366,7 +2666,14 @@ impl<'a> Parser<'a> {
             false
         };
         if modifiers.is_some() && rest {
-            self.error_at_peek("a parameter property cannot be a rest parameter");
+            self.error_at_peek_with_help(
+                ts::parameter_property_rest(),
+                vec![
+                    "declare the field in the class, and assign it from the rest parameter in \
+                     the constructor"
+                        .to_string(),
+                ],
+            );
             return None;
         }
 
@@ -2379,7 +2686,14 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 if modifiers.is_some() {
-                    self.error_at_peek("a parameter property cannot be destructured");
+                    self.error_at_peek_with_help(
+                        ts::parameter_property_binding_pattern(),
+                        vec![
+                            "take the parameter by a name, and read its fields in the \
+                             constructor's body"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
                 let binding = self.parse_binding()?;
@@ -2390,11 +2704,18 @@ impl<'a> Parser<'a> {
                 (placeholder, Some(binding))
             }
             _ => {
-                let name_tok = self.expect_binding_identifier(if rest {
-                    "expected identifier after `...`"
-                } else {
-                    "expected parameter name"
-                })?;
+                let name_tok = self.expect_binding_identifier(
+                    if rest {
+                        ts::identifier_expected
+                    } else {
+                        ts::parameter_declaration_expected
+                    },
+                    if rest {
+                        "name the rest parameter after `...`: `...rest: T[]`"
+                    } else {
+                        "parameters are written `(a: A, b: B)`"
+                    },
+                )?;
                 let name = self.ident_from_token(&name_tok);
                 (name, None)
             }
@@ -2409,13 +2730,27 @@ impl<'a> Parser<'a> {
         } else {
             if rest {
                 self.error_at_peek_with_help(
-                    "rest parameter requires a type annotation",
-                    vec!["function name(...args: T[]): R { … }".to_string()],
+                    ts::rest_parameter_implicitly_any(&name.name),
+                    vec![format!(
+                        "write the type of an array: `...{}: T[]`",
+                        name.name
+                    )],
+                );
+            } else if let Some(pattern) = &pattern {
+                let fact = "a destructured parameter requires a type annotation".to_string();
+                self.error_at_peek_with_help(
+                    pattern.first_name().map_or(fact, |first| {
+                        ts::binding_element_implicitly_any(&first.name, "any")
+                    }),
+                    vec!["write the type of the whole value: `{ name }: { name: T }`".to_string()],
                 );
             } else {
                 self.error_at_peek_with_help(
-                    "parameter requires a type annotation",
-                    vec!["add a type (`x: T`) or a default initializer (`x = value`)".to_string()],
+                    ts::parameter_implicitly_any(&name.name, "any"),
+                    vec![format!(
+                        "write its type, `{0}: T`, or give it a default value, `{0} = value`",
+                        name.name
+                    )],
                 );
             }
             return None;
@@ -2438,14 +2773,18 @@ impl<'a> Parser<'a> {
         }
         let question = self.advance();
         if rest || pattern {
-            self.error_at(
-                question.span,
-                if rest {
-                    "a rest parameter cannot be optional"
-                } else {
-                    "a destructured parameter cannot be optional; use a default value"
-                },
-            );
+            let (message, help) = if rest {
+                (
+                    ts::rest_parameter_optional(),
+                    "remove the `?`: a rest parameter that gets no argument is an empty array",
+                )
+            } else {
+                (
+                    ts::binding_pattern_parameter_optional(),
+                    "remove the `?` and give the parameter a default value: `{ name }: T = value`",
+                )
+            };
+            self.error_at_with_help(question.span, message, vec![help.to_string()]);
             return None;
         }
         Some(true)
@@ -2463,7 +2802,7 @@ impl<'a> Parser<'a> {
         }
         if optional {
             self.error_at_peek_with_help(
-                "an optional parameter cannot have a default value",
+                ts::parameter_question_mark_and_initializer(),
                 vec!["drop the `?`: a parameter with a default is already optional".to_string()],
             );
         }
@@ -2474,7 +2813,7 @@ impl<'a> Parser<'a> {
     /// Rest's default is the empty array, so an explicit one is rejected.
     fn error_rest_parameter_default(&mut self) {
         self.error_at_peek_with_help(
-            "rest parameter cannot have a default value",
+            ts::rest_parameter_initializer(),
             vec!["omit the `= …`; an unspecified rest defaults to `[]`".to_string()],
         );
     }
@@ -2498,8 +2837,11 @@ impl<'a> Parser<'a> {
             };
             self.error_at_with_help(
                 param.span,
-                format!("required {label} cannot follow an optional parameter"),
-                vec!["make it optional too (`x?: T`), give it a default (`x: T = …`), or move it before the optional parameters".to_string()],
+                ts::required_parameter_after_optional(),
+                vec![format!(
+                    "the {label} is required: make it optional too (`x?: T`), give it a \
+                     default (`x: T = …`), or move it before the optional parameters"
+                )],
             );
             return;
         }
@@ -2518,7 +2860,10 @@ impl<'a> Parser<'a> {
     fn parse_block(&mut self) -> Option<StmtId> {
         self.eat_asi_semicolon_before(TokenKind::LeftBrace);
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{`");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec!["the body goes in braces: `{ … }`".to_string()],
+            );
             return None;
         }
         let open = self.advance();
@@ -2544,7 +2889,10 @@ impl<'a> Parser<'a> {
 
         self.block_depth -= 1;
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}`");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec!["a block ends with `}`: close each `{` that is open".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -2572,13 +2920,13 @@ impl<'a> Parser<'a> {
         // as usual. Only a declaration is reported: a `let` followed by
         // anything else already fails to parse.
         let keyword = match self.peek().kind {
-            TokenKind::Let => Some(("a", "let")),
-            TokenKind::Const => Some(("a", "const")),
-            TokenKind::Function => Some(("a", "function")),
+            TokenKind::Let => Some("let"),
+            TokenKind::Const => Some("const"),
+            TokenKind::Function => Some("function"),
             // A nested `class` is reported wherever it is: see `parse_class_decl`.
-            TokenKind::Interface => Some(("an", "interface")),
-            TokenKind::Enum => Some(("an", "enum")),
-            _ if self.peek_identifier_text_is("type") => Some(("a", "type")),
+            TokenKind::Interface => Some("interface"),
+            TokenKind::Enum => Some("enum"),
+            _ if self.peek_identifier_text_is("type") => Some("type"),
             _ => None,
         };
         // After `let`/`const`, a bracket or brace starts a destructuring
@@ -2586,16 +2934,29 @@ impl<'a> Parser<'a> {
         // index or nothing a declaration can be.
         let declares = match self.peek_at(1).kind {
             TokenKind::Identifier => true,
-            TokenKind::LeftBracket | TokenKind::LeftBrace => !matches!(keyword, Some((_, "type"))),
+            TokenKind::LeftBracket | TokenKind::LeftBrace => !matches!(keyword, Some("type")),
             _ => false,
         };
-        if let Some((article, keyword)) = keyword
+        if let Some(keyword) = keyword
             && declares
         {
+            // tsc accepts a function or an enum here, so that error is ours.
+            let message = match keyword {
+                "function" => Some("a"),
+                "enum" => Some("an"),
+                _ => None,
+            }
+            .map_or_else(
+                || ts::declaration_outside_block(keyword),
+                |article| {
+                    format!(
+                        "{article} `{keyword}` declaration can't be the body of a statement \
+                         without braces"
+                    )
+                },
+            );
             self.error_at_peek_with_help(
-                format!(
-                    "{article} `{keyword}` declaration can't be the body of a statement without braces"
-                ),
+                message,
                 vec![format!("wrap it in braces: `{{ {keyword} … }}`")],
             );
         }
@@ -2635,8 +2996,14 @@ impl<'a> Parser<'a> {
             return self.parse_control_body();
         }
         self.error_at_peek_with_help(
-            format!("`{keyword}` has an empty body"),
-            vec![format!("remove the `;` after `{keyword}`")],
+            if keyword == "if" {
+                ts::empty_if_body()
+            } else {
+                format!("`{keyword}` has an empty body")
+            },
+            vec![format!(
+                "remove the `;` after `{keyword}`: it is the whole body"
+            )],
         );
         self.empty_body_at_semicolon()
     }
@@ -2736,7 +3103,10 @@ impl<'a> Parser<'a> {
             );
         }
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after `for`");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a `for` loop is written `for (let i = 0; i < n; i++) { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -2794,7 +3164,7 @@ impl<'a> Parser<'a> {
             TokenKind::LeftBracket | TokenKind::LeftBrace
         ) {
             self.error_at_peek_with_help(
-                "the left-hand side of `for…in` cannot be a destructuring pattern",
+                ts::for_in_destructuring(),
                 vec![
                     "use `for (const k in obj)` and read each value with `obj[k]`".to_string(),
                     "or use `for (const [k, v] of Object.entries(obj))` for key-value pairs"
@@ -2811,7 +3181,10 @@ impl<'a> Parser<'a> {
 
         let object = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)` after `for…in` object");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["a `for…in` loop is written `for (const key in object) { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -3077,7 +3450,14 @@ impl<'a> Parser<'a> {
             Some(self.parse_expression()?)
         };
         if !matches!(self.peek().kind, TokenKind::Semicolon) {
-            self.error_at_peek("expected `;` after `for` condition");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec![
+                    "a second `;` follows the condition of a `for`: `for (let i = 0; i < n; \
+                     i++) { … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -3088,7 +3468,13 @@ impl<'a> Parser<'a> {
             Some(self.parse_for_update_stmt()?)
         };
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)` after `for` update");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec![
+                    "`)` follows the update of a `for`: `for (let i = 0; i < n; i++) { … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -3144,7 +3530,12 @@ impl<'a> Parser<'a> {
             } else {
                 "assignment"
             };
-            self.error_at_peek(format!("expected `;` after {what}"));
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec![format!(
+                    "write `;` after {what}: `for (let i = 0; i < n; i++) {{ … }}`"
+                )],
+            );
             return None;
         }
         self.finish_statement();
@@ -3205,7 +3596,8 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let name_tok = self.expect_binding_identifier(
-                    "expected identifier after `let`/`const` in `for-of`",
+                    ts::variable_declaration_expected,
+                    "a `for…of` loop is written `for (const item of items) { … }`",
                 )?;
                 (Some(self.ident_from_token(&name_tok)), None)
             }
@@ -3217,14 +3609,20 @@ impl<'a> Parser<'a> {
             None
         };
         if !self.peek_identifier_text_is("of") {
-            self.error_at_peek("expected `of` in `for-of`");
+            self.error_at_peek_with_help(
+                ts::token_expected("of"),
+                vec!["a `for…of` loop is written `for (const item of items) { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
 
         let iter = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)` after `for-of` iterable");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["a `for…of` loop is written `for (const item of items) { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -3264,7 +3662,10 @@ impl<'a> Parser<'a> {
         let body = self.parse_loop_body()?;
         self.eat_asi_semicolon_before(TokenKind::While);
         if !matches!(self.peek().kind, TokenKind::While) {
-            self.error_at_peek("expected `while` after `do` body");
+            self.error_at_peek_with_help(
+                ts::token_expected("while"),
+                vec!["a `do` loop is written `do { … } while (test);`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -3292,19 +3693,37 @@ impl<'a> Parser<'a> {
     fn parse_switch(&mut self) -> Option<StmtId> {
         let kw = self.advance();
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after `switch`");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec![
+                    "a `switch` is written `switch (value) { case 1: …; break; default: … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
         let discriminant = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)` after `switch` discriminant");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec![
+                    "a `switch` is written `switch (value) { case 1: …; break; default: … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
 
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{` to start `switch` body");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec![
+                    "a `switch` is written `switch (value) { case 1: …; break; default: … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -3314,7 +3733,13 @@ impl<'a> Parser<'a> {
         let (cases, default) = arms?;
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}` to close `switch` body");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec![
+                    "a `switch` is written `switch (value) { case 1: …; break; default: … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         let close = self.advance();
@@ -3364,7 +3789,13 @@ impl<'a> Parser<'a> {
                     }
                     let value = self.parse_expression()?;
                     if !matches!(self.peek().kind, TokenKind::Colon) {
-                        self.error_at_peek("expected `:` after `case` label");
+                        self.error_at_peek_with_help(
+                            ts::token_expected(":"),
+                            vec![
+                                "a clause of a `switch` is written `case value: …; break;`"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     self.advance();
@@ -3373,11 +3804,25 @@ impl<'a> Parser<'a> {
                 TokenKind::Default => {
                     let kw_tok = self.advance();
                     if default.is_some() {
-                        self.error_at(kw_tok.span, "duplicate `default` clause in `switch`");
+                        self.error_at_with_help(
+                            kw_tok.span,
+                            ts::duplicate_default_clause(),
+                            vec![
+                                "keep one `default` clause: move the other's statements into \
+                                 it, or into a `case`"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     if !matches!(self.peek().kind, TokenKind::Colon) {
-                        self.error_at_peek("expected `:` after `default`");
+                        self.error_at_peek_with_help(
+                            ts::token_expected(":"),
+                            vec![
+                                "the default clause of a `switch` is written `default: …`"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     self.advance();
@@ -3388,8 +3833,13 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     if pending_label_start.is_none() {
-                        self.error_at_peek(
-                            "expected `case` or `default` at the start of a `switch` body",
+                        self.error_at_peek_with_help(
+                            ts::case_or_default_expected(),
+                            vec![
+                                "start each clause of the `switch` with `case value:` or \
+                                 `default:`"
+                                    .to_string(),
+                            ],
                         );
                         return None;
                     }
@@ -3473,7 +3923,10 @@ impl<'a> Parser<'a> {
     fn parse_break(&mut self) -> Option<StmtId> {
         let kw = self.advance();
         if !matches!(self.peek().kind, TokenKind::Semicolon) {
-            self.error_at_peek("expected `;` after `break`");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["a `break` ends with `;`: `break;`, or `break label;`".to_string()],
+            );
             return None;
         }
         let semi = self.advance();
@@ -3489,7 +3942,10 @@ impl<'a> Parser<'a> {
     fn parse_continue(&mut self) -> Option<StmtId> {
         let kw = self.advance();
         if !matches!(self.peek().kind, TokenKind::Semicolon) {
-            self.error_at_peek("expected `;` after `continue`");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["a `continue` ends with `;`: `continue;`, or `continue label;`".to_string()],
+            );
             return None;
         }
         let semi = self.advance();
@@ -3512,7 +3968,10 @@ impl<'a> Parser<'a> {
         };
 
         if !self.at_statement_end() {
-            self.error_at_peek("expected `;` after return");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["a `return` ends with `;`: `return value;`".to_string()],
+            );
             return None;
         }
         let end = self.finish_statement();
@@ -3531,7 +3990,7 @@ impl<'a> Parser<'a> {
 
         if matches!(self.peek().kind, TokenKind::Semicolon) {
             self.error_at_peek_with_help(
-                "expected expression after `throw`",
+                ts::expression_expected(),
                 vec!["throw new Error(\"message\");".to_string()],
             );
             return None;
@@ -3540,7 +3999,10 @@ impl<'a> Parser<'a> {
         let value = self.parse_expression()?;
 
         if !self.at_statement_end() {
-            self.error_at_peek("expected `;` after `throw`");
+            self.error_at_peek_with_help(
+                ts::token_expected(";"),
+                vec!["a `throw` ends with `;`: `throw new Error(\"message\");`".to_string()],
+            );
             return None;
         }
         let end = self.finish_statement();
@@ -3569,7 +4031,14 @@ impl<'a> Parser<'a> {
             match self.peek().kind {
                 TokenKind::Catch => {
                     if finally.is_some() {
-                        self.error_at_peek("`catch` clause must appear before `finally`");
+                        self.error_at_peek_with_help(
+                            ts::token_expected("try"),
+                            vec![
+                                "the `catch` clause comes before `finally`: `try { … } catch \
+                                 (error) { … } finally { … }`"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     let clause = self.parse_catch_clause()?;
@@ -3578,7 +4047,14 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Finally => {
                     if finally.is_some() {
-                        self.error_at_peek("duplicate `finally` clause");
+                        self.error_at_peek_with_help(
+                            ts::token_expected("try"),
+                            vec![
+                                "a `try` has one `finally` clause at most: `try { … } catch \
+                                 (error) { … } finally { … }`"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     self.advance();
@@ -3593,9 +4069,13 @@ impl<'a> Parser<'a> {
         }
 
         if catches.is_empty() && finally.is_none() {
-            self.error_at(
+            self.error_at_with_help(
                 self.span(kw.span.start, tail_end),
-                "try requires at least one of `catch` or `finally`",
+                ts::catch_or_finally_expected(),
+                vec![
+                    "add a `catch (error) { … }` or a `finally { … }` after the `try` block"
+                        .to_string(),
+                ],
             );
             return None;
         }
@@ -3644,11 +4124,17 @@ impl<'a> Parser<'a> {
 
     fn parse_catch_binding(&mut self) -> Option<(Ident, Option<TypeAnnotation>)> {
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after `catch`");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a `catch` clause is written `catch (error) { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
-        let name_tok = self.expect_binding_identifier("expected catch binding name")?;
+        let name_tok = self.expect_binding_identifier(
+            ts::identifier_expected,
+            "name the caught error: `catch (error) { … }`",
+        )?;
         let binding = self.ident_from_token(&name_tok);
         let ty = if matches!(self.peek().kind, TokenKind::Colon) {
             self.advance();
@@ -3662,7 +4148,10 @@ impl<'a> Parser<'a> {
             None
         };
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)` after catch binding");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["a `catch` clause is written `catch (error) { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -3681,7 +4170,7 @@ impl<'a> Parser<'a> {
         // The general `any` help suggests `unknown`, which a catch binding refuses.
         self.error_at_with_help(
             any_tok.span,
-            "`any` is not supported",
+            "`any` is not supported".to_string(),
             vec![
                 "write `catch (e)` to catch every thrown error, or name an error class, \
                  as in `catch (e: RangeError)`, to catch only that type"
@@ -3693,13 +4182,19 @@ impl<'a> Parser<'a> {
 
     fn parse_paren_condition(&mut self) -> Option<ExprId> {
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(`");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["the condition is written in parentheses: `(test)`".to_string()],
+            );
             return None;
         }
         self.advance();
         let expr = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["the condition is written in parentheses: `(test)`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -3830,12 +4325,18 @@ impl<'a> Parser<'a> {
             // making `typeof a[]` an array of it, as TypeScript parses it too.
             TokenKind::Typeof => {
                 let kw = self.advance();
-                let first = self.expect_identifier("expected a value name after `typeof`")?;
+                let first = self.expect_identifier(
+                    ts::identifier_expected,
+                    "name a value after `typeof`: `typeof value` or `typeof value.field`",
+                )?;
                 let mut path = vec![self.type_name(first.span)?];
                 let mut end = first.span.end;
                 while matches!(self.peek().kind, TokenKind::Dot) {
                     self.advance();
-                    let seg = self.expect_identifier_name("expected a property name after `.`")?;
+                    let seg = self.expect_identifier_name(
+                        ts::identifier_expected,
+                        "write a property name after `.`: `typeof value.field`",
+                    )?;
                     end = seg.span.end;
                     path.push(self.type_name(seg.span)?);
                 }
@@ -3856,7 +4357,10 @@ impl<'a> Parser<'a> {
                     while matches!(self.peek().kind, TokenKind::Dot) {
                         self.advance();
                         if !matches!(self.peek().kind, TokenKind::Identifier) {
-                            self.error_at_peek("expected identifier after `.` in type name");
+                            self.error_at_peek_with_help(
+                                ts::identifier_expected(),
+                                vec!["a type of a namespace is written `ns.Name`".to_string()],
+                            );
                             return None;
                         }
                         let seg = self.advance();
@@ -3984,7 +4488,13 @@ impl<'a> Parser<'a> {
             // Leading `[` is unambiguously a tuple (postfix `[]` can only follow a base type).
             TokenKind::LeftBracket => self.parse_tuple_type_annotation()?,
             _ => {
-                self.error_at_peek("expected type");
+                self.error_at_peek_with_help(
+                    ts::type_expected(),
+                    vec![
+                        "write a type here, such as `number`, `string[]` or `{ name: T }`"
+                            .to_string(),
+                    ],
+                );
                 return None;
             }
         };
@@ -4005,7 +4515,14 @@ impl<'a> Parser<'a> {
                 // unions included.
                 let index = self.parse_type_annotation()?;
                 if !matches!(self.peek().kind, TokenKind::RightBracket) {
-                    self.error_at(open.span, "expected `]` to close indexed access type");
+                    self.error_at_with_help(
+                        open.span,
+                        ts::token_expected("]"),
+                        vec![
+                            "an indexed access type is written `T[\"name\"]`, an array type `T[]`"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
                 let close = self.advance();
@@ -4054,7 +4571,7 @@ impl<'a> Parser<'a> {
         {
             self.error_at_with_help(
                 kw.span,
-                "`readonly` only applies to array and tuple types",
+                ts::readonly_type_operand(),
                 vec![
                     "write `readonly T[]` or `readonly [A, B]`; to protect an object's \
                      properties, mark each one `readonly` instead"
@@ -4133,7 +4650,10 @@ impl<'a> Parser<'a> {
         let open = self.advance();
         let inner = self.parse_type_annotation()?;
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)` to close a parenthesized type");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["a parenthesized type ends with `)`: `(A | B)[]`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -4148,7 +4668,10 @@ impl<'a> Parser<'a> {
         let start = self.peek().span.start;
         let generics = self.parse_generic_param_list()?;
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after the type parameters of a function type");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a function type names its parameters: `<T>(a: A, b: B) => R`".to_string()],
+            );
             return None;
         }
         let mut function = self.parse_function_type_annotation()?;
@@ -4164,7 +4687,10 @@ impl<'a> Parser<'a> {
         let open = self.advance();
         let params = self.parse_function_type_params()?;
         if !matches!(self.peek().kind, TokenKind::Arrow) {
-            self.error_at_peek("expected `=>` in function-type annotation");
+            self.error_at_peek_with_help(
+                ts::token_expected("=>"),
+                vec!["a function type is written `(a: A, b: B) => R`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -4193,23 +4719,37 @@ impl<'a> Parser<'a> {
                 } else {
                     false
                 };
-                let name_tok = self.expect_binding_identifier(if rest {
-                    "expected identifier after `...` in function-type annotation"
-                } else {
-                    "expected parameter name in function-type annotation"
-                })?;
+                let name_tok = self.expect_binding_identifier(
+                    if rest {
+                        ts::identifier_expected
+                    } else {
+                        ts::parameter_declaration_expected
+                    },
+                    if rest {
+                        "name the rest parameter after `...`: `...rest: T[]`"
+                    } else {
+                        "a function type names its parameters: `(a: A, b: B) => R`"
+                    },
+                )?;
                 let name = self.ident_from_token(&name_tok);
                 let optional = self.parse_parameter_optional(rest, false)?;
                 if !matches!(self.peek().kind, TokenKind::Colon) {
                     if rest {
                         self.error_at_peek_with_help(
-                            "rest parameter requires a type annotation",
-                            vec!["(...args: T[]) => R".to_string()],
+                            ts::rest_parameter_implicitly_any(&name.name),
+                            vec![format!(
+                                "write the type of an array: `(...{}: T[]) => R`",
+                                name.name
+                            )],
                         );
                     } else {
-                        self.error_at_peek(
-                            "expected `:` after parameter name (function-type params \
-                             require named annotations in v1)",
+                        self.error_at_peek_with_help(
+                            ts::token_expected(":"),
+                            vec![
+                                "a function type gives each parameter a name and a type: `(a: \
+                                 A, b: B) => R`"
+                                    .to_string(),
+                            ],
                         );
                     }
                     return None;
@@ -4217,15 +4757,23 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let ty = self.parse_type_annotation()?;
                 if rest && !is_rest_array_annotation(&ty) {
-                    self.error_at(ty.span, "rest parameter type must be an array");
+                    self.error_at_with_help(
+                        ty.span,
+                        ts::rest_parameter_not_array(),
+                        vec!["write the type of an array: `...items: T[]`".to_string()],
+                    );
                     return None;
                 }
                 if matches!(self.peek().kind, TokenKind::Equals) {
                     if rest {
                         self.error_rest_parameter_default();
                     } else {
-                        self.error_at_peek(
-                            "default values in function-type annotations are not yet supported",
+                        self.error_at_peek_with_help(
+                            ts::parameter_initializer_outside_implementation(),
+                            vec![
+                                "remove the default value: only a function with a body has one"
+                                    .to_string(),
+                            ],
                         );
                     }
                     return None;
@@ -4242,7 +4790,15 @@ impl<'a> Parser<'a> {
                     TokenKind::Comma => {
                         if rest {
                             let comma = self.advance();
-                            self.error_at(comma.span, "rest parameter must be the last parameter");
+                            self.error_at_with_help(
+                                comma.span,
+                                ts::rest_parameter_must_be_last(),
+                                vec![
+                                    "move the rest parameter to the end of the list: it takes \
+                                     every argument that is left"
+                                        .to_string(),
+                                ],
+                            );
                             return None;
                         }
                         self.advance();
@@ -4252,7 +4808,14 @@ impl<'a> Parser<'a> {
                     }
                     TokenKind::RightParen => break,
                     _ => {
-                        self.error_at_peek("expected `,` or `)`");
+                        self.error_at_peek_with_help(
+                            ts::token_expected(","),
+                            vec![
+                                "parameters are written `(a: A, b: B)`: write `,` between two \
+                                 and `)` after the last"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                 }
@@ -4260,7 +4823,10 @@ impl<'a> Parser<'a> {
             self.check_parameter_order(params.iter().map(ParamOrder::of_field));
         }
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["parameters are written `(a: A, b: B)`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -4294,7 +4860,7 @@ impl<'a> Parser<'a> {
             let suffix_optional = matches!(self.peek().kind, TokenKind::Question);
             if suffix_optional && label != TupleElementLabel::None {
                 self.error_at_peek_with_help(
-                    "put the optional marker after the tuple element label",
+                    ts::optional_labeled_element(),
                     vec!["write `name?: T` instead of `name: T?`".to_string()],
                 );
                 return None;
@@ -4315,9 +4881,14 @@ impl<'a> Parser<'a> {
                 .iter()
                 .any(|element| matches!(element.kind, TypeAnnotationKind::Optional(_)))
             {
-                self.error_at(
+                self.error_at_with_help(
                     ty.span,
-                    "a required tuple element cannot follow an optional element",
+                    ts::required_element_after_optional(),
+                    vec![
+                        "make this element optional too (`T?`), or move it before the optional \
+                         ones"
+                            .to_string(),
+                    ],
                 );
                 return None;
             }
@@ -4331,13 +4902,23 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightBracket => break,
                 _ => {
-                    self.error_at_peek("expected `,` or `]`");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![
+                            "a tuple type is written `[A, B]`: write `,` between two elements \
+                             and `]` after the last"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
         }
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
-            self.error_at_peek("expected `]`");
+            self.error_at_peek_with_help(
+                ts::token_expected("]"),
+                vec!["a tuple type ends with `]`: `[A, B]`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -4383,7 +4964,7 @@ impl<'a> Parser<'a> {
         let close = self.advance();
         self.error_at_with_help(
             self.span(member_start, close.span.end),
-            "an index signature must declare exactly one parameter",
+            ts::index_signature_needs_one_parameter(),
             vec!["write `[key: string]: V`".to_string()],
         );
         if matches!(self.peek().kind, TokenKind::Colon) {
@@ -4413,7 +4994,13 @@ impl<'a> Parser<'a> {
                     });
                 }
                 _ => {
-                    self.error_at_peek("expected template type continuation");
+                    self.error_at_peek_with_help(
+                        ts::token_expected("}"),
+                        vec![
+                            "a template type continues after each `${T}` and ends with a backquote"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
@@ -4422,21 +5009,36 @@ impl<'a> Parser<'a> {
 
     fn parse_index_signature(&mut self, readonly: bool) -> Option<crate::IndexSignatureAnnotation> {
         let open = self.advance();
-        let parameter = self.expect_property_ident("expected index parameter name")?;
+        let parameter = self.expect_property_ident(
+            ts::identifier_expected,
+            "an index signature is written `[key: string]: T`",
+        )?;
         self.reject_eval_or_arguments(parameter.span);
         if !matches!(self.peek().kind, TokenKind::Colon) {
-            self.error_at_peek("expected `:` after index parameter name");
+            self.error_at_peek_with_help(
+                ts::token_expected(":"),
+                vec!["an index signature is written `[key: string]: T`".to_string()],
+            );
             return None;
         }
         self.advance();
         let key = self.parse_type_annotation()?;
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
-            self.error_at_peek("expected `]` after string index key type");
+            self.error_at_peek_with_help(
+                ts::token_expected("]"),
+                vec!["an index signature is written `[key: string]: T`".to_string()],
+            );
             return None;
         }
         self.advance();
         if !matches!(self.peek().kind, TokenKind::Colon) {
-            self.error_at_peek("expected `:` before index value type");
+            self.error_at_peek_with_help(
+                ts::token_expected(":"),
+                vec![
+                    "an index signature gives the type of its values: `[key: string]: T`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -4453,8 +5055,11 @@ impl<'a> Parser<'a> {
         let open = self.advance();
         if matches!(self.peek().kind, TokenKind::LeftParen | TokenKind::LessThan) {
             // A type literal containing just a call signature is a function type.
-            let mut signature = self.parse_type_literal_signature(open.span.start)?;
-            self.finish_type_member(signature.span.end, "expected `;`, `,`, or `}`")?;
+            let mut signature = self.parse_type_literal_signature(
+                open.span.start,
+                ts::call_signature_implicit_any_return,
+            )?;
+            self.finish_type_member(signature.span.end)?;
             if !matches!(self.peek().kind, TokenKind::RightBrace) {
                 self.error_at_peek(
                     "additional members in a callable type literal require an interface",
@@ -4484,17 +5089,20 @@ impl<'a> Parser<'a> {
                     self.diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         span: field.name.span,
-                        message: format!("duplicate field `{}` in object type", field.name.name),
+                        message: ts::duplicate_identifier(&field.name.name),
                         help: vec![],
                         notes: vec![(existing.name.span, "first defined here".into())],
                     });
                 }
                 fields.push(field);
             }
-            self.finish_type_member(self.prev_token_end(), "expected `;`, `,`, or `}`")?;
+            self.finish_type_member(self.prev_token_end())?;
         }
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}`");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec!["an object type ends with `}`: `{ name: T; other?: T }`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -4570,14 +5178,21 @@ impl<'a> Parser<'a> {
     }
 
     /// The rest of a call or construct signature after its `(`: the parameters
-    /// and `: ret`.
+    /// and `: ret`. `untyped` is the sentence for one with no return type.
     fn parse_interface_signature_tail(
         &mut self,
+        untyped: fn() -> String,
     ) -> Option<(Vec<crate::ParamDecl>, crate::TypeAnnotation)> {
         let params = self.parse_param_list(false)?;
         self.advance();
         if !matches!(self.peek().kind, TokenKind::Colon) {
-            self.error_at_peek("expected `:` and return type");
+            self.error_at_peek_with_help(
+                untyped(),
+                vec![
+                    "write the type it returns: `(…): T`, with `void` where it returns nothing"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -4603,10 +5218,16 @@ impl<'a> Parser<'a> {
             self.parse_generic_param_list()?;
         }
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after construct signature type parameters");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a construct signature is written `new <T>(a: A): R;`".to_string()],
+            );
             return None;
         }
-        self.parse_type_literal_signature(keyword.span.start)?;
+        self.parse_type_literal_signature(
+            keyword.span.start,
+            ts::construct_signature_implicit_any_return,
+        )?;
         Some(())
     }
 
@@ -4616,7 +5237,10 @@ impl<'a> Parser<'a> {
         readonly: bool,
         member_start: u32,
     ) -> Option<TypeAnnotationField> {
-        let name = self.expect_property_ident("expected field name in object type")?;
+        let name = self.expect_property_ident(
+            ts::property_or_signature_expected,
+            "an object type is written `{ name: T; other?: T; method(a: A): R }`",
+        )?;
         // `name?: T` — omittable at construction; reads widen to `T | undefined`.
         let optional = matches!(self.peek().kind, TokenKind::Question);
         if optional {
@@ -4627,10 +5251,19 @@ impl<'a> Parser<'a> {
             if readonly {
                 self.reject_readonly_modifier(self.readonly_modifier_span(member_start));
             }
-            self.parse_type_literal_signature(name.span.start)?
+            self.parse_type_literal_signature(name.span.start, || {
+                ts::implicit_any_return(&name.name, "any")
+            })?
         } else {
             if !matches!(self.peek().kind, TokenKind::Colon) {
-                self.error_at_peek("expected `:` after field name");
+                self.error_at_peek_with_help(
+                    ts::token_expected(":"),
+                    vec![
+                        "a field of a type is written `name: T;`, or `name?: T;` for one that \
+                         may be left out"
+                            .to_string(),
+                    ],
+                );
                 return None;
             }
             self.advance();
@@ -4648,20 +5281,35 @@ impl<'a> Parser<'a> {
 
     /// Parse the function type of a method or anonymous call signature, starting
     /// at its type parameters or opening parenthesis.
-    fn parse_type_literal_signature(&mut self, start: u32) -> Option<TypeAnnotation> {
+    /// `untyped` is the sentence for one with no return type.
+    fn parse_type_literal_signature(
+        &mut self,
+        start: u32,
+        untyped: impl FnOnce() -> String,
+    ) -> Option<TypeAnnotation> {
         let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
             self.parse_generic_param_list()?
         } else {
             Vec::new()
         };
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after the type parameters of a method");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a method of a type is written `name<T>(a: A): R;`".to_string()],
+            );
             return None;
         }
         self.advance();
         let params = self.parse_function_type_params()?;
         if !matches!(self.peek().kind, TokenKind::Colon) {
-            self.error_at_peek("expected `:` and return type after method parameters");
+            self.error_at_peek_with_help(
+                untyped(),
+                vec![
+                    "write the return type: `method(a: A): R;`, with `void` when it returns \
+                     nothing"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -4679,8 +5327,8 @@ impl<'a> Parser<'a> {
 
     /// An identifier that names a binding or a type, which rejects the words strict
     /// mode reserves (see [`STRICT_MODE_RESERVED_WORDS`]).
-    fn expect_identifier(&mut self, message: &str) -> Option<Token> {
-        let tok = self.expect_identifier_name(message)?;
+    fn expect_identifier(&mut self, message: fn() -> String, help: &str) -> Option<Token> {
+        let tok = self.expect_identifier_name(message, help)?;
         self.reject_strict_mode_reserved_word(&tok);
         Some(tok)
     }
@@ -4688,15 +5336,15 @@ impl<'a> Parser<'a> {
     /// The name a variable, parameter, function or `catch` binds. Strict mode also
     /// forbids `eval` and `arguments` there, though not as a class, enum or type
     /// name (TypeScript's TS1100 covers the same positions).
-    fn expect_binding_identifier(&mut self, message: &str) -> Option<Token> {
-        let tok = self.expect_identifier(message)?;
+    fn expect_binding_identifier(&mut self, message: fn() -> String, help: &str) -> Option<Token> {
+        let tok = self.expect_identifier(message, help)?;
         self.reject_eval_or_arguments(tok.span);
         Some(tok)
     }
 
     /// An identifier in a position where strict mode's reserved words are allowed: an
     /// enum member, a property, or the name an import specifier refers to.
-    fn expect_identifier_name(&mut self, message: &str) -> Option<Token> {
+    fn expect_identifier_name(&mut self, message: fn() -> String, help: &str) -> Option<Token> {
         if matches!(self.peek().kind, TokenKind::Identifier) {
             return Some(self.advance());
         }
@@ -4705,7 +5353,7 @@ impl<'a> Parser<'a> {
             let keyword = &self.source[tok.span.start as usize..tok.span.end as usize];
             self.error_at_with_help(
                 tok.span,
-                format!("`{keyword}` is a reserved keyword and can't be used as a name"),
+                ts::reserved_word_as_identifier(keyword),
                 vec![format!(
                     "rename it, for example: `{}`",
                     reserved_keyword_rename_example(keyword)
@@ -4713,7 +5361,7 @@ impl<'a> Parser<'a> {
             );
             return None;
         }
-        self.error_at_peek(message.to_string());
+        self.error_at_peek_with_help(message(), vec![help.to_string()]);
         None
     }
 
@@ -4726,7 +5374,7 @@ impl<'a> Parser<'a> {
         }
         self.error_at_with_help(
             tok.span,
-            format!("`{word}` is a reserved word in strict mode and can't be used as a name"),
+            ts::reserved_word_in_module(word),
             vec![format!(
                 "rename it, for example: `{}`",
                 reserved_keyword_rename_example(word)
@@ -4743,7 +5391,7 @@ impl<'a> Parser<'a> {
         }
         self.error_at_with_help(
             span,
-            format!("`{word}` can't name a binding in strict mode"),
+            ts::invalid_use_in_strict_mode(word),
             vec![format!(
                 "rename it, for example: `{}`",
                 reserved_keyword_rename_example(word)
@@ -4774,22 +5422,22 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_property_name(&mut self, message: &str) -> Option<Token> {
+    fn expect_property_name(&mut self, message: fn() -> String, help: &str) -> Option<Token> {
         if !is_property_name(&self.peek().kind) {
-            self.error_at_peek(message.to_string());
+            self.error_at_peek_with_help(message(), vec![help.to_string()]);
             return None;
         }
         Some(self.advance())
     }
 
-    fn expect_property_ident(&mut self, message: &str) -> Option<Ident> {
+    fn expect_property_ident(&mut self, message: fn() -> String, help: &str) -> Option<Ident> {
         if !is_property_name(&self.peek().kind)
             && !matches!(
                 self.peek().kind,
                 TokenKind::StringLiteral(_) | TokenKind::NumberLiteral(_)
             )
         {
-            self.error_at_peek(message.to_string());
+            self.error_at_peek_with_help(message(), vec![help.to_string()]);
             return None;
         }
         let tok = self.advance();
@@ -4807,7 +5455,7 @@ impl<'a> Parser<'a> {
     fn reject_readonly_modifier(&mut self, span: Span) {
         self.error_at_with_help(
             span,
-            "`readonly` can only modify a property or index signature",
+            ts::readonly_modifier_misplaced(),
             vec!["remove `readonly`".to_string()],
         );
     }
@@ -4948,10 +5596,25 @@ impl<'a> Parser<'a> {
         ) {
             return Some(target);
         }
+        let destructures = matches!(
+            parse_arena_result(self.ast.try_expr(target), &mut self.fatal)?.kind,
+            ExprKind::ArrayLiteral { .. } | ExprKind::ObjectLiteral { .. }
+        );
         let error_span = parse_arena_result(self.ast.try_expr(written), &mut self.fatal)?.span;
+        if destructures {
+            self.error_at_with_help(
+                error_span,
+                "destructuring is supported only in declarations and parameters",
+                vec![
+                    "destructure into new names with `const`, or assign each variable on its own"
+                        .to_string(),
+                ],
+            );
+            return None;
+        }
         self.error_at_with_help(
             error_span,
-            "invalid assignment target",
+            ts::assignment_target_not_a_reference(),
             vec![
                 "assign to a variable, a field (`o.f = …`), or an element (`a[i] = …`)".to_string(),
             ],
@@ -4973,7 +5636,7 @@ impl<'a> Parser<'a> {
         let then_ = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::Colon) {
             self.error_at_peek_with_help(
-                "expected `:` to complete ternary expression",
+                ts::token_expected(":"),
                 vec!["const x = cond ? then : else;".to_string()],
             );
             return None;
@@ -5390,7 +6053,10 @@ impl<'a> Parser<'a> {
         let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
             let generics = self.parse_generic_param_list()?;
             if !matches!(self.peek().kind, TokenKind::LeftParen) {
-                self.error_at_peek("expected `(` after the type parameters of an arrow function");
+                self.error_at_peek_with_help(
+                    ts::token_expected("("),
+                    vec!["a generic arrow function is written `<T>(a: T): R => value`".to_string()],
+                );
                 return None;
             }
             generics
@@ -5421,7 +6087,10 @@ impl<'a> Parser<'a> {
                     self.parse_arrow_param_list()?
                 };
                 if !matches!(self.peek().kind, TokenKind::RightParen) {
-                    self.error_at_peek("expected `)`");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(")"),
+                        vec!["parameters are written `(a: A, b: B)`".to_string()],
+                    );
                     return None;
                 }
                 self.advance();
@@ -5438,13 +6107,24 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::Arrow) {
-            self.error_at_peek("expected `=>` in arrow function");
+            self.error_at_peek_with_help(
+                ts::token_expected("=>"),
+                vec![
+                    "an arrow function is written `(a: A, b: B): R => value`, or with a body \
+                     `(a: A) => { … }`"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         // Like TypeScript, the arrow still parses, so later errors keep their spans.
         if self.line_break_before_peek() {
             let arrow_span = self.peek().span;
-            self.error_at(arrow_span, "a line break is not allowed before `=>`");
+            self.error_at_with_help(
+                arrow_span,
+                ts::line_terminator_before_arrow(),
+                vec!["write `=>` on the line of the parameters' `)`".to_string()],
+            );
         }
         self.advance();
 
@@ -5492,7 +6172,12 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after `function`");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec![
+                    "a function expression is written `function (a: A, b: B): R { … }`".to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -5500,7 +6185,10 @@ impl<'a> Parser<'a> {
         let this_type = if matches!(self.peek().kind, TokenKind::This) {
             self.advance();
             if !matches!(self.peek().kind, TokenKind::Colon) {
-                self.error_at_peek("expected a type annotation after `this`");
+                self.error_at_peek_with_help(
+                    ts::parameter_implicitly_any("this", "any"),
+                    vec!["write its type: `this: T`".to_string()],
+                );
                 return None;
             }
             self.advance();
@@ -5508,7 +6196,14 @@ impl<'a> Parser<'a> {
             if matches!(self.peek().kind, TokenKind::Comma) {
                 self.advance();
             } else if !matches!(self.peek().kind, TokenKind::RightParen) {
-                self.error_at_peek("expected `,` or `)` after the `this` parameter");
+                self.error_at_peek_with_help(
+                    ts::token_expected(","),
+                    vec![
+                        "write `,` or `)` after the `this` parameter: `function (this: T, a: \
+                         A): R { … }`"
+                            .to_string(),
+                    ],
+                );
                 return None;
             }
             Some(ty)
@@ -5528,7 +6223,10 @@ impl<'a> Parser<'a> {
             params?
         };
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["parameters are written `(a: A, b: B)`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -5541,7 +6239,12 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{` to open the function body");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec![
+                    "a function has a body in braces: `function (a: A, b: B): R { … }`".to_string(),
+                ],
+            );
             return None;
         }
         let saved = self.class_member_body_depth;
@@ -5585,13 +6288,17 @@ impl<'a> Parser<'a> {
     /// so an enclosing class or function receiver cannot leak into the body.
     fn parse_outer_this_boundary<T>(
         &mut self,
+        function_declaration: bool,
         parse: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
         let saved = self.class_member_body_depth;
         self.class_member_body_depth = 0;
         let saved_function = self.function_expression_body_depth;
         self.function_expression_body_depth = 0;
+        let saved_declaration =
+            std::mem::replace(&mut self.in_function_declaration, function_declaration);
         let parsed = parse(self);
+        self.in_function_declaration = saved_declaration;
         self.class_member_body_depth = saved;
         self.function_expression_body_depth = saved_function;
         parsed
@@ -5622,11 +6329,18 @@ impl<'a> Parser<'a> {
                     (placeholder, Some(binding))
                 }
                 _ => {
-                    let name_tok = self.expect_binding_identifier(if rest {
-                        "expected identifier after `...`"
-                    } else {
-                        "expected parameter name"
-                    })?;
+                    let name_tok = self.expect_binding_identifier(
+                        if rest {
+                            ts::identifier_expected
+                        } else {
+                            ts::parameter_declaration_expected
+                        },
+                        if rest {
+                            "name the rest parameter after `...`: `...rest: T[]`"
+                        } else {
+                            "parameters are written `(a: A, b: B)`"
+                        },
+                    )?;
                     let name = self.ident_from_token(&name_tok);
                     (name, None)
                 }
@@ -5654,7 +6368,15 @@ impl<'a> Parser<'a> {
                 TokenKind::Comma => {
                     if rest {
                         let comma = self.advance();
-                        self.error_at(comma.span, "rest parameter must be the last parameter");
+                        self.error_at_with_help(
+                            comma.span,
+                            ts::rest_parameter_must_be_last(),
+                            vec![
+                                "move the rest parameter to the end of the list: it takes \
+                                 every argument that is left"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     self.advance();
@@ -5664,7 +6386,14 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightParen => break,
                 _ => {
-                    self.error_at_peek("expected `,` or `)`");
+                    self.error_at_peek_with_help(
+                        ts::token_expected(","),
+                        vec![
+                            "parameters are written `(a: A, b: B)`: write `,` between two and \
+                             `)` after the last"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
@@ -5756,24 +6485,20 @@ impl<'a> Parser<'a> {
                 // Later mixes in the same chain add nothing, so only the first is reported.
                 self.error_at_with_help(
                     op_span,
-                    "mixing `??` with `||` / `&&` requires parentheses",
+                    ts::operators_need_parentheses(logical_symbol(last), logical_symbol(op)),
                     vec![mixed_logical_help(last, op)],
                 );
             }
             if op == BinOp::Pow
-                && matches!(
-                    parse_arena_result(self.ast.try_expr(lhs), &mut self.fatal)?.kind,
-                    ExprKind::Unary { .. }
-                        | ExprKind::Typeof { .. }
-                        | ExprKind::Delete { .. }
-                        | ExprKind::Void { .. }
+                && let Some(operator) = unary_operator_text(
+                    &parse_arena_result(self.ast.try_expr(lhs), &mut self.fatal)?.kind,
                 )
             {
                 let error_span = parse_arena_result(self.ast.try_expr(lhs), &mut self.fatal)?.span;
                 self.error_at_with_help(
                     error_span,
-                    "an unparenthesized unary expression cannot be the left operand of `**`",
-                    vec!["choose the grouping explicitly: `(-x) ** 2` or `-(x ** 2)`".into()],
+                    ts::unary_before_exponentiation(operator),
+                    vec![unary_power_help(operator)],
                 );
                 return None;
             }
@@ -5854,7 +6579,10 @@ impl<'a> Parser<'a> {
             while matches!(self.peek().kind, TokenKind::Dot) {
                 self.advance();
                 if !matches!(self.peek().kind, TokenKind::Identifier) {
-                    self.error_at_peek("expected identifier after `.` in constructor name");
+                    self.error_at_peek_with_help(
+                        ts::identifier_expected(),
+                        vec!["a class of a namespace is named `ns.Name`".to_string()],
+                    );
                     return None;
                 }
                 let ident_tok = self.advance();
@@ -5899,7 +6627,12 @@ impl<'a> Parser<'a> {
                 self.parse_call_args()?
             };
             if !matches!(self.peek().kind, TokenKind::RightParen) {
-                self.error_at_peek("expected `)`");
+                self.error_at_peek_with_help(
+                    ts::token_expected(")"),
+                    vec![
+                        "arguments are written `new Name(a, b)`, with `,` between two".to_string(),
+                    ],
+                );
                 return None;
             }
             let close = self.advance();
@@ -5995,8 +6728,11 @@ impl<'a> Parser<'a> {
                             self.parse_chain_field_tail(true)?
                         }
                         _ => {
-                            self.error_at_peek(
-                                "expected field name, `(` for call, or `[` for index after `?.`",
+                            let forms = "after `?.`, write a field name, `(` for a call, or `[` for an \
+                                         index: `object?.name`, `f?.(a)`, `items?.[0]`";
+                            self.error_at_peek_with_help(
+                                ts::identifier_expected(),
+                                vec![forms.to_string()],
                             );
                             return None;
                         }
@@ -6113,7 +6849,10 @@ impl<'a> Parser<'a> {
             self.advance()
         } else {
             let what = if optional { "?." } else { "." };
-            self.error_at_peek(format!("expected field name after `{what}`"));
+            self.error_at_peek_with_help(
+                ts::identifier_expected(),
+                vec![format!("write a field name after `{what}`")],
+            );
             return None;
         };
         let name = self.ident_from_token(&name_tok);
@@ -6129,7 +6868,10 @@ impl<'a> Parser<'a> {
         let open = self.advance();
         let idx = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
-            self.error_at_peek("expected `]`");
+            self.error_at_peek_with_help(
+                ts::token_expected("]"),
+                vec!["an element is read as `items?.[index]`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6148,7 +6890,10 @@ impl<'a> Parser<'a> {
             self.parse_call_args()?
         };
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["arguments are written `name?.(a, b)`, with `,` between two".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6166,7 +6911,14 @@ impl<'a> Parser<'a> {
         let name_tok = if is_property_name(&self.peek().kind) {
             self.advance()
         } else {
-            self.error_at_peek("expected field name after `.`");
+            self.error_at_peek_with_help(
+                ts::identifier_expected(),
+                vec![
+                    "write a field name after `.`: `object.name`, or `object[key]` for a \
+                     computed one"
+                        .to_string(),
+                ],
+            );
             return None;
         };
         let name = self.ident_from_token(&name_tok);
@@ -6187,7 +6939,10 @@ impl<'a> Parser<'a> {
         self.advance();
         let index = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
-            self.error_at_peek("expected `]`");
+            self.error_at_peek_with_help(
+                ts::token_expected("]"),
+                vec!["an element is read as `items[index]`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6213,7 +6968,10 @@ impl<'a> Parser<'a> {
             self.parse_call_args()?
         };
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["arguments are written `name(a, b)`, with `,` between two".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6300,7 +7058,21 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::RightParen => return Some(args),
                 _ => {
-                    self.error_at_peek("expected `,` or `)`");
+                    // A `;` or the end of the source can only follow the whole call.
+                    let missing =
+                        if matches!(self.peek().kind, TokenKind::Semicolon | TokenKind::Eof) {
+                            ")"
+                        } else {
+                            ","
+                        };
+                    self.error_at_peek_with_help(
+                        ts::token_expected(missing),
+                        vec![
+                            "arguments are written `name(a, b)`: write `,` between two and `)` \
+                             after the last"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
@@ -6317,7 +7089,10 @@ impl<'a> Parser<'a> {
         let open = self.advance();
         let ty = self.parse_type_annotation()?;
         if !matches!(self.peek().kind, TokenKind::GreaterThan) {
-            self.error_at_peek("expected `>` to close a type assertion");
+            self.error_at_peek_with_help(
+                ts::token_expected(">"),
+                vec!["a type assertion is written `<T>value`, or `value as T`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -6363,7 +7138,10 @@ impl<'a> Parser<'a> {
                 | TokenKind::Identifier
                 | TokenKind::RegexLiteral { .. }
         ) {
-            self.error_at_peek("expected expression");
+            self.error_at_peek_with_help(
+                ts::expression_expected(),
+                vec!["a value belongs here: a literal, a name, a call or an operation".to_string()],
+            );
             return None;
         }
         let tok = self.advance();
@@ -6394,7 +7172,7 @@ impl<'a> Parser<'a> {
         if !is_this && self.class_member_body_depth == 0 {
             self.error_at_with_help(
                 span,
-                "`super` is only valid inside a class method or constructor body",
+                ts::super_outside_derived_member(),
                 vec![
                     "call `super(...)` in a subclass constructor or `super.method(...)` \
                      in a subclass method"
@@ -6406,11 +7184,15 @@ impl<'a> Parser<'a> {
             && self.class_member_body_depth == 0
             && self.function_expression_body_depth == 0
         {
-            ExprKind::ThisOutsideReceiver
+            ExprKind::ThisOutsideReceiver {
+                in_function_declaration: self.in_function_declaration,
+            }
         } else if is_this {
             ExprKind::This
         } else {
-            ExprKind::Super
+            ExprKind::Super {
+                names_member: matches!(self.peek().kind, TokenKind::Dot | TokenKind::LeftBracket),
+            }
         };
         parse_arena_result(self.ast.try_push_expr(Expr { kind, span }), &mut self.fatal)
     }
@@ -6458,7 +7240,14 @@ impl<'a> Parser<'a> {
                     );
                 }
                 _ => {
-                    self.error_at_peek("expected `}` to close template interpolation");
+                    self.error_at_peek_with_help(
+                        ts::token_expected("}"),
+                        vec![
+                            "a value in a template is written `` `text ${value} text` ``: \
+                             close each `${` with `}`"
+                                .to_string(),
+                        ],
+                    );
                     return None;
                 }
             }
@@ -6484,12 +7273,22 @@ impl<'a> Parser<'a> {
                     self.advance();
                     let key = self.parse_expression()?;
                     if !matches!(self.peek().kind, TokenKind::RightBracket) {
-                        self.error_at_peek("expected `]` after computed property key");
+                        self.error_at_peek_with_help(
+                            ts::token_expected("]"),
+                            vec!["a computed field is written `{ [key]: value }`".to_string()],
+                        );
                         return None;
                     }
                     self.advance();
                     if !matches!(self.peek().kind, TokenKind::Colon) {
-                        self.error_at_peek("expected `:` after computed property key; computed methods are not supported");
+                        self.error_at_peek_with_help(
+                            ts::token_expected(":"),
+                            vec![
+                                "a computed field is written `{ [key]: value }`; computed \
+                                 methods are not supported"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                     self.advance();
@@ -6506,11 +7305,11 @@ impl<'a> Parser<'a> {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: field.name.span,
-                            message: format!(
-                                "duplicate field `{}` in object literal",
+                            message: ts::duplicate_object_literal_property(),
+                            help: vec![format!(
+                                "remove one of the two `{}` fields",
                                 field.name.name
-                            ),
-                            help: vec![],
+                            )],
                             notes: vec![(existing.name.span, "first defined here".into())],
                         });
                         // Keep parsing so the user sees all duplicates at once.
@@ -6531,7 +7330,14 @@ impl<'a> Parser<'a> {
                     }
                     TokenKind::RightBrace => break,
                     _ => {
-                        self.error_at_peek("expected `,` or `}`");
+                        self.error_at_peek_with_help(
+                            ts::token_expected(","),
+                            vec![
+                                "an object is written `{ name: value, other: value }`: write \
+                                 `,` between two fields and `}` after the last"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                 }
@@ -6539,7 +7345,10 @@ impl<'a> Parser<'a> {
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBrace) {
-            self.error_at_peek("expected `}`");
+            self.error_at_peek_with_help(
+                ts::token_expected("}"),
+                vec!["an object literal ends with `}`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6569,7 +7378,13 @@ impl<'a> Parser<'a> {
                 (self.property_ident_from_token(&tok), false)
             }
             _ => {
-                self.error_at_peek("expected field name");
+                self.error_at_peek_with_help(
+                    ts::property_assignment_expected(),
+                    vec![
+                        "write a field of the object here: `name: value`, `name` or `...other`"
+                            .to_string(),
+                    ],
+                );
                 return None;
             }
         };
@@ -6597,7 +7412,14 @@ impl<'a> Parser<'a> {
                 )?;
                 return Some(ObjectLiteralField { name, value });
             }
-            self.error_at_peek("expected `:` after field name");
+            self.error_at_peek_with_help(
+                ts::token_expected(":"),
+                vec![
+                    "an object is written `{ name: value, other: value }`, with `:` before \
+                     each value"
+                        .to_string(),
+                ],
+            );
             return None;
         }
         self.advance();
@@ -6615,7 +7437,10 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
-            self.error_at_peek("expected `(` after the type parameters of a method");
+            self.error_at_peek_with_help(
+                ts::token_expected("("),
+                vec!["a method is written `name<T>(a: A): R { … }`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -6626,7 +7451,10 @@ impl<'a> Parser<'a> {
             self.parse_arrow_param_list()?
         };
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["parameters are written `(a: A, b: B)`".to_string()],
+            );
             return None;
         }
         self.advance();
@@ -6639,10 +7467,13 @@ impl<'a> Parser<'a> {
         };
 
         if !matches!(self.peek().kind, TokenKind::LeftBrace) {
-            self.error_at_peek("expected `{` to open the method body");
+            self.error_at_peek_with_help(
+                ts::token_expected("{"),
+                vec!["a method is written `name(a: A): R { … }`".to_string()],
+            );
             return None;
         }
-        let block = self.parse_outer_this_boundary(Self::parse_block)?;
+        let block = self.parse_outer_this_boundary(false, Self::parse_block)?;
         let end = parse_arena_result(self.ast.try_stmt(block), &mut self.fatal)?
             .span
             .end;
@@ -6690,7 +7521,14 @@ impl<'a> Parser<'a> {
                     }
                     TokenKind::RightBracket => break,
                     _ => {
-                        self.error_at_peek("expected `,` or `]`");
+                        self.error_at_peek_with_help(
+                            ts::token_expected(","),
+                            vec![
+                                "an array is written `[a, b]`: write `,` between two elements \
+                                 and `]` after the last"
+                                    .to_string(),
+                            ],
+                        );
                         return None;
                     }
                 }
@@ -6698,7 +7536,10 @@ impl<'a> Parser<'a> {
         }
 
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
-            self.error_at_peek("expected `]`");
+            self.error_at_peek_with_help(
+                ts::token_expected("]"),
+                vec!["an array ends with `]`: `[a, b]`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6716,7 +7557,10 @@ impl<'a> Parser<'a> {
         let open = self.advance();
         let inner = self.parse_expression()?;
         if !matches!(self.peek().kind, TokenKind::RightParen) {
-            self.error_at_peek("expected `)`");
+            self.error_at_peek_with_help(
+                ts::token_expected(")"),
+                vec!["each `(` is closed by a `)`".to_string()],
+            );
             return None;
         }
         let close = self.advance();
@@ -6931,14 +7775,18 @@ impl<'a> Parser<'a> {
                 continue;
             };
             for span in params {
-                self.error_at(
+                self.error_at_with_help(
                     span,
-                    "this parameter is not allowed with a `\"use strict\"` directive",
+                    ts::parameter_not_allowed_with_use_strict(),
+                    vec![
+                        "remove the `\"use strict\"` directive: Submilli code is always strict"
+                            .to_string(),
+                    ],
                 );
             }
             self.error_at_with_help(
                 directive,
-                "a `\"use strict\"` directive can't be used with a parameter list that has defaults, patterns, or a rest parameter",
+                ts::use_strict_with_non_simple_parameters(),
                 vec!["remove the directive; Submilli code is always strict".into()],
             );
         }
@@ -7376,17 +8224,44 @@ fn mixed_logical(prev: BinOp, next: BinOp) -> bool {
     (prev_logical && next_nullish) || (prev_nullish && next_logical)
 }
 
+/// A logical operator as written. Called only for `||`, `&&` and `??`.
+fn logical_symbol(op: BinOp) -> &'static str {
+    match op {
+        BinOp::And => "&&",
+        BinOp::NullishCoalesce => "??",
+        _ => "||",
+    }
+}
+
 /// Spells out both groupings in the order the operators were written. Called
 /// only for pairs `mixed_logical` accepts, so the non-`??` operator is `||` or `&&`.
 fn mixed_logical_help(prev: BinOp, next: BinOp) -> String {
-    let symbol = |op: BinOp| if op == BinOp::And { "&&" } else { "||" };
-    let (first, second) = if prev == BinOp::NullishCoalesce {
-        ("??", symbol(next))
-    } else {
-        (symbol(prev), "??")
-    };
+    let (first, second) = (logical_symbol(prev), logical_symbol(next));
     format!(
         "add parentheses to choose the grouping: `(a {first} b) {second} c` or `a {first} (b {second} c)`"
+    )
+}
+
+/// The operator of a prefix unary expression, as written.
+fn unary_operator_text(kind: &ExprKind) -> Option<&'static str> {
+    Some(match kind {
+        ExprKind::Unary { op: UnOp::Not, .. } => "!",
+        ExprKind::Unary {
+            op: UnOp::BitNot, ..
+        } => "~",
+        ExprKind::Unary { op: UnOp::Neg, .. } => "-",
+        ExprKind::Unary { op: UnOp::Pos, .. } => "+",
+        ExprKind::Typeof { .. } => "typeof",
+        ExprKind::Delete { .. } => "delete",
+        ExprKind::Void { .. } => "void",
+        _ => return None,
+    })
+}
+
+fn unary_power_help(operator: &str) -> String {
+    let gap = if operator.len() > 1 { " " } else { "" };
+    format!(
+        "choose the grouping explicitly: `({operator}{gap}x) ** 2` or `{operator}{gap}(x ** 2)`"
     )
 }
 
@@ -7675,7 +8550,7 @@ mod tests {
                 let diagnostic = diagnostics.first().expect("a pattern is invalid in for…in");
                 assert_eq!(
                     diagnostic.message,
-                    "the left-hand side of `for…in` cannot be a destructuring pattern",
+                    "The left-hand side of a 'for...in' statement cannot be a destructuring pattern.",
                     "{source}: {diagnostics:?}"
                 );
                 assert_eq!(
@@ -7692,7 +8567,7 @@ mod tests {
                 assert!(
                     !diagnostics
                         .iter()
-                        .any(|d| d.message.contains("initializer"))
+                        .any(|d| d.message.contains("must be initialized"))
                 );
             }
         }
@@ -7721,7 +8596,7 @@ mod tests {
             assert_eq!(diagnostics.len(), 5, "{source}: {diagnostics:?}");
             assert!(
                 diagnostics.iter().all(|d| d.message
-                    == "the left-hand side of `for…in` cannot be a destructuring pattern")
+                    == "The left-hand side of a 'for...in' statement cannot be a destructuring pattern.")
             );
             let main = ast.try_stmt(ast.top_level[0]).unwrap();
             let StmtKind::Function { body, .. } = main.kind else {
@@ -7908,6 +8783,7 @@ mod tests {
             block_depth: 0,
             class_member_body_depth: 0,
             function_expression_body_depth: 0,
+            in_function_declaration: false,
             recursion_depth: 0,
             recursion_limit_span: None,
             resume_at_next_member: false,
@@ -8058,7 +8934,7 @@ mod tests {
     fn parse_single_non_expression_token_errors() {
         let (ast, diags) = parse_str("}");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected expression");
+        assert_eq!(diags[0].message, "Expression expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -8067,7 +8943,7 @@ mod tests {
         let (ast, diags) = parse_str("} } } x;");
         assert_eq!(diags.len(), 3);
         for d in &diags {
-            assert_eq!(d.message, "expected expression");
+            assert_eq!(d.message, "Expression expected.");
         }
         assert_eq!(ast.top_level.len(), 1);
     }
@@ -8119,7 +8995,7 @@ mod tests {
     fn driver_makes_progress_past_unmatched_brace() {
         let (ast, diags) = parse_str("} x;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected expression");
+        assert_eq!(diags[0].message, "Expression expected.");
         assert_eq!(ast.top_level.len(), 1);
     }
 
@@ -8209,7 +9085,7 @@ mod tests {
         assert_eq!(diags.len(), 1, "{diags:#?}");
         assert_eq!(
             diags[0].message,
-            "`default` is a reserved keyword and can't be used as a name"
+            "Identifier expected. 'default' is a reserved word that cannot be used here."
         );
         assert!(
             diags[0]
@@ -8244,7 +9120,7 @@ mod tests {
             assert!(
                 diags
                     .iter()
-                    .any(|d| d.message == format!("`{word}` can't name a binding in strict mode")),
+                    .any(|d| d.message.starts_with(&format!("Invalid use of '{word}'."))),
                 "{source}: {diags:#?}"
             );
         }
@@ -8271,7 +9147,7 @@ mod tests {
         assert_eq!(diags.len(), 1, "{diags:#?}");
         assert_eq!(
             diags[0].message,
-            "`default` is a reserved keyword and can't be used as a name"
+            "Identifier expected. 'default' is a reserved word that cannot be used here."
         );
         assert!(
             diags[0]
@@ -8327,9 +9203,7 @@ mod tests {
 
         let (_ast, diags) = parse_str("type X;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message == "expected `=` after type alias name"),
+            diags.iter().any(|d| d.message == "'=' expected."),
             "bare `type X` should commit to the alias diagnostic, got: {diags:#?}"
         );
     }
@@ -8348,7 +9222,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message == "expected a declaration after `export`"),
+                .any(|d| d.message == "Declaration or statement expected."),
             "`export type = 5` must not become an exported assignment, got: {diags:#?}"
         );
     }
@@ -8398,7 +9272,7 @@ mod tests {
     fn missing_semicolon_after_expression() {
         let (ast, diags) = parse_str("42 43");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected `;` after expression");
+        assert_eq!(diags[0].message, "';' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -8406,7 +9280,7 @@ mod tests {
     fn empty_paren_diagnoses() {
         let (ast, diags) = parse_str("();");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected expression");
+        assert_eq!(diags[0].message, "Expression expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -8414,7 +9288,7 @@ mod tests {
     fn unterminated_paren_diagnoses() {
         let (ast, diags) = parse_str("(x;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected `)`");
+        assert_eq!(diags[0].message, "')' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -8605,7 +9479,7 @@ mod tests {
     fn binary_missing_rhs_diagnoses() {
         let (ast, diags) = parse_str("a +;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected expression");
+        assert_eq!(diags[0].message, "Expression expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -9181,7 +10055,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "`const` declaration requires an initializer"
+            "'const' declarations must be initialized."
         );
         assert!(ast.top_level.is_empty());
     }
@@ -9236,9 +10110,7 @@ mod tests {
     fn parse_const_object_pattern_keyword_shorthand_rejected() {
         let (_ast, diags) = parse_str("const { default } = obj;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message == "expected `:` after keyword field name in object pattern"),
+            diags.iter().any(|d| d.message == "':' expected."),
             "expected keyword-shorthand diagnostic, got: {diags:?}"
         );
     }
@@ -9425,9 +10297,9 @@ mod tests {
     fn parse_destructure_rest_not_last_rejected() {
         let (_ast, diags) = parse_str("const { ...rest, a } = obj;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("rest element must be the last element")),
+            diags.iter().any(|d| d
+                .message
+                .contains("A rest element must be last in a destructuring pattern.")),
             "expected rest-not-last diagnostic, got: {diags:?}",
         );
     }
@@ -9478,9 +10350,7 @@ mod tests {
     fn parse_ternary_missing_colon_diagnoses() {
         let (_, diags) = parse_str("const x: number = a ? 1;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `:` to complete ternary")),
+            diags.iter().any(|d| d.message.contains("':' expected.")),
             "expected colon diagnostic, got: {diags:?}",
         );
     }
@@ -9591,9 +10461,9 @@ mod tests {
     fn parse_nullish_mixed_with_or_rejected() {
         let (_, diags) = parse_str("const x: number = a || b ?? c;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("mixing `??` with `||` / `&&`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("'||' and '??' operations cannot be mixed without parentheses.")),
             "expected mixing diagnostic, got: {diags:?}",
         );
     }
@@ -9602,9 +10472,9 @@ mod tests {
     fn parse_nullish_mixed_with_and_rejected() {
         let (_, diags) = parse_str("const x: number = a && b ?? c;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("mixing `??` with `||` / `&&`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("'&&' and '??' operations cannot be mixed without parentheses.")),
             "expected mixing diagnostic, got: {diags:?}",
         );
     }
@@ -9633,7 +10503,9 @@ mod tests {
             let (_, diags) = parse_str(source);
             assert_eq!(diags.len(), 1, "diags for {source:?}: {diags:?}");
             assert!(
-                diags[0].message.contains("mixing `??` with `||` / `&&`"),
+                diags[0]
+                    .message
+                    .ends_with("operations cannot be mixed without parentheses."),
                 "message for {source:?}: {diags:?}",
             );
             assert!(
@@ -9795,7 +10667,7 @@ mod tests {
     fn missing_identifier_after_let_diagnoses() {
         let (ast, diags) = parse_str("let = 1;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected identifier after `let`/`const`");
+        assert_eq!(diags[0].message, "Variable declaration expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -9803,7 +10675,7 @@ mod tests {
     fn missing_type_after_colon_diagnoses() {
         let (ast, diags) = parse_str("let x: = 1;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected type");
+        assert_eq!(diags[0].message, "Type expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -9811,7 +10683,7 @@ mod tests {
     fn missing_semicolon_after_declaration_diagnoses() {
         let (ast, diags) = parse_str("let x = 1 y;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected `;` after declaration");
+        assert_eq!(diags[0].message, "';' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -10104,7 +10976,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("empty generic parameter list")),
+                .any(|d| d.message.contains("Type parameter list cannot be empty.")),
             "expected empty-generic-list diagnostic, got: {diags:?}",
         );
     }
@@ -10311,10 +11183,7 @@ mod tests {
         let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(
             messages,
-            [
-                "expected `:` and return type",
-                "expected `}` to close class"
-            ],
+            ["expected `:` and return type", "'}' expected."],
             "{diags:?}"
         );
         assert_eq!(ast.top_level.len(), 1, "`main` is still declared");
@@ -10336,10 +11205,7 @@ mod tests {
             let (ast, diags) = parse_str(&source);
             let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
             let expected_async = next.starts_with("async");
-            let mut expected = vec![
-                "expected `:` and return type",
-                "expected `}` to close class",
-            ];
+            let mut expected = vec!["expected `:` and return type", "'}' expected."];
             if expected_async {
                 expected.push("`async` functions are not supported");
             }
@@ -10446,12 +11312,12 @@ mod tests {
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert_eq!(
             diags[0].message,
-            "`const` declaration requires an initializer"
+            "'const' declarations must be initialized."
         );
         assert_eq!(diags[0].span.start, 14, "{diags:?}");
         let (_ast, diags) = parse_str("let a = 1, ;");
         assert_eq!(
-            diags[0].message, "expected identifier after `let`/`const`",
+            diags[0].message, "Variable declaration expected.",
             "{diags:?}"
         );
     }
@@ -10532,7 +11398,10 @@ mod tests {
     fn function_missing_param_type_diagnoses() {
         let (ast, diags) = parse_str("function f(a): void { }");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "parameter requires a type annotation");
+        assert_eq!(
+            diags[0].message,
+            "Parameter 'a' implicitly has an 'any' type."
+        );
         assert!(ast.top_level.is_empty());
     }
 
@@ -10540,7 +11409,7 @@ mod tests {
     fn function_missing_name_diagnoses() {
         let (ast, diags) = parse_str("function (x: number): void { }");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected function name");
+        assert_eq!(diags[0].message, "Identifier expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -10558,7 +11427,7 @@ mod tests {
     fn function_missing_open_brace_diagnoses() {
         let (ast, diags) = parse_str("function f(): void");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected `{`");
+        assert_eq!(diags[0].message, "'{' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -10602,7 +11471,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("rest parameter must be the last parameter")),
+                .contains("A rest parameter must be last in a parameter list.")),
             "expected 'must be last' diagnostic, got {diags:?}",
         );
     }
@@ -10613,7 +11482,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("rest parameter cannot have a default value")),
+                .contains("A rest parameter cannot have an initializer.")),
             "expected default-rejection diagnostic, got {diags:?}",
         );
     }
@@ -10624,7 +11493,7 @@ mod tests {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("rest parameter requires a type annotation")),
+                .contains("Rest parameter 'xs' implicitly has an 'any[]' type.")),
             "expected missing-annotation diagnostic, got {diags:?}",
         );
     }
@@ -10644,9 +11513,9 @@ mod tests {
     fn rest_param_in_function_type_with_non_array_rejected() {
         let (_, diags) = parse_str("let f: (...xs: number) => void = () => {};");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("rest parameter type must be an array")),
+            diags.iter().any(|d| d
+                .message
+                .contains("A rest parameter must be of an array type.")),
             "expected non-array-type diagnostic, got {diags:?}",
         );
     }
@@ -10789,7 +11658,7 @@ mod tests {
     fn unclosed_call_diagnoses() {
         let (ast, diags) = parse_str("f(1, 2");
         assert!(!diags.is_empty());
-        assert!(diags[0].message == "expected `,` or `)`" || diags[0].message == "expected `)`");
+        assert_eq!(diags[0].message, "')' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -10993,14 +11862,20 @@ mod tests {
     #[test]
     fn parse_if_with_empty_body_is_an_error() {
         let (_ast, diags) = parse_str("if (a);");
-        assert_eq!(diags[0].message, "`if` has an empty body");
+        assert_eq!(
+            diags[0].message,
+            "The body of an 'if' statement cannot be the empty statement."
+        );
     }
 
     #[test]
     fn parse_empty_branch_body_reports_once() {
         let (_ast, diags) = parse_str("if (a) ; else b();");
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(diags[0].message, "`if` has an empty body");
+        assert_eq!(
+            diags[0].message,
+            "The body of an 'if' statement cannot be the empty statement."
+        );
         let (_ast, diags) = parse_str("if (a) b(); else ;");
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert_eq!(diags[0].message, "`else` has an empty body");
@@ -11010,8 +11885,8 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "`if` has an empty body",
-                "`if` has an empty body",
+                "The body of an 'if' statement cannot be the empty statement.",
+                "The body of an 'if' statement cannot be the empty statement.",
                 "`else` has an empty body"
             ]
         );
@@ -11052,7 +11927,7 @@ mod tests {
     fn if_missing_open_paren_diagnoses() {
         let (ast, diags) = parse_str("if a { }");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected `(`");
+        assert_eq!(diags[0].message, "'(' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -11060,7 +11935,7 @@ mod tests {
     fn if_missing_close_paren_diagnoses() {
         let (ast, diags) = parse_str("if (a { }");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected `)`");
+        assert_eq!(diags[0].message, "')' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -11122,7 +11997,7 @@ mod tests {
     fn while_missing_paren_diagnoses() {
         let (ast, diags) = parse_str("while a { }");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected `(`");
+        assert_eq!(diags[0].message, "'(' expected.");
         assert!(ast.top_level.is_empty());
     }
 
@@ -11295,7 +12170,7 @@ mod tests {
     fn return_missing_semicolon_diagnoses() {
         let (_, diags) = parse_str("function f(): number { return x x; }");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected `;` after return");
+        assert_eq!(diags[0].message, "';' expected.");
     }
 
     #[test]
@@ -11481,9 +12356,7 @@ mod tests {
     fn parse_object_literal_string_key_shorthand_rejected() {
         let (_ast, diags) = parse_str(r#"let p = { "x" };"#);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `:` after field name")),
+            diags.iter().any(|d| d.message.contains("':' expected.")),
             "string-key shorthand should be rejected: {diags:?}"
         );
     }
@@ -11502,7 +12375,10 @@ mod tests {
     fn parse_object_literal_duplicate_key_diagnoses() {
         let (_, diags) = parse_str("let p = { x: 1, x: 2 };");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "duplicate field `x` in object literal");
+        assert_eq!(
+            diags[0].message,
+            "An object literal cannot have multiple properties with the same name."
+        );
     }
 
     #[test]
@@ -11729,7 +12605,7 @@ mod tests {
     fn field_access_missing_name_diagnoses() {
         let (_, diags) = parse_str("a.;");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected field name after `.`");
+        assert_eq!(diags[0].message, "Identifier expected.");
     }
 
     #[test]
@@ -11825,7 +12701,7 @@ mod tests {
     fn parse_postfix_terminates_chain() {
         let (_, diags) = parse_str("x++.y;");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected `;` after expression");
+        assert_eq!(diags[0].message, "';' expected.");
     }
 
     #[test]
@@ -11889,7 +12765,7 @@ mod tests {
     fn index_access_missing_close_bracket_diagnoses() {
         let (_, diags) = parse_str("a[1;");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected `]`");
+        assert_eq!(diags[0].message, "']' expected.");
     }
 
     #[test]
@@ -11970,7 +12846,7 @@ mod tests {
             .map(|d| {
                 assert_eq!(
                     d.message,
-                    "`readonly` can only modify a property or index signature"
+                    "'readonly' modifier can only appear on a property declaration or index signature."
                 );
                 source[..d.span.start as usize].matches('\n').count() + 1
             })
@@ -12564,7 +13440,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("empty generic argument list")),
+                .any(|d| d.message.contains("Type argument list cannot be empty.")),
             "expected empty-generic-args diagnostic, got: {diags:?}"
         );
     }
@@ -12579,9 +13455,7 @@ mod tests {
     fn parse_generic_missing_close_diagnoses() {
         let (_ast, diags) = parse_str("let x: Foo<number = null;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `,` or `>`")),
+            diags.iter().any(|d| d.message.contains("'>' expected.")),
             "expected unterminated-generic diagnostic, got: {diags:?}"
         );
     }
@@ -12647,9 +13521,9 @@ mod tests {
     fn parse_qualified_trailing_dot_diagnoses() {
         let (_ast, diags) = parse_str("let x: Foo. = null;");
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("expected identifier after `.` in type name")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("Identifier expected.")),
             "expected dotted-name diagnostic, got: {diags:?}"
         );
     }
@@ -12799,7 +13673,7 @@ mod tests {
     fn parse_union_trailing_pipe_diagnoses() {
         let (_, diags) = parse_str("let x: number | = null;");
         assert!(!diags.is_empty());
-        assert_eq!(diags[0].message, "expected type");
+        assert_eq!(diags[0].message, "Type expected.");
     }
 
     #[test]
@@ -12816,7 +13690,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message == "duplicate field `x` in object type"),
+                .any(|d| d.message == "Duplicate identifier 'x'."),
             "expected duplicate-field diagnostic, got: {diags:?}"
         );
     }
@@ -12985,7 +13859,9 @@ mod tests {
         assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         assert!((0..ast.exprs_len()).any(|index| matches!(
             ast.try_expr(crate::ExprId(index as u32)).unwrap().kind,
-            ExprKind::ThisOutsideReceiver
+            ExprKind::ThisOutsideReceiver {
+                in_function_declaration: false
+            }
         )));
     }
 
@@ -13163,8 +14039,10 @@ mod tests {
     fn function_decl_param_still_requires_annotation() {
         let (_ast, diags) = parse_str("function f(x): number { return x; }");
         assert!(
-            diags.iter().any(|d| d.message.contains("type annotation")),
-            "expected `parameter requires a type annotation` diagnostic, got {diags:?}",
+            diags
+                .iter()
+                .any(|d| d.message == "Parameter 'x' implicitly has an 'any' type."),
+            "expected an implicit `any` diagnostic, got {diags:?}",
         );
     }
 
@@ -13258,9 +14136,7 @@ mod tests {
     fn parse_wildcard_namespace_import_without_as_rejected() {
         let (_ast, diags) = parse_str("import * from \"submilli:uuid\";");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `as <name>`")),
+            diags.iter().any(|d| d.message.contains("'as' expected.")),
             "expected missing-as diagnostic, got: {diags:?}",
         );
     }
@@ -13310,9 +14186,9 @@ mod tests {
         let (_ast, diags) =
             parse_str("function main(): void { import { v4 } from \"submilli:uuid\"; }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("must appear at the top of the file")),
+            diags.iter().any(|d| d.message.contains(
+                "An import declaration can only be used at the top level of a namespace or module."
+            )),
             "expected top-level diagnostic, got: {diags:?}",
         );
     }
@@ -13321,7 +14197,7 @@ mod tests {
     fn parse_missing_from_rejected() {
         let (_ast, diags) = parse_str("import { v4 } \"submilli:uuid\";");
         assert!(
-            diags.iter().any(|d| d.message.contains("expected `from`")),
+            diags.iter().any(|d| d.message.contains("'from' expected.")),
             "expected missing-from diagnostic, got: {diags:?}",
         );
     }
@@ -13332,7 +14208,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("expected module specifier")),
+                .any(|d| d.message.contains("String literal expected.")),
             "expected missing-module diagnostic, got: {diags:?}",
         );
     }
@@ -13378,7 +14254,7 @@ mod tests {
             "expected focused export-default diagnostic, got: {diags:?}",
         );
         assert!(
-            !diags.iter().any(|d| d.message.contains("expected `;`")),
+            !diags.iter().any(|d| d.message == "';' expected."),
             "the spurious missing-semicolon error must be gone: {diags:?}",
         );
     }
@@ -13423,7 +14299,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("must appear at the top of the file")),
+                .any(|d| d.message.contains("Modifiers cannot appear here.")),
             "expected top-level diagnostic, got: {diags:?}",
         );
     }
@@ -13485,9 +14361,9 @@ mod tests {
     fn parse_new_with_trailing_dot_diagnoses() {
         let (_ast, diags) = parse_str("new Foo.;");
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("expected identifier after `.` in constructor name")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("Identifier expected.")),
             "expected trailing-dot diagnostic, got: {diags:?}",
         );
     }
@@ -13496,9 +14372,7 @@ mod tests {
     fn throw_without_expression_diagnoses() {
         let (_ast, diags) = parse_str("throw;");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message == "expected expression after `throw`"),
+            diags.iter().any(|d| d.message == "Expression expected."),
             "expected bare-throw diagnostic, got: {diags:?}",
         );
     }
@@ -13572,7 +14446,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message == "try requires at least one of `catch` or `finally`"),
+                .any(|d| d.message == "'catch' or 'finally' expected."),
             "expected bare-try diagnostic, got: {diags:?}",
         );
     }
@@ -13634,9 +14508,7 @@ mod tests {
     fn catch_missing_open_paren_diagnoses() {
         let (_ast, diags) = parse_str("try { } catch e: Error) { }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message == "expected `(` after `catch`"),
+            diags.iter().any(|d| d.message == "'(' expected."),
             "expected open-paren diagnostic, got: {diags:?}",
         );
     }
@@ -13830,7 +14702,7 @@ class Dog extends Animal {
             let (_ast, diags) = parse_str(source);
             let diag = diags
                 .iter()
-                .find(|d| d.message.contains("must declare exactly one parameter"))
+                .find(|d| d.message.contains("must have exactly one parameter"))
                 .unwrap_or_else(|| panic!("no diagnostic for {source}"));
             let reported = &source[diag.span.start as usize..diag.span.end as usize];
             assert_eq!(reported, expected, "{source}");
@@ -13841,7 +14713,7 @@ class Dog extends Animal {
     fn unterminated_object_type_expects_closing_brace() {
         let (_ast, diags) = parse_str("let p: { a: number\n");
         assert!(
-            diags.iter().any(|d| d.message == "expected `}`"),
+            diags.iter().any(|d| d.message == "'}' expected."),
             "{diags:?}"
         );
     }
@@ -13852,7 +14724,7 @@ class Dog extends Animal {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("at most one visibility modifier")),
+                .any(|d| d.message.contains("Accessibility modifier already seen.")),
             "got: {diags:?}",
         );
     }
@@ -13863,7 +14735,7 @@ class Dog extends Animal {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate `readonly`")),
+                .any(|d| d.message.contains("'readonly' modifier already seen.")),
             "got: {diags:?}",
         );
     }
@@ -13954,9 +14826,9 @@ class Dog extends Animal {
     fn visibility_after_static_diagnoses() {
         let (_ast, diags) = parse_str("class C { static private f(): void {} }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("`private` must come before `static`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("'private' modifier must precede 'static' modifier.")),
             "got: {diags:?}",
         );
     }
@@ -13967,7 +14839,7 @@ class Dog extends Animal {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate `static` modifier")),
+                .any(|d| d.message.contains("'static' modifier already seen.")),
             "got: {diags:?}",
         );
     }
@@ -13987,9 +14859,9 @@ class Dog extends Animal {
     fn static_constructor_is_rejected() {
         let (_ast, diags) = parse_str("class C { static constructor() {} }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("a constructor cannot be `static`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("'static' modifier cannot appear on a constructor declaration.")),
             "got: {diags:?}",
         );
     }
@@ -14195,8 +15067,8 @@ class Dog extends Animal {
                 "function g(): void { switch (1) { case 1 } }\nclass C {}\nfunction main() { return \"x\"; }\n"
             ),
             [
-                "expected `:` after `case` label",
-                "expected expression",
+                "':' expected.",
+                "Expression expected.",
                 "expected `:` and return type"
             ]
         );
@@ -14289,7 +15161,7 @@ class Dog extends Animal {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("parameter properties are only allowed in a constructor")),
+                .contains("A parameter property is only allowed in a constructor implementation.")),
             "got: {diags:?}",
         );
     }
@@ -14300,7 +15172,7 @@ class Dog extends Animal {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("constructor cannot declare a return type")),
+                .contains("Type annotation cannot appear on a constructor declaration.")),
             "got: {diags:?}",
         );
     }
@@ -14328,7 +15200,7 @@ class Dog extends Animal {
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("`super` is only valid inside a class method or constructor body")),
+                .contains("'super' can only be referenced in members of derived classes or object literal expressions.")),
             "got: {diags:?}",
         );
     }
@@ -14494,7 +15366,7 @@ class Dog extends Animal {
             assert!(
                 !ast.source_expressions()
                     .iter()
-                    .any(|expr| matches!(expr.kind, ExprKind::ThisOutsideReceiver))
+                    .any(|expr| matches!(expr.kind, ExprKind::ThisOutsideReceiver { .. }))
             );
         }
     }

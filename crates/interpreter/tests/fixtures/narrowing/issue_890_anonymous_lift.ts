@@ -1,7 +1,8 @@
 // expect-error-count: 3
-// expect-error: expected 1 argument(s), got 0
-// expect-error: this value is a type guard
-// expect-error: rendering above is lossy
+// expect-error: Expected 1 arguments, but got 0.
+// expect-help: (arg0: number | string) => boolean
+// expect-help: this value is a type guard
+// expect-help: rendering above is lossy
 function isNum(x: number | string): x is number { return typeof x === "number"; }
 function main(): void {
   const alias = isNum;

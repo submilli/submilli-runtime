@@ -178,7 +178,7 @@ An example that names a function the Package doesn't have fails the run,
 with the line in the readme:
 
 ```text
-error: package `@pied-piper/billing` does not export `refund`
+error: Module '"@pied-piper/billing"' has no exported member 'refund'.
   --> packages/billing/docs/readme.md:28:10
    |
 28 | import { refund } from "@pied-piper/billing";

@@ -1,6 +1,7 @@
-// expect-error: cannot read field `length` on `string | null`: the receiver can be `null`
-// expect-error: refused because a closure body reassigns `x`
-// expect-error: stability rule 5
+// expect-error: 'x' is possibly 'null'.
+// expect-help: cannot read field `length` on `string | null`: the receiver can be `null`
+// expect-help: refused because a closure body reassigns `x`
+// expect-help: stability rule 5
 
 function broken(): number {
   let x: string | null = "hi";

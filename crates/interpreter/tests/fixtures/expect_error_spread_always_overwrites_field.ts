@@ -2,8 +2,8 @@
 // overwrites it whatever its value, as tsc reports (TS2783). A spread field
 // that may be absent, because it is optional or one alternative lacks it, keeps
 // the earlier value in place and is fine.
-// expect-error: `a` is specified more than once, so this value is always overwritten
-// expect-error: `b` is specified more than once, so this value is always overwritten
+// expect-error: 'a' is specified more than once, so this usage will be overwritten.
+// expect-error: 'b' is specified more than once, so this usage will be overwritten.
 // expect-error-count: 2
 type Point = {
   a: number;

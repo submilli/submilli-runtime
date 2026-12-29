@@ -1,10 +1,13 @@
-// expect-error: cannot assign to readonly field
-// expect-error: cannot assign to read-only accessor
-// expect-error: postfix `++` is not supported on accessor property
-// expect-error: `extra` on `Box` is optional; `+=` requires a field that is never `undefined`
-// expect-error: `slack` on `Box` is nullable; `+=` requires a field that is never `null`
-// expect-error: write the assignment out: `if (b.slack !== null) { b.slack = b.slack + …; }`
-// expect-error: cannot assign to static readonly field
+// expect-error: Cannot assign to 'value' because it is a read-only property.
+// expect-help: cannot assign to readonly field
+// expect-error: Cannot assign to 'doubled' because it is a read-only property.
+// expect-help: cannot assign to read-only accessor
+// expect-error: postfix `++` is not supported on accessor property `doubled`
+// expect-error: 'b.extra' is possibly 'undefined'.
+// expect-error: 'b.slack' is possibly 'null'.
+// expect-help: write the assignment out: `if (b.slack !== null) { b.slack = b.slack + …; }`
+// expect-error: Cannot assign to 'origin' because it is a read-only property.
+// expect-help: cannot assign to static readonly field
 class Box {
   readonly value: number = 1;
   static readonly origin: number = 0;

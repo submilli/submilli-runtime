@@ -1,4 +1,4 @@
-// expect-error: unknown type `NotAType`
+// expect-error: Cannot find name 'NotAType'.
 
 type Bad = NotAType;
 

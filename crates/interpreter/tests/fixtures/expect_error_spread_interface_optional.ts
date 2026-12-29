@@ -1,4 +1,4 @@
-// expect-error: expected `string`, got `string | undefined`
+// expect-error: Type 'string | undefined' is not assignable to type 'string'.
 interface Profile {
   name?: string;
 }

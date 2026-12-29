@@ -1,4 +1,4 @@
-// expect-error: expected `Other<
+// expect-error: Type 'Box<Box<Box<Box<Box<number>>>>>' is not assignable to type 'Other<Other<Other<Other<Other<string>>>>>'.
 interface Box<X> { value: X }
 interface Other<X> { value: X }
 function main(): void {

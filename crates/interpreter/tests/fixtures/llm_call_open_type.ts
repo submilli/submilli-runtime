@@ -3,7 +3,7 @@
 // `T` cannot be forwarded the same way: its descriptor is assembled here,
 // where `T` is unknown, so it has no JSON Schema to send. The error says to
 // forward the parameter itself and let the caller name the whole type.
-// expect-error: `llm.call<T[]>` cannot send a JSON Schema
+// expect-error: `llm.call<T[]>` cannot send a JSON Schema: `T[]` is built from a type parameter, and its schema would only be known where the parameter is
 import llm from "submilli:llm";
 
 function classifyMany<T>(prompt: string): llm.Completion<T[]> {

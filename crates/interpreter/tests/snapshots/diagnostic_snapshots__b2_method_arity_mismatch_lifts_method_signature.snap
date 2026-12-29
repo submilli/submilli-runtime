@@ -2,7 +2,7 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_inside_main(\"  let xs: number[] = [1, 2, 3];\\n  xs.includes();\")"
 ---
-error: method `includes` expects 1-2 argument(s), got 0
+error: Expected 1-2 arguments, but got 0.
  --> test.subm:3:3
   |
 2 |   let xs: number[] = [1, 2, 3];

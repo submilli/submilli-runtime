@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `number | null`
+// expect-error: Type 'number | null' is not assignable to type 'number'.
 // A call in the condition invalidates the earlier null guard before the setter argument.
 import { Box } from "@test/live";
 let current: number | null = 3;

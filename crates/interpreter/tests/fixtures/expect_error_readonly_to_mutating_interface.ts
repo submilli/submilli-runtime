@@ -1,7 +1,8 @@
 // expect-error-count: 3
-// expect-error: expected `Settable`, got `ReadonlyMap<string, number>`
-// expect-error: expected `InheritsSet`, got `ReadonlyMap<string, number>`
-// expect-error: cannot call `set` on `ReadonlyMap<string, number>`
+// expect-error: Type 'ReadonlyMap<string, number>' is not assignable to type 'Settable'.
+// expect-error: Type 'ReadonlyMap<string, number>' is not assignable to type 'InheritsSet'.
+// expect-error: Property 'set' does not exist on type 'ReadonlyMap<string, number>'.
+// expect-help: cannot call `set` on `ReadonlyMap<string, number>`
 // A readonly view does not satisfy an interface that requires one of the
 // mutating methods it leaves out, inherited or not, while a mutable map does and
 // an optional mutator is fine. A union with a readonly member refuses the

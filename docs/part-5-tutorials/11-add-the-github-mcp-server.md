@@ -230,7 +230,8 @@ submilli server run-code issues.ts --blueprint tracker
 
 ```text
 warning: @mcp/github: server unavailable: not authenticated — run `submilli server mcp authenticate`
-error: MCP server `github` is unavailable — `@mcp/github` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
+error: Cannot find module '@mcp/github' or its corresponding type declarations.
+help: MCP server `github` is unavailable — `@mcp/github` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
 ```
 
 Log in on the server. The command runs on your machine, so the browser it

@@ -1,4 +1,5 @@
-// expect-error: cannot be tested at a specific instantiation
+// expect-error: The right-hand side of an 'instanceof' expression must not be an instantiation expression.
+// expect-help: cannot be tested at a specific instantiation
 // A `catch` clause filters on the nominal brand, which carries no type
 // arguments — the bare `catch (e: MyErr)` form is the sound spelling.
 class MyErr<T> extends Error {

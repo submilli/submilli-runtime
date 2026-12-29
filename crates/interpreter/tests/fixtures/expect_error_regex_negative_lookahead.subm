@@ -1,4 +1,4 @@
-// expect-error: lookahead (`(?=...)` / `(?!...)`) is not supported
+// expect-error: lookahead (`(?=...)` / `(?!...)`) is not supported by the Submilli regex engine
 
 function main(): void {
   const r = /(?!foo)bar/;

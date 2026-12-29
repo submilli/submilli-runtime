@@ -1,11 +1,11 @@
 // An argument decides a type parameter over the type the call's result is
 // expected to have, so a result that then doesn't fit is reported, as in tsc.
-// expect-error: expected `number`, got `number | null`
-// expect-error: expected `string`, got `number`
-// expect-error: cannot read field `length` on non-object type `number`
-// expect-error: expected `Pair<T, U>`, got `{ first: number }`
-// expect-error: expected `1`, got `"s"`
-// expect-error: expected `1 | string`, got `1 | 2`
+// expect-error: Type 'number | null' is not assignable to type 'number'.
+// expect-error: Type 'number' is not assignable to type 'string'.
+// expect-error: Property 'length' does not exist on type 'number'.
+// expect-error: Argument of type '{ first: number }' is not assignable to parameter of type 'Pair<T, U>'.
+// expect-error: Argument of type '"s"' is not assignable to parameter of type '1'.
+// expect-error: Type '1 | 2' is not assignable to type '1 | string'.
 // expect-error-count: 6
 interface Pair<T, U> {
   first: T;

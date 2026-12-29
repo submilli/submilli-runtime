@@ -1,4 +1,4 @@
-// expect-error: cannot read field `length`
+// expect-error: Property 'length' does not exist on type 'number | string'.
 let globalValue: string | number = "a";
 function setGlobal(): void { globalValue = 5; }
 function main(): string {

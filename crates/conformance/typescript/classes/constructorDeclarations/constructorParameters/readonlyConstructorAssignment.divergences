@@ -2,4 +2,4 @@ types: 11 of 48 tsc entries compared, 0 differ
 
 errors:
 line 34: tsc TS2415: Class 'E' incorrectly extends base class 'D'.   Property 'x' is private in type 'D' but not in type 'E'. (we accept)
-line 35: ours: field `x` redeclares an inherited field at a different visibility (tsc accepts)
+line 35: ours: Class 'E' incorrectly extends base class 'D'. (tsc accepts)

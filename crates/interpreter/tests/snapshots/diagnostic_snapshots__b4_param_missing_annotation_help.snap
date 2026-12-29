@@ -2,19 +2,21 @@
 source: crates/interpreter/tests/diagnostic_snapshots.rs
 expression: "render_all(\"function f(a): number { return a; }\\nfunction main(): void { }\\n\")"
 ---
-error: parameter requires a type annotation
+error: Parameter 'a' implicitly has an 'any' type.
  --> test.subm:1:13
   |
 1 | function f(a): number { return a; }
   |             ^
 2 | function main(): void { }
   |
-help: add a type (`x: T`) or a default initializer (`x = value`)
+help: write its type, `a: T`, or give it a default value, `a = value`
 ---
-error: expected expression
+error: Expression expected.
  --> test.subm:1:35
   |
 1 | function f(a): number { return a; }
   |                                   ^
 2 | function main(): void { }
+  |
+help: a value belongs here: a literal, a name, a call or an operation
 ---

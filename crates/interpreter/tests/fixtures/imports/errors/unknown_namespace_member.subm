@@ -1,4 +1,5 @@
-// expect-error: package `submilli:uuid` does not export `nope`
+// expect-error: Property 'nope' does not exist on type 'typeof import("submilli:uuid")'.
+// expect-help: package `submilli:uuid` does not export `nope`
 import uuid from "submilli:uuid";
 
 function main(): void {

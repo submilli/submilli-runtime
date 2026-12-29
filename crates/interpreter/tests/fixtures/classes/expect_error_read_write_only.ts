@@ -1,4 +1,4 @@
-// expect-error: is write-only
+// expect-error: property `data` is write-only (no getter)
 // Reading a write-only accessor (setter, no getter) is a compile error.
 class Sink {
   private buf: string = "";

@@ -3,21 +3,36 @@
 // chain, and an assignment used as a value. Each line matches a `tsc --strict`
 // error.
 // expect-error-count: 19
-// expect-error: cannot assign to an element of `readonly number[]`
-// expect-error: cannot assign to an element of `Scores`
-// expect-error: cannot assign to an element of `readonly T[]`
-// expect-error: cannot assign to an element of `readonly [number, string]`
-// expect-error: cannot call `push` on `readonly number[]`
-// expect-error: cannot call `pop` on `readonly number[]`
-// expect-error: cannot call `shift` on `readonly number[]`
-// expect-error: cannot call `unshift` on `readonly number[]`
-// expect-error: cannot call `splice` on `readonly number[]`
-// expect-error: cannot call `sort` on `readonly number[]`
-// expect-error: cannot call `reverse` on `readonly number[]`
-// expect-error: cannot call `fill` on `readonly number[]`
-// expect-error: cannot call `copyWithin` on `readonly number[]`
-// expect-error: cannot call `push` on `Scores`
-// expect-error: cannot call `push` on `readonly T[]`
+// expect-error: Index signature in type 'readonly number[]' only permits reading.
+// expect-help: cannot assign to an element of `readonly number[]`
+// expect-error: Index signature in type 'Scores' only permits reading.
+// expect-help: cannot assign to an element of `Scores`
+// expect-error: Index signature in type 'readonly T[]' only permits reading.
+// expect-help: cannot assign to an element of `readonly T[]`
+// expect-error: Index signature in type 'readonly [number, string]' only permits reading.
+// expect-help: cannot assign to an element of `readonly [number, string]`
+// expect-error: Property 'push' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `push` on `readonly number[]`
+// expect-error: Property 'pop' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `pop` on `readonly number[]`
+// expect-error: Property 'shift' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `shift` on `readonly number[]`
+// expect-error: Property 'unshift' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `unshift` on `readonly number[]`
+// expect-error: Property 'splice' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `splice` on `readonly number[]`
+// expect-error: Property 'sort' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `sort` on `readonly number[]`
+// expect-error: Property 'reverse' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `reverse` on `readonly number[]`
+// expect-error: Property 'fill' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `fill` on `readonly number[]`
+// expect-error: Property 'copyWithin' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `copyWithin` on `readonly number[]`
+// expect-error: Property 'push' does not exist on type 'Scores'.
+// expect-help: cannot call `push` on `Scores`
+// expect-error: Property 'push' does not exist on type 'readonly T[]'.
+// expect-help: cannot call `push` on `readonly T[]`
 type Scores = ReadonlyArray<number>;
 
 function fill<T>(xs: readonly T[], x: T): void {

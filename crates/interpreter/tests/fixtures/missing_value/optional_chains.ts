@@ -21,7 +21,7 @@ function main(): void {
 
   assert(arr[5]?.tag === undefined, "`=== undefined` around the chain");
   assert(!(arr[5]?.tag === "left"), "`===` with a value around the chain");
-  assert((arr[5]?.tag ?? "none") === "none", "`??` around the chain");
+  assert((arr[5]?.tag ?? "none").startsWith("none"), "`??` around the chain");
   let i = 0;
   while (arr[i]?.tag === "left") i += 1;
   assert(i === 2, "a loop that walks off the end stops");

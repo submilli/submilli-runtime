@@ -1,4 +1,4 @@
-// expect-error: more than 62 classes in its inheritance chain
+// expect-error: class `C62` has more than 62 classes in its inheritance chain, counting itself and every ancestor
 // WebAssembly GC rejects subtype chains deeper than 63 levels.
 class C0 {}
 class C1 extends C0 {}

@@ -1,6 +1,8 @@
 use super::body_walk::{self, Visitor};
-use super::declarations::TypeDeclarations;
+use super::declarations::{Member as DeclaredMember, TypeDeclarations};
 use crate::compiler_error::CompilerFailure;
+use crate::typechecker::infer::message_and_help;
+use crate::typescript_messages as ts;
 use crate::{
     Diagnostic, ExprId, Ident, Member, PostfixTarget, Severity, Span, Type, TypedArrayElement,
     TypedAst, TypedChainPart, TypedExprKind, TypedStmt, TypedStmtKind,
@@ -111,7 +113,7 @@ impl ArrayWrites<'_> {
             .map_err(crate::typechecker::arena_failure)?;
         let mut budget = MAX_TYPE_STEPS;
         if is_builtin_array(ty, Some(self.declarations), &mut budget) {
-            self.push_named_property_error(name.span, &name.name);
+            self.push_named_property_error(name.span, &name.name, ty);
         }
         Ok(())
     }
@@ -149,7 +151,7 @@ impl ArrayWrites<'_> {
             .map_err(crate::typechecker::arena_failure)?;
         let mut budget = MAX_TYPE_STEPS;
         if is_builtin_array(receiver_ty, Some(self.declarations), &mut budget) {
-            self.push_named_property_error(index_expr.span, &key);
+            self.push_named_property_error(index_expr.span, &key, receiver_ty);
         }
         Ok(())
     }
@@ -304,12 +306,20 @@ impl ArrayWrites<'_> {
         Ok(())
     }
 
-    fn push_named_property_error(&mut self, span: Span, name: &str) {
+    /// TypeScript reports a property the array lacks. It accepts a write to
+    /// one the type declares, so that restriction is Submilli's own.
+    fn push_named_property_error(&mut self, span: Span, name: &str, receiver_ty: &Type) {
+        let restriction = format!("cannot assign to named property `{name}` on an array");
+        let repair = "use a separate object to store named properties".to_string();
+        let missing = self.declarations.array_declares(name) == Some(false)
+            && self.declarations.member(receiver_ty, name) == DeclaredMember::Missing;
+        let sentence = missing.then(|| ts::property_does_not_exist(name, receiver_ty));
+        let (message, help) = message_and_help(sentence, restriction, vec![repair]);
         self.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             span,
-            message: format!("cannot assign to named property `{name}` on an array"),
-            help: vec!["use a separate object to store named properties".into()],
+            message,
+            help,
             notes: vec![],
         });
     }
@@ -742,22 +752,20 @@ mod tests {
 
     #[test]
     fn compound_and_postfix_array_named_writes_emit_single_diagnostic() {
-        for (source, prop) in [
+        for (source, expected) in [
             (
                 "function main(): void { const xs: number[] = [1]; xs.push += 1; }",
-                "push",
+                "cannot assign to named property `push` on an array",
             ),
             (
                 "function main(): void { const xs: number[] = [1]; xs.foo++; }",
-                "foo",
+                "Property 'foo' does not exist on type 'number[]'.",
             ),
         ] {
             let messages = compile_messages(source);
             assert_eq!(
                 messages,
-                vec![format!(
-                    "cannot assign to named property `{prop}` on an array"
-                )],
+                vec![expected.to_string()],
                 "expected single canonical diagnostic for `{source}`, got {messages:?}"
             );
         }

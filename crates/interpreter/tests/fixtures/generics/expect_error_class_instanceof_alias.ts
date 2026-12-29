@@ -1,4 +1,5 @@
-// expect-error: cannot be tested at a specific instantiation
+// expect-error: The right-hand side of an 'instanceof' expression must not be an instantiation expression.
+// expect-help: cannot be tested at a specific instantiation
 // An alias names an instantiation, so testing against it would claim a check
 // the tag-only runtime walk never makes.
 class Box<T> {

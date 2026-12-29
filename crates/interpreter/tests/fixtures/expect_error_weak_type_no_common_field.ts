@@ -2,11 +2,8 @@
 // one field with it, as in TypeScript (TS2559). Otherwise width subtyping would
 // let `T3.q` read the number `T1` put there as a string.
 // expect-error-count: 5
-// expect-error: expected `T3`, got `T2`
-// expect-error: expected `T3`, got `T2`
-// expect-error: expected `T3`, got `T2`
-// expect-error: expected `T3`, got `T2`
-// expect-error: expected `T3`, got `T2`
+// expect-error: Type 'T2' has no properties in common with type 'T3'.
+// expect-error: Argument of type 'T2' is not assignable to parameter of type 'T3'.
 type T1 = { p: number; q: number };
 type T2 = { p: number };
 type T3 = { q?: string };

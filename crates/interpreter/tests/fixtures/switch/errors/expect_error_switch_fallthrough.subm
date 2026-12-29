@@ -1,4 +1,5 @@
-// expect-error: no fallthrough
+// expect-error: Fallthrough case in switch.
+// expect-help: no fallthrough
 function main(): void {
   let x: number = 1;
   switch (x) {

@@ -7,15 +7,17 @@
 // the edit the reader makes, and `x.f = …` is a different operation from `x.f++`
 // — with the elided right-hand side hiding that the increment was dropped.
 // expect-error: cannot assign to `f` through `A | B`: a union receiver has no single field layout to write
-// expect-error: narrow to one member first — `if (x instanceof A) { x.f = … }`
-// expect-error: narrow to one member first — `if (x instanceof A) { x.f += … }`
-// expect-error: narrow to one member first — `if (x instanceof A) { x.f++ }`
-// expect-error: narrow to one member first — `if (x instanceof A) { x.f-- }`
-// expect-error: field `only` does not exist on all members of `A | B` (missing on `B`)
+// expect-help: narrow to one member first — `if (x instanceof A) { x.f = … }`
+// expect-help: narrow to one member first — `if (x instanceof A) { x.f += … }`
+// expect-help: narrow to one member first — `if (x instanceof A) { x.f++ }`
+// expect-help: narrow to one member first — `if (x instanceof A) { x.f-- }`
+// expect-error: Property 'only' does not exist on type 'A | B'.
+// expect-help: field `only` is missing on `B`
 // expect-error: `m` is a method on `A`; methods are fixed at their declaration
 // expect-error: cannot assign to `size` through `A | Map<string, number>`: a union receiver has no single field layout to write
-// expect-error: narrow to one member first — `if (hosted instanceof A) { hosted.size = … }`
-// expect-error: `ro` is readonly on every member; no narrowing makes it writable
+// expect-help: narrow to one member first — `if (hosted instanceof A) { hosted.size = … }`
+// expect-help: `ro` is readonly on every member; no narrowing makes it writable
+// expect-error: cannot assign to `ro` through `A | B`: a union receiver has no single field layout to write
 
 class A {
     f: number = 1;

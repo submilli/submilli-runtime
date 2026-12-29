@@ -2,8 +2,10 @@
 source: crates/interpreter/src/lexer.rs
 expression: rendered
 ---
-error: unterminated template literal
+error: Unterminated template literal.
  --> script.subm:1:9
   |
 1 | let s = `hello
   |         ^^^^^^
+  |
+help: end the template with a backquote, and each `${` in it with `}`

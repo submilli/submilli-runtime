@@ -1,6 +1,8 @@
 // expect-error-count: 2
-// expect-error: narrowing on `text` was dropped by the write
-// expect-error: narrowing on `count` was dropped by the write
+// expect-help: narrowing on `text` was dropped by the write
+// expect-help: narrowing on `count` was dropped by the write
+// expect-error: 'text' is possibly 'null'.
+// expect-error: 'count' is possibly 'null'.
 // A guard does not survive a call that can reassign its module binding.
 let text: string | null = "before";
 let count: number | null = 3;

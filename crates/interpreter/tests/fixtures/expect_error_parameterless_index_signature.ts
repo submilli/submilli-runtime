@@ -1,4 +1,5 @@
-// expect-error: an index signature must declare exactly one parameter
+// expect-error: An index signature must have exactly one parameter.
+// expect-help: write `[key: string]: V`
 // expect-error-count: 3
 type Scores = {
   total: number

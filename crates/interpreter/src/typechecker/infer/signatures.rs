@@ -2,6 +2,7 @@
 
 use crate::compiler_error::CompilerFailure;
 use crate::lower_local_types::display_type_name;
+use crate::typescript_messages as ts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -173,10 +174,19 @@ impl<'a> Inferer<'a> {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: name.span,
-                            message: format!(
-                                "duplicate declaration of interface `{}`",
-                                display_type_name(&name.name)
-                            ),
+                            message: match self
+                                .types
+                                .blocking_type(&name.name)
+                                .map(|symbol| &symbol.kind)
+                            {
+                                Some(TypeKind::Interface { .. } | TypeKind::Class { .. }) => {
+                                    format!(
+                                        "duplicate declaration of interface `{}`",
+                                        display_type_name(&name.name)
+                                    )
+                                }
+                                _ => ts::duplicate_identifier(display_type_name(&name.name)),
+                            },
                             help: Vec::new(),
                             notes: Vec::new(),
                         });
@@ -216,7 +226,16 @@ impl<'a> Inferer<'a> {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: name.span,
-                            message: format!("duplicate declaration of class `{}`", name.name),
+                            message: match self
+                                .types
+                                .blocking_type(&name.name)
+                                .map(|symbol| &symbol.kind)
+                            {
+                                Some(TypeKind::Interface { .. }) => {
+                                    format!("duplicate declaration of class `{}`", name.name)
+                                }
+                                _ => ts::duplicate_identifier(display_type_name(&name.name)),
+                            },
                             help: Vec::new(),
                             notes: Vec::new(),
                         });
@@ -272,10 +291,7 @@ impl<'a> Inferer<'a> {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: name.span,
-                            message: format!(
-                                "duplicate declaration of type `{}`",
-                                display_type_name(&name.name)
-                            ),
+                            message: ts::duplicate_identifier(display_type_name(&name.name)),
                             help: Vec::new(),
                             notes: vec![(prev_span, "previously declared here".into())],
                         });
@@ -438,6 +454,7 @@ impl<'a> Inferer<'a> {
         inherited.extend(own_indexes);
         let (index, more_indexes) = crate::split_index_signatures(inherited);
         let mut own_names = BTreeSet::new();
+        let mut method_names = BTreeSet::new();
         let (mut own_call, mut own_construct) = (None, None);
         for member in members {
             match member {
@@ -534,16 +551,24 @@ impl<'a> Inferer<'a> {
                     doc: m_doc,
                 } => {
                     if !own_names.insert(m_name.name.clone()) {
+                        // TypeScript reads a second method of one name as an
+                        // overload, which Submilli's interfaces don't have.
+                        let duplicate = format!(
+                            "duplicate member `{}` on interface `{}`",
+                            m_name.name,
+                            display_type_name(&name.name),
+                        );
                         self.error(
                             m_name.span,
-                            format!(
-                                "duplicate member `{}` on interface `{}`",
-                                m_name.name,
-                                display_type_name(&name.name),
-                            ),
+                            if method_names.contains(&m_name.name) {
+                                duplicate
+                            } else {
+                                ts::duplicate_identifier(&m_name.name)
+                            },
                         );
                         continue;
                     }
+                    method_names.insert(m_name.name.clone());
                     let shadow_rejected =
                         self.reject_shadowing_method_generics(&m_generics, &generic_names);
                     // Even on shadow rejection, keep resolving the
@@ -598,12 +623,12 @@ impl<'a> Inferer<'a> {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: p_name.span,
-                            message: format!(
+                            message: ts::duplicate_identifier(&p_name.name),
+                            help: vec![format!(
                                 "duplicate member `{}` on interface `{}`",
                                 p_name.name,
                                 display_type_name(&name.name),
-                            ),
-                            help: Vec::new(),
+                            )],
                             notes: Vec::new(),
                         });
                         continue;
@@ -989,7 +1014,7 @@ impl<'a> Inferer<'a> {
                 Some(prev) => self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: ident.span,
-                    message: format!("duplicate parameter `{name}`"),
+                    message: ts::duplicate_identifier(name),
                     help: vec![format!(
                         "the later `{name}` wins, so the first is unreachable — rename one"
                     )],
@@ -1020,23 +1045,25 @@ impl<'a> Inferer<'a> {
         // annotation is present and resolves to an array.
         if p.rest {
             if p.ty.is_none() {
-                self.error(
+                self.error_with_help(
                     p.name.span,
-                    format!(
+                    ts::rest_parameter_implicitly_any(&p.name.name),
+                    vec![format!(
                         "rest parameter `{}` requires a type annotation",
                         p.name.name,
-                    ),
+                    )],
                 );
             // NOT peeled: an aliased array type passes this gate but the
             // rest-param lowering still dispatches on the unpeeled type and
             // emits a scalar where a ref is expected.
             } else if ty.rest_element().is_none() && !matches!(ty, Type::Error) {
-                self.error(
+                self.error_with_help(
                     p.name.span,
-                    format!(
+                    ts::rest_parameter_not_array(),
+                    vec![format!(
                         "rest parameter `{}` type must be an array, got `{}`",
                         p.name.name, ty,
-                    ),
+                    )],
                 );
             }
             return Ok(Param::rest(p.name.name.clone(), ty));
@@ -1063,10 +1090,18 @@ impl<'a> Inferer<'a> {
     ) -> Result<(), CompilerFailure> {
         if let Some(existing) = self.top_symbols.get(&name.name) {
             let prev_span = existing.declaration_span;
+            let message = if existing.package_name != self.package_name
+                && !self.imported_values.contains(&name.name)
+            {
+                // A module may declare the name in TypeScript.
+                format!("`{}` is a built-in and can't be declared again", name.name)
+            } else {
+                redeclared_value_message(&name.name, existing, &kind, self.package_name)
+            };
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: name.span,
-                message: format!("duplicate declaration of `{}`", name.name),
+                message,
                 help: vec![],
                 notes: vec![(prev_span, "previously declared here".to_string())],
             });
@@ -1145,6 +1180,28 @@ fn typed_interface_params(
         .collect()
 }
 
+/// TypeScript's sentence for a second top-level value of one name, which
+/// depends on what the two declarations are.
+fn redeclared_value_message(
+    name: &str,
+    existing: &ValueEntry,
+    kind: &ValueKind,
+    package_name: &str,
+) -> String {
+    if existing.package_name != package_name {
+        return ts::import_conflicts_with_local(name);
+    }
+    let is_variable =
+        |kind: &ValueKind| matches!(kind, ValueKind::Let { .. } | ValueKind::Const { .. });
+    if is_variable(&existing.kind) && is_variable(kind) {
+        ts::cannot_redeclare_variable(name)
+    } else if is_variable(&existing.kind) || is_variable(kind) {
+        ts::duplicate_identifier(name)
+    } else {
+        ts::duplicate_function_implementation()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{run, run_clean};
@@ -1169,7 +1226,7 @@ mod tests {
             let (_, diags) = run(source);
             let reported = diags
                 .iter()
-                .filter(|d| d.message == "duplicate parameter `a`")
+                .filter(|d| d.message == "Duplicate identifier 'a'.")
                 .count();
             assert_eq!(
                 reported, 1,
@@ -1189,7 +1246,7 @@ mod tests {
         );
         let reports: Vec<&crate::Diagnostic> = diags
             .iter()
-            .filter(|d| d.message == "duplicate parameter `h`")
+            .filter(|d| d.message == "Duplicate identifier 'h'.")
             .collect();
         assert_eq!(reports.len(), 2, "got {diags:?}");
         let first_note = reports[0].notes.first().map(|(span, _)| *span);
@@ -1271,7 +1328,7 @@ mod tests {
         let (_, diags) = run("function f<T>(v: T = 5): void { }");
         assert_eq!(
             diags[0].message,
-            "parameter `v` cannot have a default value: its type `T` is chosen by the caller",
+            "Type 'number' is not assignable to type 'T'.",
         );
     }
 
@@ -1283,13 +1340,13 @@ mod tests {
         let (_, diags) = run("function f<T>(v: T | null = 5): void { }");
         assert_eq!(
             diags[0].message,
-            "default value of type `number` is not assignable to parameter type `T | null`",
+            "Type 'number' is not assignable to type 'T | null'.",
         );
-        assert_eq!(diags[0].help.len(), 1);
+        assert_eq!(diags[0].help.len(), 2);
         assert!(
-            diags[0].help[0].contains("has to fit `null`"),
+            diags[0].help[1].contains("has to fit `null`"),
             "help should name the arm the default must fit, got {:?}",
-            diags[0].help[0],
+            diags[0].help[1],
         );
     }
 
@@ -1301,16 +1358,19 @@ mod tests {
              function f(v: NumOrStr = true): void { }");
         assert_eq!(
             diags[0].message,
-            "default value of type `boolean` is not assignable to parameter type `NumOrStr`",
+            "Type 'boolean' is not assignable to type 'NumOrStr'.",
         );
-        assert!(diags[0].help.is_empty(), "got help: {:?}", diags[0].help);
+        assert_eq!(
+            diags[0].help,
+            vec!["this is the default value of parameter `v`"]
+        );
     }
 
     #[test]
     fn duplicate_function_diagnoses() {
         let (_, diags) = run("function f(): void { } function f(): void { }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "duplicate declaration of `f`");
+        assert_eq!(diags[0].message, "Duplicate function implementation.");
         assert_eq!(diags[0].notes.len(), 1);
         assert_eq!(diags[0].notes[0].1, "previously declared here");
     }
@@ -1319,7 +1379,10 @@ mod tests {
     fn duplicate_let_const_collision_diagnoses() {
         let (_, diags) = run("let x: number = 1; const x: number = 2;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "duplicate declaration of `x`");
+        assert_eq!(
+            diags[0].message,
+            "Cannot redeclare block-scoped variable 'x'."
+        );
     }
 
     #[test]
@@ -1391,7 +1454,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate") || d.message.contains("already")),
+                .any(|d| d.message == "`Number` is a built-in and can't be declared again"),
             "expected duplicate-binding diagnostic, got: {diags:?}"
         );
     }
@@ -1402,7 +1465,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate") || d.message.contains("already")),
+                .any(|d| d.message == "`String` is a built-in and can't be declared again"),
             "expected duplicate-binding diagnostic, got: {diags:?}"
         );
     }
@@ -1413,7 +1476,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate declaration of `console`")),
+                .any(|d| d.message == "`console` is a built-in and can't be declared again"),
             "expected duplicate-declaration diagnostic, got: {diags:?}"
         );
     }

@@ -1,4 +1,5 @@
-// expect-error: expected `number`
+// expect-error: Type 'void' is not assignable to type 'number'.
+// expect-error: Argument of type 'number | void' is not assignable to parameter of type 'number'.
 function f(): void {}
 
 function n(): number {

@@ -2,24 +2,30 @@
 source: crates/interpreter/src/parser.rs
 expression: rendered
 ---
-error: expected `;` after expression
+error: ';' expected.
  --> script.subm:1:5
   |
 1 | foo bar;
   |     ^^^
 2 | baz qux;
+  |
+help: end expression with `;`
 
-error: expected `;` after expression
+error: ';' expected.
  --> script.subm:2:5
   |
 1 | foo bar;
 2 | baz qux;
   |     ^^^
 3 | hello world;
+  |
+help: end expression with `;`
 
-error: expected `;` after expression
+error: ';' expected.
  --> script.subm:3:7
   |
 2 | baz qux;
 3 | hello world;
   |       ^^^^^
+  |
+help: end expression with `;`

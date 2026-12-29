@@ -1,4 +1,4 @@
-// expect-error: expected `number`, got `string`
+// expect-error: Argument of type 'string' is not assignable to parameter of type 'number'.
 import { Point3 } from "./lib";
 
 // `Point3` may not extend `Point`, but its own constructor is public and

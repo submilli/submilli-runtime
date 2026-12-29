@@ -1,4 +1,4 @@
-// expect-error: expected `number | "b"`, got `number | string`
+// expect-error: Type 'number | string' is not assignable to type 'number | "b"'.
 // A pattern default is the context of its slot's value where the pattern
 // stands, narrowing included: `k` is a `number` there, so `"b"` widens.
 function pick(): "a" | number {

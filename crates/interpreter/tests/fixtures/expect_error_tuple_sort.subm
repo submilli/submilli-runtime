@@ -1,4 +1,4 @@
-// expect-error: cannot call `sort` on tuple
+// expect-error: cannot call `sort` on tuple `[number, number]`
 function main(): void {
   const nums: [number, number] = [2, 1];
   nums.sort();

@@ -1,4 +1,4 @@
-// expect-error: unknown type `Row`
+// expect-error: Cannot find name 'Row'.
 // expect-error-count: 2
 // A local type is not visible after its block ends, as an annotation or as
 // the class an `instanceof` names.

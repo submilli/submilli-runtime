@@ -1,6 +1,4 @@
 // expect-error: a `class` must be declared at the top level of the module
-// expect-error: a `class` must be declared at the top level of the module
-// expect-error: a `class` must be declared at the top level of the module
 // expect-error-count: 3
 // Classes are collected from the module's top level only. One declared in a
 // function, a method or a block is reported, rather than dropped with its

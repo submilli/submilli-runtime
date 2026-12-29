@@ -1,5 +1,5 @@
-// expect-error: BigInt
-// expect-error: BigInt.fromString(s)
+// expect-error: Property 'fromBad' does not exist on type 'BigIntConstructor'.
+// expect-help: BigInt.fromString(s)
 function main(): void {
   let _: bigint = BigInt.fromBad("123");
 }

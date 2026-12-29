@@ -1,4 +1,4 @@
 types: 11 of 18 tsc entries compared, 0 differ
 
 errors:
-line 9: ours: expected `string`, got `number` (tsc accepts)
+line 9: ours: Type 'number' is not assignable to type 'string'. (tsc accepts)

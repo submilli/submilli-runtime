@@ -1,4 +1,5 @@
-// expect-error: the receiver can be `null`
+// expect-error: 'x' is possibly 'null'.
+// expect-help: the receiver can be `null`
 function test(run: boolean): number {
  let x: string | null = null;
  if (run) { for (;false;) { return 1; } x = null; }

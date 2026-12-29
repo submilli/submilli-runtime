@@ -1,12 +1,15 @@
-// expect-error: object literal is missing required field `a` of type `Row`
-// expect-error: interface Row {
-// expect-error: no variant `Green` on enum `Color`
-// expect-error: type alias `Pair` expects 1 type argument, got 0
-// expect-error: interface `Box` expects 1 type argument, got 0
-// expect-error: interface Box<U>
-// expect-error: two different types here are named `Row`, declared in different scopes
-// expect-error: did you mean `Point`?
+// expect-error: Property 'a' is missing in type '{ b: number }' but required in type 'Row'.
+// expect-help: interface Row {
+// expect-error: Property 'Green' does not exist on type 'typeof Color'.
+// expect-error: Generic type 'Pair' requires 1 type argument(s).
+// expect-error: Generic type 'Box<U>' requires 1 type argument(s).
+// expect-help: interface Box<U>
+// expect-help: two different types here are named `Row`, declared in different scopes
+// expect-help: did you mean `Point`?
 // expect-error-count: 7
+// expect-error: Object literal may only specify known properties, and 'b' does not exist in type 'Row'.
+// expect-error: Type 'Row' is not assignable to type 'Row'. Two different types with this name exist, but they are unrelated.
+// expect-error: Cannot find name 'Pont'. Did you mean 'Point'?
 // Diagnostics name a local type by its source name, and count only the type
 // parameters the source writes.
 

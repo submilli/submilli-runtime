@@ -1,11 +1,12 @@
-// expect-error: is a method on `CA`, and a union receiver reads only fields
-// expect-error: cannot assign to `x` through `CA | CB`
-// expect-error: cannot read field `x` on `IA | null`: the receiver can be `null`
+// expect-error: `m` is a method on `CA`, and a union receiver reads only fields
+// expect-error: cannot assign to `x` through `CA | CB`: a union receiver has no single field layout to write
+// expect-error: 'v' is possibly 'null'.
+// expect-help: cannot read field `x` on `IA | null`: the receiver can be `null`
 // The three things a nominal-union receiver still can't do. Each diagnostic
 // names which of them it is — "does not exist" for a member that visibly
 // declares the name would send the reader looking for the wrong fix — and the
 // write names the narrowing that makes it legal.
-// expect-error: `if (v instanceof CA) { v.x = … }`
+// expect-help: `if (v instanceof CA) { v.x = … }`
 class CA {
   x: number = 1;
   m(): number {

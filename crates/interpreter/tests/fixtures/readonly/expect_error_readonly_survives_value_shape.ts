@@ -11,15 +11,23 @@
 // inside a union. Each of the seventeen writes below matches a `tsc --strict`
 // error.
 // expect-error-count: 17
-// expect-error: cannot call `push` on `readonly number[]`
-// expect-error: cannot assign to readonly property `xs`
-// expect-error: cannot assign to readonly property `val`
-// expect-error: cannot assign to readonly field `x` on `Sub`
-// expect-error: cannot assign to readonly property `cb`
-// expect-error: cannot assign to readonly field `f` on `Gadget`
-// expect-error: no field `extra` on type `IdOnly`
-// expect-error: no field `y`
-// expect-error: field `s` does not exist on all members
+// expect-error: Property 'push' does not exist on type 'readonly number[]'.
+// expect-help: cannot call `push` on `readonly number[]`
+// expect-error: Cannot assign to 'xs' because it is a read-only property.
+// expect-help: cannot assign to readonly property `xs`
+// expect-error: Cannot assign to 'val' because it is a read-only property.
+// expect-help: cannot assign to readonly property `val`
+// expect-error: Cannot assign to 'x' because it is a read-only property.
+// expect-help: cannot assign to readonly field `x` on `Sub`
+// expect-error: Cannot assign to 'cb' because it is a read-only property.
+// expect-help: cannot assign to readonly property `cb`
+// expect-error: Cannot assign to 'f' because it is a read-only property.
+// expect-help: cannot assign to readonly field `f` on `Gadget`
+// expect-error: Property 'extra' does not exist on type 'IdOnly'.
+// expect-error: Property 'y' does not exist on type '{ x: number }'.
+// expect-error: Property 'y' does not exist on type 'Narrow'.
+// expect-error: Property 's' does not exist on type 'C1 | G1 | Bare | C2 | G2'.
+// expect-error: Cannot assign to 'a' because it is a read-only property.
 
 class Shelf<T> {
   constructor(public readonly item: T) {}

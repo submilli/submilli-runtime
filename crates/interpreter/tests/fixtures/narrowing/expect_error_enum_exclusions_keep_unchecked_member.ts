@@ -1,4 +1,4 @@
-// expect-error: expected `never`, got `S.Z`
+// expect-error: Argument of type 'S.Z' is not assignable to parameter of type 'never'.
 // `S.Z` was never ruled out, so the field is not `never` at the end.
 enum S {
   X = "x",

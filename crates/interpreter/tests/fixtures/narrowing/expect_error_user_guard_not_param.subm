@@ -1,4 +1,4 @@
-// expect-error: type predicate references unknown parameter `x`
+// expect-error: Cannot find parameter 'x'.
 
 function bogus(s: number): x is number {
   return true;

@@ -1,4 +1,5 @@
-// expect-error: expects 1 type argument(s), got 2
+// expect-error: Expected 1 type arguments, but got 2.
+// expect-help: function identity<T>(x: T): T
 
 function identity<T>(x: T): T {
   return x;

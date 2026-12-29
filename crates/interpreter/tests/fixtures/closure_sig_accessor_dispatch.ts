@@ -10,6 +10,9 @@ function main(): void {
   const t: Thing = { p: "hi" };
   const u: unknown = t;
 
+  if (typeof u !== "object" || u === null) {
+    throw new Error("`u` holds an object");
+  }
   assert(!("get p" in u), "no accessor named `get p`");
   assert(!("set p" in u), "no accessor named `set p`");
 

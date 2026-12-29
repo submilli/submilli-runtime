@@ -451,7 +451,7 @@ fn a_written_schema_argument_is_refused() {
     assert!(
         errors
             .iter()
-            .any(|e| e.contains("`agents.run` expects 2 argument(s), got 3")),
+            .any(|e| e.contains("Expected 2 arguments, but got 3.")),
         "{errors:?}"
     );
 }
@@ -1204,7 +1204,7 @@ fn loaded_skill_cannot_be_used_as_a_shape() {
     assert!(
         errors
             .iter()
-            .any(|error| error.contains("expected `SkillInfo`, got `Skill`")),
+            .any(|error| error.contains("Type 'Skill' is not assignable to type 'SkillInfo'.")),
         "{errors:?}"
     );
 }

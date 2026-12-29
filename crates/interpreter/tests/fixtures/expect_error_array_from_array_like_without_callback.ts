@@ -1,4 +1,4 @@
-// expect-error: has no elements, so it makes an array of `undefined`, not of `number`
+// expect-error: `Array.from` of an array-like `{ length }` has no elements, so it makes an array of `undefined`, not of `number`
 // expect-error-count: 2
 // The elements are `undefined`, which a `number` slot can't hold, so the
 // program is refused.

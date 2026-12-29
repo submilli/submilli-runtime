@@ -1,8 +1,8 @@
 types: 15 of 28 tsc entries compared, 0 differ
 
 errors:
-line 8: ours: unreachable code (tsc accepts)
-line 12: ours: unreachable code (tsc accepts)
-line 16: ours: unreachable code (tsc accepts)
+line 8: ours: Unreachable code detected. (tsc accepts)
+line 12: ours: Unreachable code detected. (tsc accepts)
+line 16: ours: Unreachable code detected. (tsc accepts)
 line 45: ours: expected `Error`, got `undefined` (tsc accepts)
-line 46: ours: unreachable code (tsc accepts)
+line 46: ours: Unreachable code detected. (tsc accepts)

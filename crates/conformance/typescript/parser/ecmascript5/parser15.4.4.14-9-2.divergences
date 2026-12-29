@@ -45,4 +45,4 @@ line 18: tsc TS2345: Argument of type 'number' is not assignable to parameter of
 line 19: tsc TS2345: Argument of type '0' is not assignable to parameter of type 'boolean | null | undefined'. (we accept)
 line 20: tsc TS2345: Argument of type '0' is not assignable to parameter of type 'boolean | null | undefined'. (we accept)
 line 21: tsc TS2345: Argument of type '1' is not assignable to parameter of type 'boolean | null | undefined'. (we accept)
-line 14: ours: expected `string`, got `number` (tsc accepts)
+line 14: ours: Type 'number' is not assignable to type 'string'. (tsc accepts)

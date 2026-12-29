@@ -1,10 +1,10 @@
-// expect-error: method `toUpperCase` must be called
-// expect-error: method `m` must be called
-// expect-error: method `describe` must be called
-// expect-error: method `trim` must be called
-// expect-error: method `slice` must be called
-// expect-error: method `render` must be called
-// expect-error: method `toJson` must be called
+// expect-error: method `toUpperCase` must be called — a method reference is not a value
+// expect-error: method `m` must be called — a method reference is not a value
+// expect-error: method `describe` must be called — a method reference is not a value
+// expect-error: method `trim` must be called — a method reference is not a value
+// expect-error: method `slice` must be called — a method reference is not a value
+// expect-error: method `render` must be called — a method reference is not a value
+// expect-error: method `toJson` must be called — a method reference is not a value
 // A bare instance-method reference is not a value — `s.toUpperCase` without a
 // call is rejected off a plain receiver, so `?.` must reject it too.
 

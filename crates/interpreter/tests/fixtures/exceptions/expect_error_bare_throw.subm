@@ -1,4 +1,5 @@
-// expect-error: expected expression after `throw`
+// expect-error: Expression expected.
+// expect-help: throw new Error("message");
 
 function main(): void {
   throw;

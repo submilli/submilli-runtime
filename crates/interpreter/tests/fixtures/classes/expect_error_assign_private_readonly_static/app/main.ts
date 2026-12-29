@@ -1,5 +1,7 @@
-// expect-error: static member `SECRET` of class `Counter` is private
-// expect-error: static member `hidden` of class `Counter` is private
+// expect-error: Property 'SECRET' is private and only accessible within class 'Counter'.
+// expect-error: Property 'hidden' is private and only accessible within class 'Counter'.
+// expect-error: Cannot assign to 'SECRET' because it is a read-only property.
+// expect-error: cannot assign to static method `Counter.hidden`
 import { Counter } from "@test/counters";
 
 function noop(): number {

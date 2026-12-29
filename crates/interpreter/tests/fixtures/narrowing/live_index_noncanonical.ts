@@ -1,5 +1,5 @@
 // expect-error-count: 1
-// expect-error: expected `number`, got `number | Key`
+// expect-error: Type 'number | Key' is not assignable to type 'number'.
 // A call in the condition invalidates the preceding module-variable guard.
 class Key {
   constructor(private text: string) {}

@@ -256,7 +256,7 @@ object.
 | `error.kind` | string | One of the kinds below |
 | `error.message` | string | Rendered message, with source excerpts for compile and runtime errors |
 | `error.caller`, `error.capability`, `error.source` | strings | Present on `permission_denied` only: the Package that was refused, the capability it asked for, and who refused: `policy` (the Blueprint), `invariant` (the runtime, ahead of any policy), `read_only` (a write to a read-only volume), `harness` (the application refused a `@tools` call), `human` (the person asked for an `ask-human` approval refused it or did not decide in time), or `admin` (the same, for `ask-admin`) |
-| `error.diagnostics` | object[] | Present on compile errors only: `severity`, `line`, `column`, `message`, and `notes` (each `line`, `column`, `message`) when there are any |
+| `error.diagnostics` | object[] | Present on compile errors only: `severity`, `line`, `column`, `message`, `help` (strings: the facts behind the message, and how to fix it) and `notes` (each `line`, `column`, `message`) when there are any |
 | `discovery_warnings` | string[] | Present only when non-empty. Tools of an imported `@mcp/<server>` or `@tools` Package that were dropped or degraded at discovery |
 | `cost` | object | Present only when the run made a model call or a Package reported a cost. See [Run cost](#run-cost) |
 
@@ -321,7 +321,7 @@ Examples, from real runs:
 ```
 
 ```json
-{"status":"finished","execution_id":"704a5868-7459-4c1f-8f5a-8a6d09a6312f","session_id":"3a0f75d1-2d5e-4c3a-a5d8-3ecfbab7015c","result":null,"console":[],"error":{"kind":"compile_error","message":"error: expected `number`, got `string`\n --> <execute>:1:52\n  |\n1 | export function main(): number { const x: number = \"a\"; return x; }\n  |                                                    ^^^\n","diagnostics":[{"severity":"error","line":1,"column":52,"message":"expected `number`, got `string`"}]}}
+{"status":"finished","execution_id":"704a5868-7459-4c1f-8f5a-8a6d09a6312f","session_id":"3a0f75d1-2d5e-4c3a-a5d8-3ecfbab7015c","result":null,"console":[],"error":{"kind":"compile_error","message":"error: Type 'string' is not assignable to type 'number'.\n --> <execute>:1:52\n  |\n1 | export function main(): number { const x: number = \"a\"; return x; }\n  |                                                    ^^^\n","diagnostics":[{"severity":"error","line":1,"column":52,"message":"Type 'string' is not assignable to type 'number'."}]}}
 ```
 
 ## Approvals

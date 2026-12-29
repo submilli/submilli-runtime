@@ -6,14 +6,19 @@
 // The check covers the whole rendering, not just the head: this module imports
 // `Box` but not `Alpha`, so `Box<Alpha>` and `{ f: number; item: Alpha }` are
 // unusable here even though `Box` itself resolves.
-// expect-error: narrow `s` to one member first
-// expect-error: narrow `c` to one member first
-// expect-error: narrow `b` to one member first
-// expect-error: narrow `t` to one member first
+// expect-help: narrow `s` to one member first
+// expect-help: narrow `c` to one member first
+// expect-help: narrow `b` to one member first
+// expect-help: narrow `t` to one member first
 //
 // A discriminant is the exception: the test compares a literal, which needs no
 // type name, so it is offered here even though no member type is spellable.
-// expect-error: `if (d.kind === "a") { d.f = … }`
+// expect-help: `if (d.kind === "a") { d.f = … }`
+// expect-error: cannot assign to `f` through `Alpha | Beta`: a union receiver has no single field layout to write
+// expect-error: cannot assign to `f` through `CA | CB`: a union receiver has no single field layout to write
+// expect-error: cannot assign to `f` through `Box<Alpha> | Other`: a union receiver has no single field layout to write
+// expect-error: cannot assign to `f` through `{ f: number; item: Alpha } | Other`: a union receiver has no single field layout to write
+// expect-error: cannot assign to `f` through `DA | DB`: a union receiver has no single field layout to write
 
 import { makeShape, makeClassy, makeBoxed, makeStructural, makeDiscriminated, Box } from "./widget";
 

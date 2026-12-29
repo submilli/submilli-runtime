@@ -2,7 +2,8 @@
 // TS1200). The arrow still parses, so each one is reported once and the rest
 // of the file is checked.
 // expect-error-count: 4
-// expect-error: a line break is not allowed before `=>`
+// expect-error: Line terminator not permitted before arrow.
+// expect-help: write `=>` on the line of the parameters' `)`
 const a = ()
   => 1;
 const b = (x: number) /*

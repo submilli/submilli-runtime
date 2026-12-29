@@ -1,5 +1,5 @@
 // `bigint` is wider than `1n`, as in TypeScript (TS2322).
-// expect-error: expected `1n`, got `bigint`
+// expect-error: Type 'bigint' is not assignable to type '1n'.
 
 function main(): void {
   const b: bigint = BigInt.fromString("1");

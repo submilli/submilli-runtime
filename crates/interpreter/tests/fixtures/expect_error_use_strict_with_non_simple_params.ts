@@ -4,8 +4,10 @@
 // counts, and, as in tsc, so does an escaped spelling of one; a string after the
 // prologue or a template is just an expression.
 // expect-error-count: 14
-// expect-error: this parameter is not allowed with a `"use strict"` directive
-// expect-error: a `"use strict"` directive can't be used with a parameter list
+// expect-error: This parameter is not allowed with 'use strict' directive.
+// expect-help: remove the `"use strict"` directive: Submilli code is always strict
+// expect-error: 'use strict' directive cannot be used with non-simple parameter list.
+// expect-help: remove the directive; Submilli code is always strict
 function withDefault(a: number = 1): void {
   "use strict";
 }

@@ -1,4 +1,5 @@
-// expect-error: static member `unwrap` cannot reference class type parameter `T`
+// expect-error: Static members cannot reference class type parameters.
+// expect-help: static member `unwrap` cannot reference class type parameter `T`
 class Box<T> {
   private v: T;
   constructor(v: T) {

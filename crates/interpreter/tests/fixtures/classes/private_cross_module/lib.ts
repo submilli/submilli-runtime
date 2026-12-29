@@ -1,4 +1,5 @@
-// expect-error: field `sound` does not exist
+// expect-error: Property 'sound' does not exist on type 'Animal'.
+// expect-error: exported function `noise` uses private type `Animal` in its signature
 import { Animal } from "./animal";
 
 // `sound` is private to module `animal`; reading it from another module is a

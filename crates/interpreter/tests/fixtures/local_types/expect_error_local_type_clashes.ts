@@ -1,9 +1,11 @@
-// expect-error: duplicate declaration of type `T`
-// expect-error: declared here as a type parameter
-// expect-error: duplicate declaration of `E`
+// expect-error: Duplicate identifier 'T'.
+// expect-help: declared here as a type parameter
+// expect-error: Enum declarations can only merge with namespace or other enum declarations.
+// expect-help: duplicate declaration of `E`
 // expect-error: a type declared in a block can't use `typeof` on the local `n`
 // expect-error: duplicate declaration of interface `A`
-// expect-error: can't share a name with a parameter of its function
+// expect-help: can't share a name with a parameter of its function
+// expect-error: Cannot find name 'n'.
 // A function's type parameters share its body's scope, an enum is also a
 // value, and a local type can't read a parameter's type with `typeof`.
 

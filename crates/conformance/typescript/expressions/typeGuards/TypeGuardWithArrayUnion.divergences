@@ -5,5 +5,5 @@ line 8: message
   ours: Message[] | Message
 
 errors:
-line 7: ours: `Array<T>` expects 1 type argument, got 0 (tsc accepts)
-line 8: ours: field `length` does not exist on all members of `Message[] | Message` (missing on `Message`) (tsc accepts)
+line 7: ours: `instanceof` requires a class on the right-hand side, but `Array` is not a class (tsc accepts)
+line 8: ours: Property 'length' does not exist on type 'Message[] | Message'. (tsc accepts)

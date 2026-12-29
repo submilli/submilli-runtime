@@ -1,10 +1,12 @@
 // A readonly array or tuple is not assignable to a mutable one: the mutable
 // reference could write through it. Each line matches a `tsc --strict` error.
 // expect-error-count: 5
-// expect-error: expected `number[]`, got `readonly number[]`
-// expect-error: `readonly number[]` is `readonly` and cannot be assigned to the mutable type `number[]`
-// expect-error: expected `[number, string]`, got `Pair`
-// expect-error: expected `T[]`, got `readonly number[]`
+// expect-error: Argument of type 'readonly number[]' is not assignable to parameter of type 'number[]'.
+// expect-error: The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type 'number[]'.
+// expect-help: `readonly number[]` is `readonly` and cannot be assigned to the mutable type `number[]`
+// expect-error: Argument of type 'Pair' is not assignable to parameter of type '[number, string]'.
+// expect-error: The type 'Pair' is 'readonly' and cannot be assigned to the mutable type '[number, string]'.
+// expect-error: Argument of type 'readonly number[]' is not assignable to parameter of type 'T[]'.
 type Pair = readonly [number, string];
 
 function count(xs: number[]): number {

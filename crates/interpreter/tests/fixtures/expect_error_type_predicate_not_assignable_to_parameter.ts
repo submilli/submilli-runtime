@@ -1,10 +1,9 @@
 // A type predicate's type must be assignable to its parameter's type, as tsc
 // requires, for a declared function, an arrow and a callback: `x is boolean`
 // on a `string | number` can never hold, and a wider type is no narrowing.
-// expect-error: a type predicate's type must be assignable to its parameter's type: `boolean` is not a `number | string`
-// expect-error: a type predicate's type must be assignable to its parameter's type: `number | string` is not a `string`
-// expect-error: a type predicate's type must be assignable to its parameter's type: `boolean` is not a `number | string`
-// expect-error: a type predicate's type must be assignable to its parameter's type: `boolean` is not a `number | string`
+// expect-error: A type predicate's type must be assignable to its parameter's type.
+// expect-help: a type predicate's type must be assignable to its parameter's type: `boolean` is not a `number | string`
+// expect-help: a type predicate's type must be assignable to its parameter's type: `number | string` is not a `string`
 // expect-error-count: 4
 function isFlag(x: string | number): x is boolean {
   return false;

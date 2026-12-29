@@ -719,8 +719,9 @@ impl Lifter {
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: name.span,
-                    message: format!("duplicate declaration of `{}`", name.name),
+                    message: crate::typescript_messages::enum_merges_with_other_declaration(),
                     help: vec![
+                        format!("duplicate declaration of `{}`", name.name),
                         "an enum is also a value, so it can't share a name with a parameter of \
                          its function, or with a variable, function or class in the same block"
                             .to_string(),
@@ -742,7 +743,7 @@ impl Lifter {
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: name.span,
-                message: format!("duplicate declaration of type `{}`", name.name),
+                message: crate::typescript_messages::duplicate_identifier(&name.name),
                 help: vec!["rename the type or the type parameter".to_string()],
                 notes: vec![(param.span, "declared here as a type parameter".to_string())],
             });
@@ -1471,8 +1472,8 @@ impl Lifter {
             | ExprKind::Boolean(_)
             | ExprKind::Null
             | ExprKind::This
-            | ExprKind::ThisOutsideReceiver
-            | ExprKind::Super
+            | ExprKind::ThisOutsideReceiver { .. }
+            | ExprKind::Super { .. }
             | ExprKind::Regex { .. } => {}
         }
         ast.try_expr_mut(id).map_err(arena_failure)?.kind = kind;
@@ -1921,9 +1922,8 @@ mod tests {
         // Only the body block shares the type parameters' scope.
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(
-            diags[0]
-                .message
-                .contains("duplicate declaration of type `T`")
+            diags[0].message.contains("Duplicate identifier 'T'."),
+            "{diags:?}"
         );
     }
 
@@ -1939,14 +1939,16 @@ mod tests {
              function nested(Z: number): void {\n  {\n    enum Z { A }\n  }\n}\n",
         );
         // `nested`'s inner block enum shadows its parameter, as in TypeScript.
-        let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+        assert!(diags.iter().all(|d| d.message
+            == "Enum declarations can only merge with namespace or other enum declarations."));
+        let duplicates: Vec<&str> = diags.iter().map(|d| d.help[0].as_str()).collect();
         let expected: Vec<String> = [
             "E", "K", "L", "M", "N", "P", "Q", "R", "S", "T", "U", "V", "W",
         ]
         .iter()
         .map(|name| format!("duplicate declaration of `{name}`"))
         .collect();
-        assert_eq!(messages, expected, "{diags:?}");
+        assert_eq!(duplicates, expected, "{diags:?}");
     }
 
     #[test]
@@ -1982,7 +1984,10 @@ mod tests {
     fn rejects_an_enum_named_like_a_value_in_its_block() {
         let (_, diags) = pipeline("function f(): void {\n  const E = 1;\n  enum E { A }\n}\n");
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert!(diags[0].message.contains("duplicate declaration of `E`"));
+        assert_eq!(
+            diags[0].message,
+            "Enum declarations can only merge with namespace or other enum declarations."
+        );
     }
 
     // 300 parameters per lifted list: the 219th charge passes the limit.

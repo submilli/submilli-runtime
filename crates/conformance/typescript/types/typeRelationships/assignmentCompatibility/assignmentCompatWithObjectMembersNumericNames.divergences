@@ -5,5 +5,5 @@ line 28: s2
   ours: T2
 
 errors:
-line 6: ours: property `1` has no initializer and is not assigned in the constructor (tsc accepts)
-line 7: ours: property `1` has no initializer and is not assigned in the constructor (tsc accepts)
+line 6: ours: Property '1' has no initializer and is not definitely assigned in the constructor. (tsc accepts)
+line 7: ours: Property '1' has no initializer and is not definitely assigned in the constructor. (tsc accepts)

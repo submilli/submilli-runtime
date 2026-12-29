@@ -70,8 +70,8 @@ line 47: hy2
 
 errors:
 line 7: tsc TS2502: 'e' is referenced directly or indirectly in its own type annotation. (we accept)
-line 20: ours: unresolved identifier `g` (tsc accepts)
-line 22: ours: unresolved identifier `h` (tsc accepts)
-line 24: ours: unresolved identifier `i` (tsc accepts)
-line 44: ours: unresolved identifier `hy1` (tsc accepts)
-line 46: ours: unresolved identifier `hy2` (tsc accepts)
+line 20: ours: `typeof` names a value declared before the annotation: a binding can't name its own type, nor a parameter its own signature's (tsc accepts)
+line 22: ours: `typeof` names a value declared before the annotation: a binding can't name its own type, nor a parameter its own signature's (tsc accepts)
+line 24: ours: `typeof` names a value declared before the annotation: a binding can't name its own type, nor a parameter its own signature's (tsc accepts)
+line 44: ours: `typeof` names a value declared before the annotation: a binding can't name its own type, nor a parameter its own signature's (tsc accepts)
+line 46: ours: `typeof` names a value declared before the annotation: a binding can't name its own type, nor a parameter its own signature's (tsc accepts)

@@ -1,4 +1,5 @@
-// expect-error: unreachable code
+// expect-error: Unreachable code detected.
+// expect-error: missing `main` function
 
 // Dead code inside an if-branch: the unreachable walker must recurse into NarrowRegion.body.
 

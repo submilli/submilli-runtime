@@ -1,4 +1,4 @@
-// expect-error: recursive interface types aren't supported as `as` targets
+// expect-error: `as` to `Node` is not yet supported: recursive interface types aren't supported as `as` targets
 
 interface Node { value: number; next: Node | null; }
 

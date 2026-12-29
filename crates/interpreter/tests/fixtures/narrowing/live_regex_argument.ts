@@ -1,5 +1,5 @@
 // expect-error-count: 1
-// expect-error: expected `string`, got `string | RegExp`
+// expect-error: Type 'string | RegExp' is not assignable to type 'string'.
 // A call in the condition invalidates the preceding module-variable guard.
 let search: string | RegExp = "x";
 function change(): boolean { search = /x/; return false; }

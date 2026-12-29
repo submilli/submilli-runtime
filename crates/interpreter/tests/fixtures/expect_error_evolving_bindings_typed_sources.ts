@@ -1,6 +1,6 @@
-// expect-error: expected `never`, got `number`
-// expect-error: expected `1`, got `number`
-// expect-error: expected `"a"`, got `string`
+// expect-error: Argument of type 'number' is not assignable to parameter of type 'never'.
+// expect-error: Type 'number' is not assignable to type '1'.
+// expect-error: Type 'string' is not assignable to type '"a"'.
 const fixedGlobal: never[] = [];
 let globalArray = [];
 globalArray = fixedGlobal;

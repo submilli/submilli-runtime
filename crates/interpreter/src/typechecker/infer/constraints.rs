@@ -1,5 +1,6 @@
 //! Upper bounds preserve a parameter's identity while exposing its members.
 
+use crate::typescript_messages as ts;
 use std::collections::BTreeSet;
 
 use crate::compiler_error::CompilerFailure;
@@ -200,7 +201,7 @@ impl Inferer<'_> {
             if !self.satisfies_generic_constraint(&actual, &evaluated) {
                 self.error_with_help(
                     span,
-                    format!("Type `{actual}` does not satisfy the constraint `{expected}`"),
+                    ts::constraint_not_satisfied(&actual, &expected),
                     vec![format!(
                         "choose a type argument for `{name}` assignable to `{expected}`"
                     )],
@@ -398,10 +399,7 @@ impl Inferer<'_> {
             super::utility_types::normalize(&Type::KeyOf(Box::new(rigid_object)), self.resolver())
                 .map_err(type_limit_at(span))?;
         if !self.satisfies_generic_constraint(&rigid_index, &keys) {
-            self.error(
-                span,
-                format!("Type `{index}` cannot be used to index type `{object}`"),
-            );
+            self.error(span, ts::cannot_index_type(index, object));
         }
         Ok(())
     }

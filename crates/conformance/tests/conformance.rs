@@ -5,7 +5,9 @@
 //! Header directives (first comment block of a case):
 //! - `// expect-error: <substring>` — the case pins a *by-design* compile
 //!   error (documented divergence); compilation must fail and every needle
-//!   must match a diagnostic.
+//!   must match a diagnostic's message.
+//! - `// expect-help: <substring>` — beside an `expect-error`: the needle must
+//!   match a diagnostic's help or notes.
 //! - `// expect-fail: <reason>` — known gap: the standard says this should
 //!   work and it currently doesn't. The case must fail to compile or trap;
 //!   if it passes, the runner errors so a fixed gap gets its directive
@@ -252,6 +254,23 @@ fn rejected_cases_carry_reasons() {
     );
 }
 
+#[test]
+fn expect_help_reads_the_help_beside_an_error() {
+    let source = "const n: number = \"a\".length();";
+    let diags = compile_script(source, "case.ts", interpreter::FileId(0), &[], &[])
+        .expect_err("the call is rejected");
+    let help = diags[0].help[0].clone();
+    let check = |directives: &str| {
+        parse_directives(directives)
+            .and_then(|directives| assert_diagnostics(&diags, &directives, "case.ts", source))
+    };
+    let error = format!("// expect-error: {}", diags[0].message);
+    assert_eq!(check(&format!("{error}\n// expect-help: {help}")), Ok(()));
+    // The message isn't help, and help alone states no error.
+    assert!(check(&format!("{error}\n// expect-help: {}", diags[0].message)).is_err());
+    assert!(check(&format!("// expect-help: {help}")).is_err());
+}
+
 enum CaseOutcome {
     Passed,
     KnownGap,
@@ -264,10 +283,7 @@ fn run_case(
     tokio: &tokio::runtime::Runtime,
 ) -> Result<CaseOutcome, String> {
     let case_src = fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
-    let directives = parse_directives(&case_src);
-    if !directives.expect_errors.is_empty() && directives.expect_fail.is_some() {
-        return Err("a case can carry `expect-error` or `expect-fail`, not both".into());
-    }
+    let directives = parse_directives(&case_src)?;
 
     let src = format!("{shim}\n{case_src}");
     let filename = rel(path);
@@ -283,7 +299,7 @@ fn run_case(
                     render_diags(&diags, &filename, &src),
                 ));
             }
-            assert_diagnostics(&diags, &directives.expect_errors, &filename, &src)?;
+            assert_diagnostics(&diags, &directives, &filename, &src)?;
             Ok(CaseOutcome::Passed)
         }
         Ok(_) if !directives.expect_errors.is_empty() => Err(format!(
@@ -317,10 +333,11 @@ fn run_case(
 #[derive(Default)]
 struct Directives {
     expect_errors: Vec<String>,
+    expect_help: Vec<String>,
     expect_fail: Option<String>,
 }
 
-fn parse_directives(src: &str) -> Directives {
+fn parse_directives(src: &str) -> Result<Directives, String> {
     let mut directives = Directives::default();
     for line in src.lines().take_while(|l| {
         let t = l.trim_start();
@@ -332,6 +349,12 @@ fn parse_directives(src: &str) -> Directives {
                 directives.expect_errors.push(needle.to_string());
             }
         }
+        if let Some((_, s)) = line.split_once("// expect-help:") {
+            let needle = s.trim();
+            if !needle.is_empty() {
+                directives.expect_help.push(needle.to_string());
+            }
+        }
         if let Some((_, s)) = line.split_once("// expect-fail:") {
             let reason = s.trim();
             if !reason.is_empty() {
@@ -339,26 +362,39 @@ fn parse_directives(src: &str) -> Directives {
             }
         }
     }
-    directives
+    if !directives.expect_errors.is_empty() && directives.expect_fail.is_some() {
+        return Err("a case can carry `expect-error` or `expect-fail`, not both".into());
+    }
+    if directives.expect_errors.is_empty() && !directives.expect_help.is_empty() {
+        return Err("`expect-help` needs an `expect-error` beside it".into());
+    }
+    Ok(directives)
 }
 
 fn assert_diagnostics(
     diags: &[Diagnostic],
-    needles: &[String],
+    directives: &Directives,
     filename: &str,
     src: &str,
 ) -> Result<(), String> {
-    for needle in needles {
+    let fail = |reason: String| {
+        Err(format!(
+            "{reason}.\nactual:\n{}",
+            render_diags(diags, filename, src),
+        ))
+    };
+    for needle in &directives.expect_errors {
+        if !diags.iter().any(|d| d.message.contains(needle)) {
+            return fail(format!("no diagnostic's message contains {needle:?}"));
+        }
+    }
+    for needle in &directives.expect_help {
         let matched = diags.iter().any(|d| {
-            d.message.contains(needle)
-                || d.help.iter().any(|h| h.contains(needle))
+            d.help.iter().any(|h| h.contains(needle))
                 || d.notes.iter().any(|(_, text)| text.contains(needle))
         });
         if !matched {
-            return Err(format!(
-                "expected diagnostic substring {needle:?} not found.\nactual:\n{}",
-                render_diags(diags, filename, src),
-            ));
+            return fail(format!("no diagnostic's help or notes contain {needle:?}"));
         }
     }
     Ok(())

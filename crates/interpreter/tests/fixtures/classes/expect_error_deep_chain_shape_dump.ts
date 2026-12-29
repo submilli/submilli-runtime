@@ -1,12 +1,12 @@
 // Three levels: each member is attributed to the class that declares it, and an
 // override is attributed to the overriding class, not the one it shadows.
-// expect-error: field `nope` does not exist on `C`
-// expect-error: class C extends B
-// expect-error: static kind: string;  // from A
-// expect-error: a: number;  // from A
-// expect-error: b: string;  // from B
-// expect-error: shared(): string;  // from B
-// expect-error: onlyA(): number;  // from A
+// expect-error: Property 'nope' does not exist on type 'C'.
+// expect-help: class C extends B
+// expect-help: static kind: string;  // from A
+// expect-help: a: number;  // from A
+// expect-help: b: string;  // from B
+// expect-help: shared(): string;  // from B
+// expect-help: onlyA(): number;  // from A
 class A {
   static kind: string = "a";
   a: number = 1;

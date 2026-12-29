@@ -1,4 +1,4 @@
-// expect-error: expected `T`, got `number`
+// expect-error: Type 'number' is not assignable to type 'T'.
 
 function inner<U>(y: U): U { return y; }
 

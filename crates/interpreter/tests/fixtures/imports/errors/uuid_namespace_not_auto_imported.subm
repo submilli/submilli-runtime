@@ -1,4 +1,4 @@
-// expect-error: unresolved identifier `uuid`
+// expect-error: Cannot find name 'uuid'.
 function main(): void {
   uuid.v4();
 }

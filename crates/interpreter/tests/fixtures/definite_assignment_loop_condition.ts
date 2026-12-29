@@ -1,4 +1,4 @@
-// expect-error: variable `value` is used before being assigned
+// expect-error: Variable 'value' is used before being assigned.
 function repeat(first: number, second: number): boolean {
   console.log(first, second);
   return false;

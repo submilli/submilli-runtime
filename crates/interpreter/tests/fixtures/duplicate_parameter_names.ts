@@ -6,21 +6,21 @@
 // The shapes are what this file pins. That each is reported exactly *once* is a
 // count, which no `expect-error` directive can express — it lives in
 // `a_duplicate_parameter_reports_once_per_list` beside `resolve_params`.
-// expect-error: duplicate parameter `a`
-// expect-error: duplicate parameter `b`
-// expect-error: duplicate parameter `c`
-// expect-error: duplicate parameter `d`
-// expect-error: duplicate parameter `e`
-// expect-error: duplicate parameter `g`
-// expect-error: duplicate parameter `h`
-// expect-error: duplicate parameter `r`
-// expect-error: duplicate parameter `v`
+// expect-error: Duplicate identifier 'a'.
+// expect-error: Duplicate identifier 'b'.
+// expect-error: Duplicate identifier 'c'.
+// expect-error: Duplicate identifier 'd'.
+// expect-error: Duplicate identifier 'e'.
+// expect-error: Duplicate identifier 'g'.
+// expect-error: Duplicate identifier 'h'.
+// expect-error: Duplicate identifier 'r'.
+// expect-error: Duplicate identifier 'v'.
 // A function *type* has no bindings — its names are documentary — but they still
 // have to be distinct, and those lists reach neither `resolve_params` nor the
 // arrow path.
-// expect-error: duplicate parameter `w`
-// expect-error: duplicate parameter `y`
-// expect-error: previously declared here
+// expect-error: Duplicate identifier 'w'.
+// expect-error: Duplicate identifier 'y'.
+// expect-help: previously declared here
 
 interface Shaped {
     // Interface method signatures route through the same resolver.

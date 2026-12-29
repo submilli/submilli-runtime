@@ -1,5 +1,6 @@
 // expect-error-count: 1
-// expect-error: `+` not defined for `number | Value` and `number`
+// expect-error: Operator '+' cannot be applied to types 'number | Value' and 'number'.
+// expect-help: `+` not defined for `number | Value` and `number`
 // A call in the condition invalidates the preceding module-variable guard.
 let calls: number = 0;
 class Value {

@@ -1,4 +1,4 @@
-// expect-error: field `missing` does not exist on `{ type: string }`
+// expect-error: Property 'missing' does not exist on type '{ type: string }'.
 
 function main(): void {
   const status: { type: string } = { type: "completed" };

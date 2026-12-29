@@ -1,7 +1,8 @@
 // Parameter types that refer back to themselves don't merge into one
 // combined parameter, so the union is reported as not callable rather than
 // merged forever.
-// expect-error: cannot call value of type
+// expect-error: This expression is not callable.
+// expect-help: Each member of the union type '((arg0: Dept) => string) | ((arg0: Emp) => string)' has signatures, but none of those signatures are compatible with each other.
 // expect-error-count: 1
 interface Emp {
   name: string;

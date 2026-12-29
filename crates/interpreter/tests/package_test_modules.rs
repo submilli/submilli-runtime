@@ -428,26 +428,31 @@ fn a_test_may_import_only_its_own_packages_src_modules() {
     let cases = [
         (
             "import { x } from \"../../../other/src/x\";",
-            "import escapes package directory: `../../../other/src/x` climbs above the package root | \
+            "Cannot find module '../../../other/src/x' or its corresponding type declarations. | \
+             import escapes package directory: `../../../other/src/x` climbs above the package root \
              a test may import only its own package's `src/` modules by relative path; import \
              another package by name: `import { … } from \"@org/pkg\"`",
         ),
         (
             "import { y } from \"./helpers\";",
-            "`./helpers` resolves to `tests/sub/helpers`, outside the package's `src/` | move \
+            "Cannot find module './helpers' or its corresponding type declarations. | \
+             `./helpers` resolves to `tests/sub/helpers`, outside the package's `src/` move \
              shared code into `src/` (e.g. `../../src/helpers`) or import the other package by name",
         ),
         (
             "import { answer } from \"../../src/lib\";",
-            "`../../src/lib` is the package's entry module | import it by name: `from \"@test/paths\"`",
+            "Cannot find module '../../src/lib' or its corresponding type declarations. | \
+             `../../src/lib` is the package's entry module import it by name: `from \"@test/paths\"`",
         ),
         (
             "import { z } from \"../../src/pahts\";",
-            "no such module `../../src/pahts` | modules in src/: `../../src/paths`",
+            "Cannot find module '../../src/pahts' or its corresponding type declarations. | \
+             no such module `../../src/pahts` modules in src/: `../../src/paths`",
         ),
         (
             "import { notExported } from \"../../src/paths\";",
-            "`notExported` is not exported from `../../src/paths` | add `export` to `notExported` \
+            "Module '\"../../src/paths\"' declares 'notExported' locally, but it is not exported. | \
+             add `export` to `notExported` \
              in `src/paths`; non-entry exports reach only this package's tests, never programs or \
              `submilli docs`",
         ),
@@ -467,7 +472,9 @@ fn a_test_may_import_only_its_own_packages_src_modules() {
     .expect_err("missing export");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].starts_with("module `../src/paths` does not export `nothing` | exports: `BASE`"),
+        errors[0].starts_with(
+            "Module '\"../src/paths\"' has no exported member 'nothing'. | exports: `BASE`"
+        ),
         "{errors:?}"
     );
 }
@@ -483,26 +490,29 @@ fn a_public_build_gives_tests_no_modules() {
     .expect_err("no test surface");
     assert_eq!(
         errors,
-        ["no such module `../src/paths` | `src/` has no modules besides the entry module"]
+        [
+            "Cannot find module '../src/paths' or its corresponding type declarations. | \
+          no such module `../src/paths` `src/` has no modules besides the entry module"
+        ]
     );
 }
 
 #[test]
 fn an_ordinary_script_keeps_the_single_file_error() {
-    let errors: Vec<String> = compile_script(
+    let errors = compile_script(
         "import { customerPath } from \"./paths\";\nfunction main(): void {}\n",
         "main.ts",
         FileId(0),
         &[],
         &[],
     )
-    .expect_err("relative import is refused")
-    .into_iter()
-    .map(|diagnostic| diagnostic.message)
-    .collect();
+    .expect_err("relative import is refused");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].contains("this is a single-file program"),
+        errors[0]
+            .help
+            .iter()
+            .any(|help| help.contains("this is a single-file program")),
         "{errors:?}"
     );
 }
@@ -744,7 +754,7 @@ fn generic_method_does_not_satisfy_plain_overloads() {
     assert!(
         errors
             .iter()
-            .any(|error| error.contains("expected `Child`, got `Identity`")),
+            .any(|error| error.contains("Type 'Identity' is not assignable to type 'Child'.")),
         "{errors:?}"
     );
 }

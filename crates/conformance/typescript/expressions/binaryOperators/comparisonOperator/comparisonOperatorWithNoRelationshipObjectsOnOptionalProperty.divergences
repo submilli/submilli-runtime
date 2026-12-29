@@ -1,11 +1,11 @@
 types: 70 of 75 tsc entries compared, 0 differ
 
 errors:
-line 14: ours: `<` not defined for `A1` and `B1` (tsc accepts)
-line 15: ours: `<` not defined for `B1` and `A1` (tsc accepts)
-line 18: ours: `>` not defined for `A1` and `B1` (tsc accepts)
-line 19: ours: `>` not defined for `B1` and `A1` (tsc accepts)
-line 22: ours: `<=` not defined for `A1` and `B1` (tsc accepts)
-line 23: ours: `<=` not defined for `B1` and `A1` (tsc accepts)
-line 26: ours: `>=` not defined for `A1` and `B1` (tsc accepts)
-line 27: ours: `>=` not defined for `B1` and `A1` (tsc accepts)
+line 14: ours: Operator '<' cannot be applied to types 'A1' and 'B1'. (tsc accepts)
+line 15: ours: Operator '<' cannot be applied to types 'B1' and 'A1'. (tsc accepts)
+line 18: ours: Operator '>' cannot be applied to types 'A1' and 'B1'. (tsc accepts)
+line 19: ours: Operator '>' cannot be applied to types 'B1' and 'A1'. (tsc accepts)
+line 22: ours: Operator '<=' cannot be applied to types 'A1' and 'B1'. (tsc accepts)
+line 23: ours: Operator '<=' cannot be applied to types 'B1' and 'A1'. (tsc accepts)
+line 26: ours: Operator '>=' cannot be applied to types 'A1' and 'B1'. (tsc accepts)
+line 27: ours: Operator '>=' cannot be applied to types 'B1' and 'A1'. (tsc accepts)

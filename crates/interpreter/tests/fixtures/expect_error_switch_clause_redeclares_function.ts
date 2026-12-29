@@ -1,5 +1,5 @@
 // The clauses of a `switch` share one scope, as in JavaScript (TS2393).
-// expect-error: binding `f` is already declared in this scope
+// expect-error: Duplicate function implementation.
 // expect-error-count: 1
 function pick(kind: number): string {
   switch (kind) {

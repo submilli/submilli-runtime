@@ -1,4 +1,4 @@
-// expect-error: bogus
+// expect-error: Property 'bogus' does not exist on type 'Response'.
 
 import { get, Response } from "submilli:http";
 

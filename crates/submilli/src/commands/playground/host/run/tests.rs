@@ -225,6 +225,23 @@ async fn a_compile_error_returns_diagnostics_with_line_and_column() {
 }
 
 #[tokio::test]
+async fn a_compile_error_carries_its_help() {
+    let host = host().await;
+    let output = host
+        .run(
+            PLAIN,
+            "function main(): void { const xs = [1]; console.log(xs.lenght); }",
+        )
+        .await;
+    let error = error_json(&output);
+    let help = error["diagnostics"][0]["help"].as_array().unwrap();
+    assert!(
+        help.iter().any(|line| line == "did you mean `length`?"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn printing_more_than_a_mebibyte_fails_the_run() {
     let host = host().await;
     let output = host

@@ -1,4 +1,4 @@
-// expect-error: expected `First.A`, got `Second | Third`
+// expect-error: This comparison appears to be unintentional because the types 'First.A' and 'Second | Third' have no overlap.
 enum First { A = 2 }
 enum Second { B = 3 }
 enum Third { C = 4 }

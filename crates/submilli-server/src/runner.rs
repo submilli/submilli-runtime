@@ -637,6 +637,18 @@ fn diagnostic_payloads(
             .saturating_sub(message.text.len())
             .saturating_sub(64);
         omitted |= message.truncated;
+        let mut help = Vec::new();
+        for line in diagnostic.help.iter().take(RenderLimits::default().steps) {
+            if remaining < 128 {
+                break;
+            }
+            let line = bounded_text(line, remaining.min(RenderLimits::default().bytes))?;
+            remaining = remaining.saturating_sub(line.text.len()).saturating_sub(64);
+            omitted |= line.truncated;
+            help.try_reserve(1).map_err(|_| RenderError::Allocation)?;
+            help.push(line.text);
+        }
+        omitted |= help.len() != diagnostic.help.len();
         let mut notes = Vec::new();
         for (span, text) in diagnostic.notes.iter().take(RenderLimits::default().steps) {
             if remaining < 128 {
@@ -666,6 +678,7 @@ fn diagnostic_payloads(
             line,
             column,
             message: message.text,
+            help,
             notes,
         });
     }
@@ -998,6 +1011,30 @@ mod tests {
             diagnostic_position(&sources, interpreter::Span::at(file)).unwrap(),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn diagnostic_payloads_bound_the_help_lines() {
+        let (sources, file) = Sources::single("test.ts", "x").unwrap();
+        let payloads = |help: Vec<String>| {
+            let diagnostic = Diagnostic {
+                severity: Severity::Error,
+                span: interpreter::Span::at(file),
+                message: "message".into(),
+                help,
+                notes: vec![],
+            };
+            diagnostic_payloads(&sources, &[diagnostic]).unwrap()
+        };
+        let (kept, omitted) = payloads(vec!["first".into(), "second".into()]);
+        assert_eq!(kept[0].help, ["first", "second"]);
+        assert!(!omitted);
+
+        let (kept, omitted) = payloads(vec!["x".repeat(100_000); 100]);
+        let bytes: usize = kept[0].help.iter().map(String::len).sum();
+        assert!(!kept[0].help.is_empty());
+        assert!(bytes <= 512 * 1024, "{bytes}");
+        assert!(omitted);
     }
 
     #[test]

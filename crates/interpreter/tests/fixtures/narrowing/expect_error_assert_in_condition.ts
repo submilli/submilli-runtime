@@ -1,4 +1,4 @@
-// expect-error: expected a value in this condition, got `void`
+// expect-error: An expression of type 'void' cannot be tested for truthiness.
 function assertIsString(x: unknown): asserts x is string {
   if (typeof x !== "string") throw new Error("not a string");
 }

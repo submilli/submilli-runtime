@@ -1,5 +1,5 @@
 // expect-error-count: 1
-// expect-error: wings
+// expect-error: Property 'wings' does not exist on type 'Animal'.
 // The closure returns its widest `return`, so a member only the narrower one
 // has is not readable on the result.
 

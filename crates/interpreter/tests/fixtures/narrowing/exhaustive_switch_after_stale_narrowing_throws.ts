@@ -1,4 +1,5 @@
 // expect-error: non-exhaustive `switch`: missing case(s) "c"
+// expect-error: Function lacks ending return statement and return type does not include 'undefined'.
 // The intervening call invalidates the narrowing, so both switches must handle "c".
 let tag: "a" | "b" | "c" = "a";
 

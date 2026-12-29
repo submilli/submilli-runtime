@@ -1,4 +1,5 @@
-// expect-error: `in` operator receiver must be an object
+// expect-error: Type 'string' is not assignable to type 'object'.
+// expect-help: `in` operator receiver must be an object
 
 function check(s: string): boolean {
   return "length" in s;

@@ -1,4 +1,5 @@
-// expect-error: expected `:` to complete ternary expression
+// expect-error: ':' expected.
+// expect-error: Cannot find name 'x'.
 
 function main(): void {
   const x: number = true ? 1;

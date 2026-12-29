@@ -1,7 +1,25 @@
 // A comparison whose operand types share no value is rejected, as tsc rejects
 // it (TS2367), even under the looser comparable relation.
-// expect-error: expected `NeedsB`, got `Other`
+// expect-error: This comparison appears to be unintentional because the types 'NeedsB' and 'Other' have no overlap.
 // expect-error-count: 19
+// expect-error: This comparison appears to be unintentional because the types 'Box<Box<Box<Box<number>>>>' and 'Box<Box<Box<Box<string>>>>' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Maybe<number>' and 'Maybe<string>' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Keeper<number>' and 'Keeper<string>' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Chain<number>' and 'Chain<string>' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Slot<number>' and 'Slot<string>' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'T' and 'U' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'T[]' and 'U[]' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'T & number' and '"a"' have no overlap.
+// expect-error: Type '"b"' is not comparable to type 'T & number'.
+// expect-error: This comparison appears to be unintentional because the types 'number[]' and 'string[]' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types '(arg0: number) => string' and '() => number' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'HasM' and 'HasX' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Weak' and '1' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types '{ b?: number }' and '{ b: string }' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'true' and 'Weak' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Secret' and 'Hidden' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Safe' and 'Hidden' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Mode' and 'Weak' have no overlap.
 interface NeedsB { b: number }
 interface Other { c: number }
 interface HasM { m(): number }

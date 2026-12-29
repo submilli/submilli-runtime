@@ -1,7 +1,7 @@
 // A `default` after cases naming every member of `S` still holds `WithEnum`,
 // whose `tag` can be `"p"`, the value `WithLiteral`'s cases leave, as in
 // TypeScript.
-// expect-error: field `d` does not exist on all members of `WithEnum | WithLiteral`
+// expect-error: Property 'd' does not exist on type 'WithEnum | WithLiteral'.
 // expect-error-count: 1
 enum S {
   P = "p",

@@ -5,10 +5,7 @@
 // named `as` is an operand, not a cast.
 // expect-error-count: 5
 // expect-error: the `delete` operator is not supported
-// expect-error: the `delete` operator is not supported
-// expect-error: the `delete` operator is not supported
-// expect-error: the `delete` operator is not supported
-// expect-error: unresolved identifier `missing`
+// expect-error: Cannot find name 'missing'.
 
 type Draft = { id: number; note?: string };
 

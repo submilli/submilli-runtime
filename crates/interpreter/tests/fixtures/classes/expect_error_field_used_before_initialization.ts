@@ -1,9 +1,9 @@
 // Field initializers run in declaration order, before the constructor assigns
 // its parameter properties (ES2022, as TypeScript reports with TS2729). A
 // closure reads later and an inherited field is already set, so both are fine.
-// expect-error: property `b` is used before its initialization
-// expect-error: property `n` is used before its initialization
-// expect-error: property `q` is used before its initialization
+// expect-error: Property 'b' is used before its initialization.
+// expect-error: Property 'n' is used before its initialization.
+// expect-error: Property 'q' is used before its initialization.
 // expect-error-count: 3
 class A {
   x: string = this.b.toUpperCase();

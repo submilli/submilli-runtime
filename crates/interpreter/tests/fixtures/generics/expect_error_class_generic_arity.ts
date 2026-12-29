@@ -1,4 +1,4 @@
-// expect-error: class `Box` expects 1 type argument, got 2
+// expect-error: Generic type 'Box<T>' requires 1 type argument(s).
 class Box<T> {
   constructor(private value: T) {}
 }

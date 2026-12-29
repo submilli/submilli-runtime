@@ -5,6 +5,7 @@
 use crate::compiler_error::CompilerFailure;
 use crate::literal_units::push_literal_text;
 use crate::runtime::number::{pow_js, to_int32, to_uint32};
+use crate::typescript_messages as ts;
 use crate::{BinOp, ExprId, ExprKind, MangledName, Type, TypedExprKind, UnOp};
 
 use super::assignable::TypeResolver;
@@ -175,8 +176,13 @@ impl super::Inferer<'_> {
         };
         self.error_with_help(
             span,
-            format!("this comparison is always `{always}`: {what}, which equals no other value"),
-            vec!["keep it in a variable to compare it by identity".to_string()],
+            ts::object_comparison_is_constant(always),
+            vec![
+                format!(
+                    "this comparison is always `{always}`: {what}, which equals no other value"
+                ),
+                "keep it in a variable to compare it by identity".to_string(),
+            ],
         );
     }
 
@@ -188,8 +194,14 @@ impl super::Inferer<'_> {
         };
         self.error_with_help(
             span,
-            format!("this comparison is always `{always}`: `NaN` is not equal to any value, itself included"),
-            vec!["use `Number.isNaN(x)` to test for `NaN`".to_string()],
+            ts::condition_is_constant(always),
+            vec![
+                format!(
+                    "this comparison is always `{always}`: `NaN` is not equal to any value, \
+                     itself included"
+                ),
+                "use `Number.isNaN(x)` to test for `NaN`".to_string(),
+            ],
         );
     }
 }

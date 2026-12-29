@@ -6,6 +6,7 @@
 //! (PackageDeclaration, codegen) see only `TypeVar`s.
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use std::collections::BTreeMap;
 
@@ -842,12 +843,7 @@ impl Inferer<'_> {
                 };
                 self.error_with_help(
                     span,
-                    format!(
-                        "{} expects {} type argument(s), got {}",
-                        key.describe(),
-                        expected,
-                        targs.len(),
-                    ),
+                    ts::type_argument_count(&expected, targs.len()),
                     vec![help],
                 );
             }
@@ -893,29 +889,11 @@ impl Inferer<'_> {
                 member: key,
                 sig: &sig,
             });
-            let msg = if has_rest {
-                format!(
-                    "{} expects {}+ argument(s), got {}",
-                    key.describe(),
-                    min_args,
-                    args.len(),
-                )
-            } else if min_args == max_args {
-                format!(
-                    "{} expects {} argument(s), got {}",
-                    key.describe(),
-                    max_args,
-                    args.len(),
-                )
-            } else {
-                format!(
-                    "{} expects {}-{} argument(s), got {}",
-                    key.describe(),
-                    min_args,
-                    max_args,
-                    args.len(),
-                )
-            };
+            let msg = super::diagnostics::argument_count_message(
+                min_args,
+                (!has_rest).then_some(max_args),
+                args.len(),
+            );
             self.error_with_help(span, msg, vec![help]);
         }
 
@@ -972,9 +950,10 @@ impl Inferer<'_> {
         {
             self.error(
                 span,
-                format!(
-                    "expected {min_args}-{max_args} argument(s), got {}",
-                    typed_args.len()
+                super::diagnostics::argument_count_message(
+                    min_args,
+                    (!has_rest).then_some(max_args),
+                    typed_args.len(),
                 ),
             );
         }
@@ -1107,9 +1086,12 @@ impl Inferer<'_> {
         if array_flat {
             let this_ty = self.instantiate(&sub, &Type::TypeVar("A".into()), span)?;
             if !super::assignable(&receiver_ty, &this_ty, self.resolver()) {
-                self.error(
+                self.error_with_help(
                     span,
-                    format!("`flat` expects a receiver of type `{this_ty}`, got `{receiver_ty}`"),
+                    ts::this_context_not_assignable(&receiver_ty, &this_ty),
+                    vec![format!(
+                        "`flat` expects a receiver of type `{this_ty}`, got `{receiver_ty}`"
+                    )],
                 );
             }
         }
@@ -2531,7 +2513,7 @@ impl Inferer<'_> {
                             .try_expr(arg_id)
                             .map_err(super::arena_failure)?
                             .span;
-                        self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                        self.error(span, ts::spread_argument_needs_tuple_or_rest());
                         (typed, source_ty)
                     } else {
                         let element = super::expr::spread_element_type(source_ty.peel())
@@ -2544,11 +2526,12 @@ impl Inferer<'_> {
                                 .try_expr(arg_id)
                                 .map_err(super::arena_failure)?
                                 .span;
-                            self.error(
+                            self.error_with_help(
                                 span,
-                                format!(
+                                ts::not_iterable(&source_ty),
+                                vec![format!(
                                     "expected an array to spread or an iterable, got `{source_ty}`"
-                                ),
+                                )],
                             );
                             Type::Error
                         };
@@ -2728,7 +2711,7 @@ impl Inferer<'_> {
                 continue;
             }
             let help = self.render_help_list(self.type_mismatch_help(&param, &check.arg_ty));
-            self.error_type_mismatch(span, &param, &check.arg_ty, help);
+            self.error_argument_mismatch(span, &param, &check.arg_ty, help);
         }
         Ok(())
     }
@@ -3208,11 +3191,12 @@ impl Inferer<'_> {
         let arg_span = self.argument_span(arg)?;
         let _: () = match error {
             UnifyError::Conflict { .. } if already_reported => {}
-            UnifyError::Conflict { name, prev, new } => self.error(
+            UnifyError::Conflict { name, prev, new } => self.error_with_help(
                 arg_span,
-                format!(
+                ts::argument_not_assignable(&new, &prev),
+                vec![format!(
                     "type parameter `{name}` already bound to `{prev}`, cannot bind to `{new}`"
-                ),
+                )],
             ),
             UnifyError::Mismatch { expected, got } => {
                 if self.structural_member_unify(sub, param_ty, arg_ty) || already_reported {
@@ -3221,7 +3205,13 @@ impl Inferer<'_> {
                 let expected = sub.apply_or_record(&expected, &self.type_limits);
                 let mut help = vec![signature_help(self)];
                 help.extend(self.render_help_list(self.type_mismatch_help(&expected, &got)));
-                self.error_type_mismatch(arg_span, &expected, &got, help);
+                // The error can be about a part of the argument, such as an
+                // array's element type.
+                if got == *arg_ty {
+                    self.error_argument_mismatch(arg_span, &expected, &got, help);
+                } else {
+                    self.error_type_mismatch(arg_span, &expected, &got, help);
+                }
             }
         };
         Ok(())
@@ -3337,12 +3327,7 @@ impl Inferer<'_> {
                 };
                 self.error_with_help(
                     span,
-                    format!(
-                        "{} expects {} type argument(s), got {}",
-                        callee.subject(&callee_ident.name, &generics),
-                        expected,
-                        targs.len(),
-                    ),
+                    ts::type_argument_count(&expected, targs.len()),
                     vec![help],
                 );
             }
@@ -3374,27 +3359,11 @@ impl Inferer<'_> {
                 .any(|arg| self.ast.call_spread_args.contains(arg))
         {
             let help = self.generic_callee_lift(callee, &callee_ident, &generics, &params, &ret);
-            let subject = callee.subject(&callee_ident.name, &generics);
-            let msg = if has_rest {
-                format!(
-                    "{subject} expects {}+ argument(s), got {}",
-                    min_args,
-                    args.len(),
-                )
-            } else if min_args == max_args {
-                format!(
-                    "{subject} expects {} argument(s), got {}",
-                    max_args,
-                    args.len()
-                )
-            } else {
-                format!(
-                    "expected {}-{} argument(s), got {}",
-                    min_args,
-                    max_args,
-                    args.len(),
-                )
-            };
+            let msg = super::diagnostics::argument_count_message(
+                min_args,
+                (!has_rest).then_some(max_args),
+                args.len(),
+            );
             self.error_with_help(span, msg, vec![help]);
         }
 
@@ -3442,9 +3411,10 @@ impl Inferer<'_> {
         {
             self.error(
                 span,
-                format!(
-                    "expected {min_args}-{max_args} argument(s), got {}",
-                    typed_args.len()
+                super::diagnostics::argument_count_message(
+                    min_args,
+                    (!has_rest).then_some(max_args),
+                    typed_args.len(),
                 ),
             );
         }
@@ -5035,7 +5005,7 @@ mod tests {
             "#);
         assert!(!diags.is_empty(), "expected at least one diagnostic");
         let saw_clean = diags.iter().any(|d| {
-            d.message.contains("`1`") && d.message.contains("`\"x\"`") && !d.message.contains("`T`")
+            d.message.contains("'1'") && d.message.contains("'\"x\"'") && !d.message.contains("'T'")
         });
         assert!(
             saw_clean,
@@ -5058,8 +5028,10 @@ mod tests {
         let saw_clean = diags.iter().any(|d| {
             d.message.contains('T')
                 && d.message.contains('U')
-                && !d.message.contains("`T`, cannot bind to `T`")
-                && !d.message.contains("`T` already bound to `T`")
+                && !d.help.iter().any(|line| {
+                    line.contains("`T`, cannot bind to `T`")
+                        || line.contains("`T` already bound to `T`")
+                })
         });
         assert!(
             saw_clean,
@@ -5125,9 +5097,9 @@ mod tests {
             }
             "#);
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("method `map` expects 1 type argument(s), got 2")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("Expected 1 type arguments, but got 2.")),
             "expected type-arg arity diagnostic, got: {diags:?}",
         );
     }
@@ -5305,9 +5277,9 @@ mod tests {
             function main(): void { let x = tag(); }
             "#);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected 1+ argument(s), got 0")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Expected at least 1 arguments, but got 0.")),
             "expected arity diagnostic with '+' form, got: {diags:?}",
         );
     }

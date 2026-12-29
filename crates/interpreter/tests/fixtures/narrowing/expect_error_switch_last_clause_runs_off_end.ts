@@ -1,7 +1,7 @@
 // The last clause of a switch leaves it by running off its end, so what holds
 // there joins what holds after the switch, as a `break` would.
-// expect-error: expected `string`, got `number | string`
-// expect-error: expected `null`, got `number | null`
+// expect-error: Type 'number | string' is not assignable to type 'string'.
+// expect-error: Type 'number | null' is not assignable to type 'null'.
 // expect-error-count: 2
 function pick(): number {
   return 2;

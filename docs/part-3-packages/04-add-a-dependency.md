@@ -52,7 +52,7 @@ submilli build check -p @pied-piper/support
 ```
 
 ```text
-error: package `@pied-piper/billing` not found
+error: Cannot find module '@pied-piper/billing' or its corresponding type declarations.
  --> packages/support/src/lib.ts:1:29
   |
 1 | import { applyCredit } from "@pied-piper/billing";

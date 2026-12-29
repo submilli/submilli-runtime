@@ -9,7 +9,7 @@ line 241: k
   ours: "a" | "b"
 
 errors:
-line 12: ours: unreachable code (tsc accepts)
+line 12: ours: Unreachable code detected. (tsc accepts)
 line 15: ours: expected `Error`, got `number` (tsc accepts)
 line 236: ours: non-exhaustive `switch`: missing case(s) "a", "b" (tsc accepts)
-line 237: ours: `switch` case body must end with `break` or `return` — no fallthrough (tsc accepts)
+line 237: ours: Fallthrough case in switch. (tsc accepts)

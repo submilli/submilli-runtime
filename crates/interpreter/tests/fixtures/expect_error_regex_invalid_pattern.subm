@@ -1,4 +1,4 @@
-// expect-error: invalid regex pattern
+// expect-error: invalid regex pattern: regex parse error:
 
 function main(): void {
   const r = /(/;

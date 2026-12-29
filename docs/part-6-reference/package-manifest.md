@@ -474,12 +474,14 @@ no readme examples it prints
 test`. A program run with `submilli run` that imports it fails to compile:
 
 ```text
-error: package `submilli:test` not found
+error: Cannot find module 'submilli:test' or its corresponding type declarations.
  --> t.ts:1:23
   |
 1 | import { label } from "submilli:test";
   |                       ^^^^^^^^^^^^^^^
 2 | function main(): void { label("x"); }
+  |
+help: package `submilli:test` not found
   |
 help: `submilli:test` is only available to test files run via `submilli build test`; it is not importable from a program run with `submilli run`
 ```

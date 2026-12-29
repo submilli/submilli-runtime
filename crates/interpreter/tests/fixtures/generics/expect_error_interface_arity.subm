@@ -1,4 +1,5 @@
-// expect-error: interface `Box` expects 1 type argument, got 2
+// expect-error: Generic type 'Box<T>' requires 1 type argument(s).
+// expect-error: `main` must have no parameters
 
 interface Box<T> {
   value: T;

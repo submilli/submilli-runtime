@@ -1,6 +1,7 @@
 // Casting a concrete object to a structurally-unrelated interface is rejected statically
 // (relatedness uses the interface's data shape).
-// expect-error: no assignable direction between these types
+// expect-error: Conversion of type '{ age: number }' to type 'HasName' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+// expect-help: re-check the target — a typed value is usually usable directly. For a deliberate dynamic reinterpretation, cast through `unknown`: `x as unknown as HasName`
 
 interface HasName {
   name: string;

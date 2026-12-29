@@ -1,6 +1,8 @@
-// expect-error: cannot read field `length` on non-object type `null`
-// expect-error: cannot read field `len` on non-object type `null`
-// expect-error: was dropped by the write
+// expect-error: 'x' is possibly 'null'.
+// expect-help: cannot read field `length` on `null`
+// expect-error: 'obj.foo' is possibly 'null'.
+// expect-help: cannot read field `len` on `null`
+// expect-help: was dropped by the write
 
 function noop(): void {}
 

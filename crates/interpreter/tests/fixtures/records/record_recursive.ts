@@ -1,6 +1,6 @@
 interface Container { values: Values; }
 interface Values { [key: string]: number; }
-type Tree = Record<string, Tree | number>;
+type Tree = { [key: string]: Tree | number };
 function main(): void {
   let caught = false;
   try { const value = JSON.parse('{"values":{"x":"bad"}}') as Container; } catch (e: Error) { caught = true; }

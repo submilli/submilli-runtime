@@ -17,7 +17,9 @@ use crate::{
 };
 
 use super::assignable::{TypeResolver, strict_subtype};
+use super::diagnostics::with_fact;
 use super::format_signature::SignatureKind;
+use super::mismatch::{MismatchSite, properties_missing_message};
 use super::missing_reads::PendingRead;
 use super::namespace_symbol;
 use super::reserved::{is_reserved_object_field, override_field_signature, reserved_field_message};
@@ -27,6 +29,7 @@ use crate::did_you_mean;
 use crate::lower_patterns::OBJECT_PROTOTYPE_MEMBERS;
 use crate::type_size::{TypeBudget, TypeTooLarge, map_children};
 use crate::types::{EnumValue, LiteralF64};
+use crate::typescript_messages as ts;
 
 use super::type_aliases::alias_ref_body;
 use super::{Inferer, assignable, narrowing, object_normalization};
@@ -189,6 +192,15 @@ fn variant_matches(
     required_satisfied && no_excess
 }
 
+/// An object type of `fields` alone.
+fn plain_object_type(fields: BTreeMap<String, crate::ObjectField>) -> Type {
+    Type::Object {
+        fields,
+        index: None,
+        more_indexes: Vec::new(),
+    }
+}
+
 /// Whether `ty` is a primitive or a unit type: it has no fields an object
 /// literal could provide.
 fn is_primitive(ty: &Type) -> bool {
@@ -247,6 +259,87 @@ fn tag_fits(ty: &Type, value: &narrowing::LiteralValue) -> bool {
             LiteralValue::of_enum_member(member).as_ref() == Some(value)
         }
         (other, _) => !is_primitive(other),
+    }
+}
+
+/// What `typeof` can give, as TypeScript lists it.
+const TYPEOF_RESULTS: &str = "\"bigint\" | \"boolean\" | \"function\" | \"number\" | \
+     \"object\" | \"string\" | \"symbol\" | \"undefined\"";
+
+/// TypeScript's sentence for a static member a class doesn't have.
+fn static_miss_message(member: &str, class_name: &str, suggestion: Option<&str>) -> String {
+    let class = format!("typeof {class_name}");
+    match did_you_mean::typescript_suggestion(member, suggestion) {
+        Some(suggestion) => ts::property_does_not_exist_did_you_mean(member, class, suggestion),
+        None => ts::property_does_not_exist(member, class),
+    }
+}
+
+/// TypeScript's sentence for a member an enum doesn't have.
+pub(super) fn enum_member_miss_message<'a>(
+    member: &str,
+    enum_name: &str,
+    variants: impl Iterator<Item = &'a String>,
+) -> String {
+    static_miss_message(
+        member,
+        display_type_name(enum_name),
+        did_you_mean::closest_match(member, variants.map(String::as_str)),
+    )
+}
+
+/// Whether `ty` is a union of functions exactly one of which is generic. tsc
+/// gives such a union the generic member's signature.
+fn has_one_generic_function(ty: &Type) -> bool {
+    let Type::Union(members) = ty.peel() else {
+        return false;
+    };
+    let is_function = |member: &Type| matches!(member.peel(), Type::Function { .. });
+    members.iter().all(is_function)
+        && members.iter().filter(|m| m.is_generic_function()).count() == 1
+}
+
+/// Whether some value of `ty` is a bigint.
+fn may_be_bigint(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Union(members) => members.iter().any(may_be_bigint),
+        other => other.is_bigint(),
+    }
+}
+
+/// Why `ty` can't be called, as TypeScript puts it under "This expression is
+/// not callable."
+fn not_callable_reason(ty: &Type) -> String {
+    let Type::Union(members) = ty.peel() else {
+        return ts::no_call_signatures(ty);
+    };
+    let callable = members
+        .iter()
+        .filter(|member| matches!(member.peel(), Type::Function { .. }))
+        .count();
+    if callable == members.len() {
+        ts::union_signatures_incompatible(ty)
+    } else if callable > 0 {
+        ts::union_partly_callable(ty)
+    } else {
+        ts::no_call_signatures(ty)
+    }
+}
+
+/// TypeScript's sentence for a chain step on a receiver with nothing left to
+/// read once `null` and `undefined` are gone; `receiver` is what is left and
+/// `index` the type of an index step's index. `None` when that isn't known.
+fn chain_step_miss_message(
+    part: &ChainPart,
+    receiver: &str,
+    index: Option<&str>,
+) -> Option<String> {
+    match part {
+        ChainPart::Field { name, .. } => Some(ts::property_does_not_exist(&name.name, receiver)),
+        ChainPart::Call { .. } => Some(ts::not_callable()),
+        ChainPart::Index { .. } | ChainPart::NonNull { .. } => {
+            index.map(|index| ts::implicit_any_index(index, receiver))
+        }
     }
 }
 
@@ -1024,18 +1117,21 @@ impl Inferer<'_> {
             ExprKind::As { expr: inner, ty } => self.infer_as(inner, ty, span),
             ExprKind::InstanceOf { value, ty } => self.infer_instanceof(value, ty, span),
             ExprKind::Regex { source, flags } => Ok(self.infer_regex(source, flags, span)),
-            ExprKind::ThisOutsideReceiver => {
-                self.error_with_help(
-                    span,
-                    "`this` is only valid inside a class method or constructor body".into(),
-                    vec!["reference `this` from within a class method or `constructor`".into()],
-                );
+            ExprKind::ThisOutsideReceiver {
+                in_function_declaration,
+            } => {
+                let fact =
+                    "`this` is only valid inside a class method or constructor body".to_string();
+                let repair =
+                    "reference `this` from within a class method or `constructor`".to_string();
+                let sentence = in_function_declaration.then(ts::this_has_no_type);
+                self.error_with_fact(span, sentence, fact, vec![repair]);
                 Ok((TypedExprKind::Null, Type::Error))
             }
             ExprKind::This => Ok(if let Some(ty) = &self.function_this {
                 (TypedExprKind::This, ty.clone())
             } else if let Some(ty) = self.current_class.clone() {
-                self.note_read_before_super(span);
+                self.note_read_before_super(span, false);
                 (TypedExprKind::This, ty)
             } else if let Some((class, member)) = self.current_static.clone() {
                 self.error_with_help(
@@ -1049,16 +1145,26 @@ impl Inferer<'_> {
                 );
                 (TypedExprKind::Null, Type::Error)
             } else {
-                self.error(
+                self.error_with_help(
                     span,
-                    "`this` is only valid inside a class method or constructor body".to_string(),
+                    ts::this_has_no_type(),
+                    vec![
+                        "`this` is only valid inside a class method or constructor body"
+                            .to_string(),
+                    ],
                 );
                 (TypedExprKind::Null, Type::Error)
             }),
-            ExprKind::Super => {
+            ExprKind::Super { names_member } => {
+                // TypeScript also reads a member without calling it.
+                let message = if names_member {
+                    "`super` is only valid as `super(...)` or `super.method(...)`".to_string()
+                } else {
+                    ts::super_needs_arguments_or_member()
+                };
                 self.error_with_help(
                     span,
-                    "`super` is only valid as `super(...)` or `super.method(...)`".to_string(),
+                    message,
                     vec![
                         "call the parent constructor with `super(...)`, or a parent method with `super.method(...)`"
                             .to_string(),
@@ -1124,7 +1230,7 @@ impl Inferer<'_> {
                 }
             }
             let shown = self.reported_result_type(&kind, &ty, want)?;
-            self.error_type_mismatch(span, want, &shown, help);
+            self.report_mismatch(self.mismatch_site(expr_id), span, want, &shown, help);
         }
         self.note_tested_read_after_inference(expr_id, &ty)?;
         self.check_and_left_operand(expr_id)?;
@@ -1507,9 +1613,12 @@ impl Inferer<'_> {
         if ident.name == "WeakMap" {
             self.error_with_help(
                 span,
-                "`WeakMap` is not supported".to_string(),
+                ts::cannot_find_name("WeakMap"),
                 vec![
-                    "use `Map<K, V>` instead — Submilli has no weak references, so `WeakMap` would behave identically to `Map`".to_string(),
+                    "`WeakMap` is not supported".to_string(),
+                    "use `Map<K, V>` instead — Submilli has no weak references, so `WeakMap` \
+                     would behave identically to `Map`"
+                        .to_string(),
                 ],
             );
             return Ok(unresolved_ref(ident));
@@ -1517,9 +1626,12 @@ impl Inferer<'_> {
         if ident.name == "WeakSet" {
             self.error_with_help(
                 span,
-                "`WeakSet` is not supported".to_string(),
+                ts::cannot_find_name("WeakSet"),
                 vec![
-                    "use `Set<T>` instead — Submilli has no weak references, so `WeakSet` would behave identically to `Set`".to_string(),
+                    "`WeakSet` is not supported".to_string(),
+                    "use `Set<T>` instead — Submilli has no weak references, so `WeakSet` \
+                     would behave identically to `Set`"
+                        .to_string(),
                 ],
             );
             return Ok(unresolved_ref(ident));
@@ -1543,9 +1655,12 @@ impl Inferer<'_> {
         if ident.name == "Promise" {
             self.error_with_help(
                 span,
-                "`Promise` is not supported".to_string(),
+                ts::cannot_find_name("Promise"),
                 vec![
-                    "calls return their value directly: call them one after another and use the results".to_string(),
+                    "`Promise` is not supported".to_string(),
+                    "calls return their value directly: call them one after another and use \
+                     the results"
+                        .to_string(),
                 ],
             );
             return Ok(unresolved_ref(ident));
@@ -1615,8 +1730,9 @@ impl Inferer<'_> {
             (Type::Unknown, _) | (_, Type::Unknown) => {
                 self.error_with_help(
                     span,
-                    "cannot apply `+` to `unknown`".to_string(),
+                    self.unknown_operand_message((lhs, &lt), rhs)?,
                     vec![
+                        "cannot apply `+` to `unknown`".to_string(),
                         "narrow first with `typeof x === \"number\"` \
                          or `typeof x === \"string\"` before adding"
                             .to_string(),
@@ -1628,7 +1744,6 @@ impl Inferer<'_> {
                 if let Some(ty) = self.plus_accepts(&lt, &rt) {
                     ty
                 } else {
-                    let message = format!("`+` not defined for `{lt}` and `{rt}`");
                     let lhs_span = self.ast.try_expr(lhs).map_err(super::arena_failure)?.span;
                     let rhs_span = self.ast.try_expr(rhs).map_err(super::arena_failure)?.span;
                     let (error_span, help) =
@@ -1640,6 +1755,13 @@ impl Inferer<'_> {
                         self.nullable_binary_culprit((typed_lhs, &lt), (typed_rhs, &rt), |l, r| {
                             self.plus_accepts(l, r).is_some()
                         });
+                    let (message, help) = self.operator_error(
+                        BinOp::Add,
+                        "+",
+                        (self.source_span(lhs)?, &lt),
+                        (self.source_span(rhs)?, &rt),
+                        help,
+                    );
                     self.error_with_narrowing_hint(error_span, message, help, culprit)?;
                     Type::Error
                 }
@@ -1968,8 +2090,9 @@ impl Inferer<'_> {
             (Type::Unknown, _) | (_, Type::Unknown) => {
                 self.error_with_help(
                     span,
-                    format!("cannot apply `{}` to `unknown`", op_symbol(op)),
+                    self.unknown_operand_message((lhs, &lt), rhs)?,
                     vec![
+                        format!("cannot apply `{}` to `unknown`", op_symbol(op)),
                         "narrow first with `typeof x === \"number\"` \
                          before doing arithmetic"
                             .to_string(),
@@ -1985,12 +2108,14 @@ impl Inferer<'_> {
                         self.nullable_binary_culprit((typed_lhs, &lt), (typed_rhs, &rt), |l, r| {
                             super::stmt::binary_arith_result(op, l, r).is_some()
                         });
-                    self.error_with_narrowing_hint(
-                        span,
-                        format!("`{}` not defined for `{lt}` and `{rt}`", op_symbol(op)),
+                    let (message, help) = self.operator_error(
+                        op,
+                        op_symbol(op),
+                        (self.source_span(lhs)?, &lt),
+                        (self.source_span(rhs)?, &rt),
                         Vec::new(),
-                        culprit,
-                    )?;
+                    );
+                    self.error_with_narrowing_hint(span, message, help, culprit)?;
                     Type::Error
                 }
             }
@@ -2031,8 +2156,9 @@ impl Inferer<'_> {
             // `infer_arithmetic`.
             self.error_with_help(
                 span,
-                format!("cannot apply `{}` to `unknown`", op_symbol(op)),
+                self.unknown_operand_message((lhs, &lt), rhs)?,
                 vec![
+                    format!("cannot apply `{}` to `unknown`", op_symbol(op)),
                     "narrow first with `typeof x === \"number\"` \
                      before comparing"
                         .to_string(),
@@ -2043,12 +2169,14 @@ impl Inferer<'_> {
         {
             let culprit =
                 self.nullable_binary_culprit((typed_lhs, &lt), (typed_rhs, &rt), ordering_accepts);
-            self.error_with_narrowing_hint(
-                span,
-                format!("`{}` not defined for `{lt}` and `{rt}`", op_symbol(op)),
+            let (message, help) = self.operator_error(
+                op,
+                op_symbol(op),
+                (self.source_span(lhs)?, &lt),
+                (self.source_span(rhs)?, &rt),
                 Vec::new(),
-                culprit,
-            )?;
+            );
+            self.error_with_narrowing_hint(span, message, help, culprit)?;
         }
         Ok((
             TypedExprKind::Binary {
@@ -2058,6 +2186,114 @@ impl Inferer<'_> {
             },
             Type::Boolean,
         ))
+    }
+
+    fn source_span(&self, expr: ExprId) -> Result<Span, CompilerFailure> {
+        Ok(self.ast.try_expr(expr).map_err(super::arena_failure)?.span)
+    }
+
+    /// TypeScript's sentence for an operator with an `unknown` operand.
+    fn unknown_operand_message(
+        &self,
+        (lhs, lt): (ExprId, &Type),
+        rhs: ExprId,
+    ) -> Result<String, CompilerFailure> {
+        let operand = if matches!(lt.peel(), Type::Unknown) {
+            lhs
+        } else {
+            rhs
+        };
+        Ok(self.unknown_value_message(self.source_span(operand)?))
+    }
+
+    /// The message and help for operands that `op` isn't defined for, `fixes`
+    /// last in the help.
+    pub(super) fn operator_error(
+        &self,
+        op: BinOp,
+        symbol: &str,
+        lhs: (Span, &Type),
+        rhs: (Span, &Type),
+        fixes: Vec<String>,
+    ) -> (String, Vec<String>) {
+        let (lt, rt) = (lhs.1, rhs.1);
+        let fact = format!("`{symbol}` not defined for `{lt}` and `{rt}`");
+        let sentence =
+            (!self.tsc_accepts(op, lt, rt)).then(|| self.operator_sentence(op, symbol, lhs, rhs));
+        super::diagnostics::message_and_help(sentence, fact, fixes)
+    }
+
+    /// Whether TypeScript has the operator on two types Submilli refuses: it
+    /// adds any value to a string, and orders any two related types.
+    fn tsc_accepts(&self, op: BinOp, lt: &Type, rt: &Type) -> bool {
+        match op {
+            BinOp::Add => lt.is_string_shaped() || rt.is_string_shaped(),
+            BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                let numeric = Type::union(vec![Type::Number, Type::BigInt]);
+                let is = |ty: &Type, of: &Type| assignable(ty, of, self.resolver());
+                let (left, right) = (lt.widen_literal(), rt.widen_literal());
+                let related = is(&left, &right)
+                    || is(&right, &left)
+                    || (self.is_unconstrained(lt) && !rt.has_type_parameter_member())
+                    || (self.is_unconstrained(rt) && !lt.has_type_parameter_member());
+                ![lt, rt]
+                    .into_iter()
+                    .any(|ty| super::diagnostics::spells_nullish(ty) || is(ty, &numeric))
+                    && related
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `ty` is a type parameter with no constraint, which TypeScript
+    /// relates to any type that isn't another parameter.
+    fn is_unconstrained(&self, ty: &Type) -> bool {
+        matches!(ty.peel(), Type::GenericParam { id, .. }
+            if !self.resolver().generic_constraints.contains_key(id))
+    }
+
+    /// TypeScript's sentence for operands that `op` isn't defined for. It names
+    /// the first operand that may be absent, then the first one that isn't a
+    /// number, and both types only when neither is to blame alone.
+    fn operator_sentence(
+        &self,
+        op: BinOp,
+        symbol: &str,
+        (lhs, lt): (Span, &Type),
+        (rhs, rt): (Span, &Type),
+    ) -> String {
+        for (span, ty) in [(lhs, lt), (rhs, rt)] {
+            if super::diagnostics::spells_nullish(ty) {
+                return self.possibly_absent_message(span, ty);
+            }
+        }
+        let is_boolean = |ty: &Type| matches!(ty.peel(), Type::Boolean | Type::BooleanLiteral(_));
+        let logical = match op {
+            BinOp::BitAnd => Some("&&"),
+            BinOp::BitOr => Some("||"),
+            BinOp::BitXor => Some("!=="),
+            _ => None,
+        };
+        if let Some(logical) = logical
+            && is_boolean(lt)
+            && is_boolean(rt)
+        {
+            return ts::operator_not_allowed_for_boolean(symbol, logical);
+        }
+        let takes_any_types = matches!(
+            op,
+            BinOp::Add | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+        );
+        // A mix of number and bigint fits each side; only the pair is wrong.
+        let numeric = Type::union(vec![Type::Number, Type::BigInt]);
+        let is_numeric = |ty: &Type| assignable(ty, &numeric, self.resolver());
+        if !takes_any_types && !is_numeric(lt) {
+            ts::arithmetic_left_type()
+        } else if !takes_any_types && !is_numeric(rt) {
+            ts::arithmetic_right_type()
+        } else {
+            ts::operator_not_applicable(symbol, lt.widen_literal(), rt.widen_literal())
+        }
     }
 
     /// `===` and `!==`.
@@ -2097,7 +2333,7 @@ impl Inferer<'_> {
         ) {
             self.error(
                 self.ast.try_expr(rhs).map_err(super::arena_failure)?.span,
-                super::diagnostics::mismatch_message(&lhs_operand.label, &rhs_operand.label),
+                ts::comparison_has_no_overlap(&lhs_operand.label, &rhs_operand.label),
             );
         }
         if self.is_global_nan(typed_lhs)? || self.is_global_nan(typed_rhs)? {
@@ -2260,9 +2496,10 @@ impl Inferer<'_> {
             &Type::union(vec![Type::String, Type::Number]),
             self.resolver(),
         ) {
-            self.error(
+            self.error_with_help(
                 lhs_span,
-                "`in` operator requires a string or number on the left".into(),
+                ts::type_not_assignable(&lhs_ty, "string | number | symbol"),
+                vec!["the `in` operator takes a string or a number on the left".to_string()],
             );
         } else if let Some(keys) = super::records::finite_string_keys(&lhs_ty, self.resolver())
             && let [key] = keys.as_slice()
@@ -2290,8 +2527,13 @@ impl Inferer<'_> {
             let help = vec![self.format_definition(&rhs_ty)];
             self.error_with_help(
                 span,
-                format!("`in` operator receiver must be an object (or `unknown`), got `{rhs_ty}`",),
-                help,
+                ts::type_not_assignable(&rhs_ty, "object"),
+                with_fact(
+                    format!(
+                        "`in` operator receiver must be an object (or `unknown`), got `{rhs_ty}`",
+                    ),
+                    help,
+                ),
             );
         }
         Ok((
@@ -2401,8 +2643,9 @@ impl Inferer<'_> {
                 if matches!(peeled, Type::Unknown) {
                     self.error_with_help(
                         operand_span,
-                        "cannot apply unary arithmetic to `unknown`".to_string(),
+                        self.unknown_value_message(operand_span),
                         vec![
+                            "cannot apply unary arithmetic to `unknown`".to_string(),
                             "narrow first with `typeof x === \"number\"` \
                              before doing arithmetic"
                                 .to_string(),
@@ -2432,12 +2675,18 @@ impl Inferer<'_> {
                     let culprit = self.nullish_culprit(&[(id, &operand_ty)], |t| {
                         unary_arith_result(op, t).is_some()
                     });
-                    self.error_with_narrowing_hint(
-                        operand_span,
-                        format!("unary `{symbol}` not defined for `{operand_ty}`"),
-                        help,
-                        culprit,
-                    )?;
+                    let fact = format!("unary `{symbol}` not defined for `{operand_ty}`");
+                    let sentence = if super::diagnostics::spells_nullish(&operand_ty) {
+                        Some(self.possibly_absent_message(operand_span, &operand_ty))
+                    } else if matches!(op, UnOp::Pos) && may_be_bigint(peeled) {
+                        Some(ts::unary_operator_not_applicable(symbol, &operand_ty))
+                    } else {
+                        // tsc converts any other operand to a number.
+                        None
+                    };
+                    let (message, help) =
+                        super::diagnostics::message_and_help(sentence, fact, help);
+                    self.error_with_narrowing_hint(operand_span, message, help, culprit)?;
                     (id, Type::Error)
                 }
             }
@@ -2706,12 +2955,13 @@ impl Inferer<'_> {
         let tag = if let Some(kind) = typeof_tag_kind(&tag) {
             kind
         } else {
-            self.error_with_help(
+            // `"symbol"` is a result of `typeof`, but no value here has it.
+            let sentence = (tag != "symbol")
+                .then(|| ts::comparison_has_no_overlap(TYPEOF_RESULTS, format!("\"{tag}\"")));
+            self.error_with_fact(
                 tag_span,
-                format!(
-                    "`typeof x === \"{tag}\"` is not a valid narrowing \
-                     guard",
-                ),
+                sentence,
+                format!("`typeof x === \"{tag}\"` is not a valid narrowing guard"),
                 vec![
                     "supported tags are \"number\", \"string\", \
                      \"boolean\", \"object\", \"function\""
@@ -2784,11 +3034,15 @@ impl Inferer<'_> {
         {
             self.error_with_help(
                 name.span,
-                format!("cannot call `{}` on `{}`", name.name, recv_ty),
-                vec![format!(
-                    "`{}` mutates the {collection}, and a `Readonly{collection}` only permits reading",
-                    name.name
-                )],
+                ts::property_does_not_exist(&name.name, recv_ty),
+                vec![
+                    format!("cannot call `{}` on `{}`", name.name, recv_ty),
+                    format!(
+                        "`{}` mutates the {collection}, and a `Readonly{collection}` only \
+                         permits reading",
+                        name.name
+                    ),
+                ],
             );
             return true;
         }
@@ -2810,8 +3064,11 @@ impl Inferer<'_> {
             );
             self.error_with_help(
                 name.span,
-                format!("cannot call `{}` on `{}`", name.name, recv_ty),
-                help,
+                ts::property_does_not_exist(&name.name, recv_ty),
+                with_fact(
+                    format!("cannot call `{}` on `{}`", name.name, recv_ty),
+                    help,
+                ),
             );
             return true;
         }
@@ -2860,6 +3117,54 @@ impl Inferer<'_> {
         true
     }
 
+    /// The first name the pattern of the parameter at `param` declares.
+    fn first_pattern_name(&self, param: Span) -> Result<Option<&str>, CompilerFailure> {
+        let Some(first) = self
+            .ast
+            .parameter_bindings
+            .get(&param)
+            .and_then(|statements| statements.first())
+        else {
+            return Ok(None);
+        };
+        Ok(
+            match &self
+                .ast
+                .try_stmt(*first)
+                .map_err(super::arena_failure)?
+                .kind
+            {
+                crate::StmtKind::Let { name, .. }
+                | crate::StmtKind::Const { name, .. }
+                | crate::StmtKind::ObjectRest { name, .. }
+                    if !name.name.starts_with('#') =>
+                {
+                    Some(name.name.as_str())
+                }
+                _ => None,
+            },
+        )
+    }
+
+    /// Report `C(…)` on a class, which only `new C(…)` constructs.
+    fn report_class_called_without_new(&mut self, ident: &Ident) -> bool {
+        let names_class = self.scopes.get(&ident.name).is_none()
+            && !self.top_symbols.contains_key(&ident.name)
+            && self.lookup_named_type(&ident.name).is_some_and(|sym| {
+                matches!(sym.kind, crate::TypeKind::Class { .. })
+                    && !crate::mangle::is_prelude_symbol(&sym.mangled_name)
+            });
+        if names_class {
+            let shown = crate::lower_local_types::display_type_name(&ident.name);
+            self.error_with_help(
+                ident.span,
+                ts::class_not_callable(format!("typeof {shown}")),
+                vec![format!("construct an instance with `new {shown}(…)`")],
+            );
+        }
+        names_class
+    }
+
     pub(super) fn infer_call(
         &mut self,
         callee: ExprId,
@@ -2883,7 +3188,7 @@ impl Inferer<'_> {
         }
 
         // `super(...)` delegates to the parent constructor.
-        if matches!(callee_kind, ExprKind::Super) {
+        if matches!(callee_kind, ExprKind::Super { .. }) {
             return self.infer_super_call(args, span);
         }
 
@@ -2894,7 +3199,7 @@ impl Inferer<'_> {
                     .try_expr(*receiver)
                     .map_err(super::arena_failure)?
                     .kind,
-                ExprKind::Super
+                ExprKind::Super { .. }
             )
         {
             return self.infer_super_method_call(name.clone(), args, span);
@@ -2993,8 +3298,14 @@ impl Inferer<'_> {
             );
             self.error_with_help(
                 name.span,
-                format!("package `{package_name}` does not export `{}`", name.name),
-                help,
+                ts::property_does_not_exist(
+                    &name.name,
+                    format!("typeof import(\"{package_name}\")"),
+                ),
+                with_fact(
+                    format!("package `{package_name}` does not export `{}`", name.name),
+                    help,
+                ),
             );
             return Ok((
                 TypedExprKind::Call {
@@ -3188,8 +3499,8 @@ impl Inferer<'_> {
                 }
                 self.error_with_help(
                     name.span,
-                    format!("no method `{}` on `{}`", name.name, recv_ty),
-                    help,
+                    self.property_does_not_exist(&recv_ty, &name.name),
+                    with_fact(format!("no method `{}` on `{}`", name.name, recv_ty), help),
                 );
                 return Ok((TypedExprKind::Null, Type::Error));
             }
@@ -3208,10 +3519,13 @@ impl Inferer<'_> {
                 let help = self.nullish_string_fix_help(recv_span, &recv_ty);
                 self.error_with_help(
                     name.span,
-                    "cannot call `.toString()` on a `null` value; \
+                    self.possibly_absent_message(recv_span, &recv_ty),
+                    with_fact(
+                        "cannot call `.toString()` on a `null` value; \
                      narrow to a non-null type first"
-                        .to_string(),
-                    help,
+                            .to_string(),
+                        help,
+                    ),
                 );
                 // Diagnostic placeholder — the iface isn't real here
                 // (Null has no interface). Codegen never sees this
@@ -3296,6 +3610,13 @@ impl Inferer<'_> {
                 span,
                 super::generic::GenericCallee::Function,
             );
+        }
+
+        if let ExprKind::Identifier(ident) = &callee_kind
+            && self.report_class_called_without_new(ident)
+        {
+            self.walk_rejected_call_args(&args)?;
+            return Ok((TypedExprKind::Null, Type::Error));
         }
 
         let (typed_callee, callee_ty) = self.infer_expr(callee, None)?;
@@ -3395,13 +3716,7 @@ impl Inferer<'_> {
             );
         }
         if let Some(targs) = &type_args {
-            self.error(
-                span,
-                format!(
-                    "type arguments are only valid on generic functions; got {} argument(s)",
-                    targs.len(),
-                ),
-            );
+            self.error(span, ts::type_argument_count(0, targs.len()));
         }
         // also lift `has_rest` from the function type so a
         // call through a function-typed value (arrow stored in a
@@ -3424,8 +3739,14 @@ impl Inferer<'_> {
             Type::Unknown => {
                 self.error_with_help(
                     span,
-                    "cannot call value of type `unknown`".to_string(),
+                    self.unknown_value_message(
+                        self.ast
+                            .try_expr(callee)
+                            .map_err(super::arena_failure)?
+                            .span,
+                    ),
                     vec![
+                        "cannot call value of type `unknown`".to_string(),
                         "narrow first with `typeof x === \"function\"` or a \
                          user-defined type guard before calling"
                             .to_string(),
@@ -3460,12 +3781,22 @@ impl Inferer<'_> {
                 } else {
                     self.definition_help(&callee_ty)
                 };
-                self.error_with_narrowing_hint(
-                    span,
-                    format!("cannot call value of type `{callee_ty}`"),
-                    help,
-                    culprit,
-                )?;
+                let (message, help) = if super::diagnostics::spells_nullish(&callee_ty) {
+                    let fact = format!("the called value has type `{callee_ty}`");
+                    (
+                        Self::possibly_absent_call_message(&callee_ty),
+                        with_fact(fact, help),
+                    )
+                } else if has_one_generic_function(&callee_ty) {
+                    // tsc calls it through the generic member's signature.
+                    (format!("cannot call value of type `{callee_ty}`"), help)
+                } else {
+                    (
+                        ts::not_callable(),
+                        with_fact(not_callable_reason(&callee_ty), help),
+                    )
+                };
+                self.error_with_narrowing_hint(span, message, help, culprit)?;
                 (None, Type::Error)
             }
         };
@@ -3565,16 +3896,9 @@ impl Inferer<'_> {
                 }),
             };
             let msg = if has_rest {
-                format!("expected {}+ argument(s), got {}", min_args, args.len(),)
-            } else if min_args == max_args {
-                format!("expected {} argument(s), got {}", max_args, args.len())
+                super::diagnostics::argument_count_message(min_args, None, args.len())
             } else {
-                format!(
-                    "expected {}-{} argument(s), got {}",
-                    min_args,
-                    max_args,
-                    args.len(),
-                )
+                super::diagnostics::argument_count_message(min_args, Some(max_args), args.len())
             };
             let mut hints = vec![help];
             if lift_function.is_none() {
@@ -3630,7 +3954,7 @@ impl Inferer<'_> {
                     );
                     continue;
                 }
-                self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                self.error(span, ts::spread_argument_needs_tuple_or_rest());
                 invalid_spread = true;
                 spread_sources.push(crate::TypedArrayElement::Spread(source));
                 typed_args.push(source);
@@ -3673,9 +3997,10 @@ impl Inferer<'_> {
         {
             self.error(
                 span,
-                format!(
-                    "expected {min_args}-{max_args} argument(s), got {}",
-                    typed_args.len()
+                super::diagnostics::argument_count_message(
+                    min_args,
+                    (max_args != usize::MAX).then_some(max_args),
+                    typed_args.len(),
                 ),
             );
         }
@@ -3867,12 +4192,15 @@ impl Inferer<'_> {
             });
             self.error_with_help(
                 span,
-                format!(
-                    "{} is not generic; got {} type argument(s)",
-                    key.describe(),
-                    targs.len(),
-                ),
-                vec![help],
+                ts::type_argument_count(0, targs.len()),
+                vec![
+                    format!(
+                        "{} is not generic; got {} type argument(s)",
+                        key.describe(),
+                        targs.len(),
+                    ),
+                    help,
+                ],
             );
         }
         // `typed_args` comes back 1:1 with `sig.params` — omitted
@@ -4241,12 +4569,13 @@ impl Inferer<'_> {
             }
             let class_ty = Type::class_ref(package, ident.name.clone(), class_mangled, Vec::new());
             if type_args.is_some() {
-                self.error(
+                self.error_with_help(
                     span,
-                    format!(
+                    ts::type_argument_count(0, type_args.as_ref().map_or(0, Vec::len)),
+                    vec![format!(
                         "class `{}` is not generic; remove the type arguments",
                         ident.name
-                    ),
+                    )],
                 );
             }
             let typed_args = self.bind_param_call_args(
@@ -4308,10 +4637,8 @@ impl Inferer<'_> {
             help.push(self.format_definition(&callee_ty));
             self.error_with_help(
                 span,
-                format!(
-                    "`new` expects a constructor; `{callee_ty}` declares no construct signature",
-                ),
-                help,
+                ts::not_constructable(),
+                with_fact(ts::no_construct_signatures(&callee_ty), help),
             );
             return Ok((TypedExprKind::Null, Type::Error));
         };
@@ -4849,9 +5176,13 @@ impl Inferer<'_> {
             ..
         } = &sym.kind
         else {
-            self.error(
+            self.error_with_help(
                 span,
-                format!("`{}.{}` is not callable", recv_ident.name, member.name,),
+                ts::not_callable(),
+                vec![format!(
+                    "`{}.{}` is not callable",
+                    recv_ident.name, member.name,
+                )],
             );
             return Ok((
                 TypedExprKind::Call {
@@ -4905,13 +5236,7 @@ impl Inferer<'_> {
             );
         }
         if let Some(targs) = &type_args {
-            self.error(
-                span,
-                format!(
-                    "type arguments are only valid on generic functions; got {} argument(s)",
-                    targs.len(),
-                ),
-            );
+            self.error(span, ts::type_argument_count(0, targs.len()));
         }
         let typed_args = self.bind_param_call_args(
             params,
@@ -4971,14 +5296,7 @@ impl Inferer<'_> {
                         );
                     }
                     if let Some(targs) = &type_args {
-                        self.error(
-                            span,
-                            format!(
-                                "type arguments are only valid on generic functions; got {} \
-                             argument(s)",
-                                targs.len(),
-                            ),
-                        );
+                        self.error(span, ts::type_argument_count(0, targs.len()));
                     }
                     let typed_args = self.bind_param_call_args(
                         &sig.params,
@@ -5014,7 +5332,11 @@ impl Inferer<'_> {
                         ..
                     } = field.ty.peel().clone()
                     else {
-                        self.error(span, format!("`{display}` is not callable"));
+                        self.error_with_help(
+                            span,
+                            ts::not_callable(),
+                            vec![format!("`{display}` is not callable")],
+                        );
                         self.walk_rejected_call_args(&args)?;
                         return Ok((TypedExprKind::Null, Type::Error));
                     };
@@ -5180,7 +5502,10 @@ impl Inferer<'_> {
         };
         self.error_with_help(
             span,
-            format!("the constructor of class `{name}` is private"),
+            match usage {
+                ConstructorUse::New => ts::constructor_is_private(&name),
+                ConstructorUse::Extend => ts::cannot_extend_private_constructor(&name),
+            },
             vec![help],
         );
         true
@@ -5196,10 +5521,7 @@ impl Inferer<'_> {
         if vis == crate::Visibility::Private && !self.local_class_mangles.contains(owner) {
             self.error_with_help(
                 member.span,
-                format!(
-                    "static member `{}` of class `{class_name}` is private",
-                    member.name,
-                ),
+                ts::property_is_private(&member.name, class_name),
                 vec![
                     "private statics are visible only in the module that declares the class"
                         .to_string(),
@@ -5323,23 +5645,27 @@ impl Inferer<'_> {
         if self.class_instance_member_in_chain(class_mangled, &member.name) {
             self.error_with_help(
                 member.span,
-                format!(
-                    "`{}` is an instance member of `{class_name}`, not a static",
-                    member.name,
-                ),
-                vec![format!(
-                    "access it through an instance: `new {class_name}(…).{}` — or declare \
+                ts::property_does_not_exist(&member.name, format!("typeof {class_name}")),
+                vec![
+                    format!(
+                        "`{}` is an instance member of `{class_name}`, not a static",
+                        member.name,
+                    ),
+                    format!(
+                        "access it through an instance: `new {class_name}(…).{}` — or declare \
                      it `static`",
-                    member.name,
-                )],
+                        member.name,
+                    ),
+                ],
             );
             return;
         }
         let statics = self.class_static_names(class_mangled);
-        let mut help: Vec<String> =
-            did_you_mean::closest_match(&member.name, statics.iter().map(String::as_str))
-                .map(|s| vec![format!("did you mean `{class_name}.{s}`?")])
-                .unwrap_or_default();
+        let suggestion =
+            did_you_mean::closest_match(&member.name, statics.iter().map(String::as_str));
+        let mut help: Vec<String> = suggestion
+            .map(|s| vec![format!("did you mean `{class_name}.{s}`?")])
+            .unwrap_or_default();
         if member.name == "new" {
             help.insert(0, format!("construct with `new {class_name}(…)`"));
         }
@@ -5352,11 +5678,14 @@ impl Inferer<'_> {
         )));
         self.error_with_help(
             member.span,
-            format!(
-                "class `{class_name}` has no static member `{}`",
-                member.name
+            static_miss_message(&member.name, class_name, suggestion),
+            with_fact(
+                format!(
+                    "class `{class_name}` has no static member `{}`",
+                    member.name
+                ),
+                help,
             ),
-            help,
         );
     }
 
@@ -5421,25 +5750,11 @@ impl Inferer<'_> {
                     sig,
                 }),
             };
-            let subject = match lift {
-                CallLift::Constructor { class_ty } => {
-                    format!("constructor of `{class_ty}` expects")
-                }
-                CallLift::Function { .. } | CallLift::Anon { .. } => "expected".to_string(),
-                CallLift::Method { member, .. } => format!("{} expects", member.describe()),
-            };
-            let msg = if has_rest {
-                format!("{subject} {}+ argument(s), got {}", min_args, args.len())
-            } else if min_args == max_args {
-                format!("{subject} {} argument(s), got {}", max_args, args.len())
-            } else {
-                format!(
-                    "{subject} {}-{} argument(s), got {}",
-                    min_args,
-                    max_args,
-                    args.len(),
-                )
-            };
+            let msg = super::diagnostics::argument_count_message(
+                min_args,
+                (!has_rest).then_some(max_args),
+                args.len(),
+            );
             let mut hints = vec![help];
             if let CallLift::Anon { ty } = lift {
                 hints.extend(self.render_optional_help(super::type_diff::guard_loss_note(ty)));
@@ -5484,7 +5799,7 @@ impl Inferer<'_> {
                     )?);
                     continue;
                 }
-                self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                self.error(span, ts::spread_argument_needs_tuple_or_rest());
                 invalid_spread = true;
                 spread_sources.push(crate::TypedArrayElement::Spread(source));
                 typed_args.push(source);
@@ -5514,9 +5829,10 @@ impl Inferer<'_> {
         {
             self.error(
                 span,
-                format!(
-                    "expected {min_args}-{max_args} argument(s), got {}",
-                    typed_args.len()
+                super::diagnostics::argument_count_message(
+                    min_args,
+                    (max_args != usize::MAX).then_some(max_args),
+                    typed_args.len(),
                 ),
             );
         }
@@ -5566,11 +5882,7 @@ impl Inferer<'_> {
         let span = self.ast.try_expr(arg).map_err(super::arena_failure)?.span;
         let (typed, source_ty) = self.infer_expr(arg, None)?;
         if !rest {
-            self.error(
-                span,
-                "A spread argument must either have a tuple type or be passed to a rest parameter"
-                    .into(),
-            );
+            self.error(span, ts::spread_argument_needs_tuple_or_rest());
             return Ok(typed);
         }
         let element = spread_element_type(source_ty.peel())
@@ -5580,13 +5892,14 @@ impl Inferer<'_> {
                 if let Some(want) = expected
                     && !super::assignable(&element, want, self.resolver())
                 {
-                    self.error_type_mismatch(span, want, &element, vec![]);
+                    self.error_argument_mismatch(span, want, &element, vec![]);
                 }
             }
             None if !matches!(source_ty, Type::Error) => {
-                self.error(
+                self.error_with_help(
                     span,
-                    format!("expected an array to spread or an iterable, got `{source_ty}`"),
+                    ts::not_iterable(&source_ty),
+                    vec!["a spread argument takes an array or another iterable".to_string()],
                 );
             }
             _ => {}
@@ -5635,7 +5948,7 @@ impl Inferer<'_> {
             if let Some(want) = fixed.get(start + offset).or(rest)
                 && !super::assignable(element_ty, want, self.resolver())
             {
-                self.error_type_mismatch(span, want, element_ty, vec![]);
+                self.error_argument_mismatch(span, want, element_ty, vec![]);
             }
         }
         Ok(projected)
@@ -5757,7 +6070,7 @@ impl Inferer<'_> {
                         source, tuple, hints, None, position, span,
                     )?);
                 } else {
-                    self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                    self.error(span, ts::spread_argument_needs_tuple_or_rest());
                     typed.push(source);
                 }
             } else {
@@ -5852,12 +6165,10 @@ impl Inferer<'_> {
                 let (mut typed_args, spread_sources) =
                     self.infer_fixed_spread_args(&args, &[Type::String], span)?;
                 if typed_args.len() != 1 {
-                    self.error(
+                    self.error_with_help(
                         span,
-                        format!(
-                            "`BigInt.fromString(s)` takes 1 argument, got {}",
-                            typed_args.len(),
-                        ),
+                        super::diagnostics::argument_count_message(1, Some(1), typed_args.len()),
+                        vec!["`BigInt.fromString(s)` takes the string to read".to_string()],
                     );
                 }
                 let arg_ty = typed_args
@@ -5877,10 +6188,7 @@ impl Inferer<'_> {
                     arg_ty.peel(),
                     Type::String | Type::StringLiteral(_) | Type::Error
                 ) {
-                    self.error(
-                        span,
-                        format!("`BigInt.fromString(s)`: expected `string`, got `{arg_ty}`",),
-                    );
+                    self.error(span, ts::argument_not_assignable(&arg_ty, "string"));
                 }
                 if typed_args.len() == 1
                     && let Some(sources) = &spread_sources
@@ -5903,7 +6211,7 @@ impl Inferer<'_> {
             other => {
                 self.error_with_help(
                     name.span,
-                    format!("`BigInt` has no method `{other}`"),
+                    ts::property_does_not_exist(other, "BigIntConstructor"),
                     vec![
                         "the supported forms are `BigInt(n)` (number → bigint) \
                          and `BigInt.fromString(s)` (decimal string → bigint)"
@@ -5944,7 +6252,7 @@ impl Inferer<'_> {
             _ => {
                 self.error_with_help(
                     name.span,
-                    format!("`JSON` has no method `{}`", name.name),
+                    ts::property_does_not_exist(&name.name, "JSON"),
                     vec![
                         "the supported forms are `JSON.stringify(x)` and \
                          `JSON.parse(s)`"
@@ -6003,11 +6311,11 @@ impl Inferer<'_> {
             // Span over the whole call — we don't keep the `<...>`
             // span separately on `Call`, but anchoring on the call
             // span surfaces the diagnostic at the right line.
-            let _ = targs;
             self.error_with_help(
                 span,
-                "`JSON.stringify` does not take type arguments".to_string(),
+                ts::type_argument_count(0, targs.len()),
                 vec![
+                    "`JSON.stringify` does not take type arguments".to_string(),
                     "remove the `<...>` — the value's static type \
                      already drives dispatch"
                         .to_string(),
@@ -6022,7 +6330,7 @@ impl Inferer<'_> {
             });
             self.error_with_help(
                 span,
-                format!("`JSON.stringify(...)` takes 1 to 3 arguments, got {arg_count}"),
+                super::diagnostics::argument_count_message(1, Some(3), arg_count),
                 vec![help],
             );
             if spread_args.is_none() {
@@ -6053,10 +6361,17 @@ impl Inferer<'_> {
                 Type::Null | Type::Undefined | Type::Error
             ) {
                 self.error_with_help(
-                    self.typed_ast.try_expr(typed_replacer).map_err(super::arena_failure)?.span,
-                    "`JSON.stringify` only accepts `null` or `undefined` as its replacer argument".to_string(),
+                    self.typed_ast
+                        .try_expr(typed_replacer)
+                        .map_err(super::arena_failure)?
+                        .span,
+                    ts::argument_not_assignable(&replacer_ty, "null | undefined"),
                     vec![
-                        "use `JSON.stringify(value, null, space)`; replacer functions are not supported"
+                        "`JSON.stringify` only accepts `null` or `undefined` as its replacer \
+                         argument"
+                            .to_string(),
+                        "use `JSON.stringify(value, null, space)`; replacer functions are not \
+                         supported"
                             .to_string(),
                     ],
                 );
@@ -6075,11 +6390,14 @@ impl Inferer<'_> {
                 || space_ty.is_string_shaped();
             if !space_accepted {
                 self.error_with_help(
-                    self.typed_ast.try_expr(typed_space).map_err(super::arena_failure)?.span,
-                    "`JSON.stringify` space argument must be `number`, `string`, `null`, or `undefined`"
-                        .to_string(),
+                    self.typed_ast
+                        .try_expr(typed_space)
+                        .map_err(super::arena_failure)?
+                        .span,
+                    ts::argument_not_assignable(&space_ty, "number | string | null | undefined"),
                     vec![
-                        "use a number of spaces or an indent string, for example `JSON.stringify(value, null, 2)`"
+                        "use a number of spaces or an indent string, for example \
+                         `JSON.stringify(value, null, 2)`"
                             .to_string(),
                     ],
                 );
@@ -6135,7 +6453,7 @@ impl Inferer<'_> {
             });
             self.error_with_help(
                 span,
-                format!("`JSON.parse(...)` takes 1 argument, got {arg_count}"),
+                super::diagnostics::argument_count_message(1, Some(1), arg_count),
                 vec![help],
             );
             if spread_args.is_none() {
@@ -6184,7 +6502,7 @@ impl Inferer<'_> {
                     .try_expr(args[0])
                     .map_err(super::arena_failure)?
                     .span,
-                format!("`JSON.parse(s)` expects a `string` argument, got `{arg_ty}`",),
+                ts::argument_not_assignable(&arg_ty, "string"),
                 vec![
                     "wrap the value with `String(x)` if you have a non-\
                      string source"
@@ -6196,11 +6514,11 @@ impl Inferer<'_> {
         if let Some(targs) = &type_args {
             self.error_with_help(
                 span,
-                format!(
-                    "`JSON.parse` does not take type arguments, got {}",
-                    targs.len()
-                ),
-                vec!["parse first, then validate with `as`: `JSON.parse(s) as User`".to_string()],
+                ts::type_argument_count(0, targs.len()),
+                vec![
+                    "`JSON.parse` does not take type arguments".to_string(),
+                    "parse first, then validate with `as`: `JSON.parse(s) as User`".to_string(),
+                ],
             );
         }
 
@@ -6245,7 +6563,7 @@ impl Inferer<'_> {
             let help = self.format_signature(SignatureKind::Intrinsic { kind: intrinsic });
             self.error_with_help(
                 span,
-                format!("expected {} argument(s), got {}", params.len(), count),
+                super::diagnostics::argument_count_message(params.len(), Some(params.len()), count),
                 vec![help],
             );
         } else if let Some(sources) = &spread_sources {
@@ -6733,6 +7051,7 @@ impl Inferer<'_> {
         literal: &[crate::ObjectLiteralMember],
     ) -> Result<BTreeSet<String>, CompilerFailure> {
         let mut unknown = BTreeSet::new();
+        let target = Type::Union(union_members.to_vec());
         let Some(shapes) = self.union_object_shapes(union_members) else {
             return Ok(unknown);
         };
@@ -6770,7 +7089,7 @@ impl Inferer<'_> {
         }
         for field in literal_fields {
             if !known.contains_key(&field.name.name) {
-                self.report_unknown_field(field, &known);
+                self.report_unknown_field(field, &known, &target);
                 if has_weak_candidate {
                     unknown.insert(field.name.name.clone());
                 }
@@ -6826,11 +7145,77 @@ impl Inferer<'_> {
         let Some(weak) = disjoint_weak else {
             return false;
         };
-        self.error(
+        self.error_with_help(
             span,
-            format!("object literal has no fields in common with `{weak}`, whose fields are all optional"),
+            ts::no_properties_in_common(&literal_ty, weak),
+            vec![format!(
+                "every field of `{weak}` is optional, and the literal has none of them"
+            )],
         );
         true
+    }
+
+    /// The type of an object literal's own fields, as an error names it.
+    fn literal_source_type(
+        &self,
+        fields: &BTreeMap<String, (crate::ObjectField, crate::TypedObjectFieldSource)>,
+    ) -> Type {
+        plain_object_type(
+            fields
+                .iter()
+                .map(|(name, (field, _))| {
+                    let mut field = field.clone();
+                    field.ty = field.ty.widen_literal();
+                    (name.clone(), field)
+                })
+                .collect(),
+        )
+    }
+
+    /// Reports the required fields an object literal misses. TypeScript opens
+    /// with the argument's type when the literal is an argument, and gives the
+    /// missing fields as the reason.
+    fn report_missing_fields(
+        &mut self,
+        literal: ExprId,
+        span: Span,
+        missing: &[String],
+        source: &Type,
+        target: &impl std::fmt::Display,
+        mut help: Vec<String>,
+    ) {
+        let Some(reason) = properties_missing_message(missing, source, target) else {
+            return;
+        };
+        let message = match self.mismatch_site(literal) {
+            MismatchSite::Assignment => reason,
+            MismatchSite::Argument => {
+                help.insert(0, reason);
+                ts::argument_not_assignable(source, target)
+            }
+        };
+        self.error_with_help(span, message, help);
+    }
+
+    /// Reports a tuple literal of the wrong length.
+    fn report_tuple_length(
+        &mut self,
+        literal: ExprId,
+        span: Span,
+        source: &crate::types::TupleType,
+        target: &crate::types::TupleType,
+    ) {
+        let reason = if source.required_len() < target.required_len() {
+            ts::source_has_too_few_elements(source.required_len(), target.required_len())
+        } else {
+            ts::source_has_too_many_elements(source.len(), target.len())
+        };
+        let message = self.mismatch_message(
+            self.mismatch_site(literal),
+            &Type::Tuple(target.clone()),
+            &Type::Tuple(source.clone()),
+        );
+        self.error_with_help(span, message, vec![reason]);
     }
 
     /// The fields of an object type whose fields are all optional, if `ty` is one.
@@ -6930,13 +7315,22 @@ impl Inferer<'_> {
         Ok(Some(candidates))
     }
 
-    fn report_unknown_field(&mut self, field: &crate::ObjectLiteralField, known: &ObjectFields) {
+    fn report_unknown_field(
+        &mut self,
+        field: &crate::ObjectLiteralField,
+        known: &ObjectFields,
+        target: &Type,
+    ) {
+        let name = &field.name.name;
+        let suggestion = did_you_mean::closest_match(name, known.keys().map(String::as_str));
         self.error_with_help(
             field.name.span,
-            format!(
-                "object literal has unknown field `{}` for the target type",
-                field.name.name,
-            ),
+            match did_you_mean::typescript_suggestion(name, suggestion) {
+                Some(suggestion) => {
+                    ts::unknown_property_in_literal_did_you_mean(name, target, suggestion)
+                }
+                None => ts::unknown_property_in_literal(name, target),
+            },
             vec![
                 valid_fields_help(known),
                 excess_field_fix_help(&field.name.name, known),
@@ -7207,7 +7601,10 @@ impl Inferer<'_> {
                         )
                     })
                 {
-                    self.report_unknown_field(field, want);
+                    let target = expected
+                        .cloned()
+                        .unwrap_or_else(|| plain_object_type(want.clone()));
+                    self.report_unknown_field(field, want, &target);
                     if is_weak_target {
                         unknown_fields.insert(field.name.name.clone());
                     }
@@ -7364,7 +7761,7 @@ impl Inferer<'_> {
                             value_span,
                             &expected_field.ty,
                             &value_ty,
-                            format!("field `{}`: ", field.name.name),
+                            format!("this is field `{}`", field.name.name),
                             already_errored,
                         );
                     }
@@ -7528,16 +7925,8 @@ impl Inferer<'_> {
                 .map(|(name, _)| name)
                 .collect();
             if !missing.is_empty() {
-                let list = missing
-                    .iter()
-                    .map(|n| format!("`{n}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let noun = if missing.len() == 1 {
-                    "field"
-                } else {
-                    "fields"
-                };
+                let missing: Vec<String> = missing.into_iter().cloned().collect();
+                let source = self.literal_source_type(&merged);
                 if let Some((package, name, mangled, args)) = &interface_target {
                     let ty = Type::interface_ref(
                         package.clone(),
@@ -7545,27 +7934,19 @@ impl Inferer<'_> {
                         mangled.clone(),
                         args.clone(),
                     );
-                    self.error_with_help(
-                        span,
-                        format!(
-                            "object literal is missing required {noun} {list} of type `{}`",
-                            display_type_name(name)
-                        ),
-                        vec![self.format_definition(&ty)],
-                    );
+                    let help = vec![self.format_definition(&ty)];
+                    self.report_missing_fields(literal, span, &missing, &source, &ty, help);
                 } else {
-                    let of_type = self
+                    let name = self
                         .literal_hint_interfaces
                         .get(&literal)
-                        .map(|name| {
-                            let name = display_type_name(name);
-                            format!(" of type `{name}`")
-                        })
-                        .unwrap_or_default();
-                    self.error(
-                        span,
-                        format!("object literal is missing required {noun} {list}{of_type}"),
-                    );
+                        .map(|name| display_type_name(name).to_string());
+                    let target = match (name, expected) {
+                        (Some(name), _) => name,
+                        (None, Some(target)) => target.to_string(),
+                        (None, None) => plain_object_type(want.clone()).to_string(),
+                    };
+                    self.report_missing_fields(literal, span, &missing, &source, &target, vec![]);
                 }
             }
         }
@@ -7600,23 +7981,28 @@ impl Inferer<'_> {
                         crate::TypedObjectFieldSource::Spread { .. }
                     );
                     if from_spread && existing_field.optional && !want_field.optional {
+                        let spread_ty =
+                            crate::ObjectField::widen_optional(true, existing_field.ty.clone());
                         self.error_with_help(
                             span,
-                            format!(
-                                "spread field `{name}` may be absent, but the target requires it"
-                            ),
-                            vec![format!("give `{name}` a value after the spread")],
+                            ts::type_not_assignable(spread_ty, &want_field.ty),
+                            vec![
+                                format!(
+                                    "spread field `{name}` may be absent, but the target \
+                                     requires it"
+                                ),
+                                format!("give `{name}` a value after the spread"),
+                            ],
                         );
                     } else if from_spread
                         && interface_target.is_some()
                         && !assignable(&existing_field.ty, &want_field.read_ty(), self.resolver())
                     {
-                        self.error_type_mismatch_with_context(
+                        self.error_type_mismatch(
                             span,
-                            &format!("spread field `{name}`: "),
                             &want_field.ty,
                             &existing_field.ty,
-                            vec![],
+                            vec![format!("the spread gives field `{name}`")],
                         );
                     }
                     existing_field.optional = want_field.optional;
@@ -7955,13 +8341,9 @@ impl Inferer<'_> {
             }
             // Reported once, however many spreads after it set the field.
             if let Some(span) = written_fields.remove(name) {
-                self.error_with_help(
-                    span,
-                    format!("`{name}` is specified more than once, so this value is always overwritten"),
-                    vec![format!(
+                self.error_with_help(span, ts::property_overwritten_by_spread(name), vec![format!(
                         "the spread after it always sets `{name}`; remove this field, or move it after the spread"
-                    )],
-                );
+                    )]);
             }
         }
     }
@@ -7984,9 +8366,10 @@ impl Inferer<'_> {
         if alternatives.iter().all(is_definitely_falsy)
             && let Some(first) = alternatives.first()
         {
-            self.error(
+            self.error_with_help(
                 span,
-                format!("cannot spread `{first}` into an object literal"),
+                ts::spread_of_non_object(),
+                vec![format!("cannot spread `{first}` into an object literal")],
             );
             return Ok(None);
         }
@@ -8056,10 +8439,12 @@ impl Inferer<'_> {
                 // Inner inference already reported it.
                 Type::Error => return Ok(None),
                 other => {
-                    self.error(
-                        span,
-                        format!("cannot spread `{other}` into an object literal"),
-                    );
+                    let fact = format!("cannot spread `{other}` into an object literal");
+                    // tsc copies the properties of any object, such as an array's.
+                    let refused_by_tsc =
+                        matches!(other, Type::Unknown) || is_primitive(other.primitive_behavior());
+                    let sentence = refused_by_tsc.then(ts::spread_of_non_object);
+                    self.error_with_fact(span, sentence, fact, vec![]);
                     return Ok(None);
                 }
             };
@@ -8266,7 +8651,7 @@ impl Inferer<'_> {
         let expected = expected.map(array_literal_hint_shape);
         if let Some(Type::Tuple(expected_elems)) = expected {
             if has_spread {
-                return self.infer_spread_tuple_literal(elements, expected_elems, span);
+                return self.infer_spread_tuple_literal(literal, elements, expected_elems, span);
             }
             let plain: Vec<ExprId> = elements
                 .into_iter()
@@ -8530,11 +8915,10 @@ impl Inferer<'_> {
                         None if matches!(peeled_source, Type::Error) => {}
                         // An empty source adds no element, as a `never` value doesn't.
                         Some(Type::Never) => saw_never = true,
-                        None => self.error(
+                        None => self.error_with_help(
                             spread_span,
-                            format!(
-                                "expected an array to spread or an iterable, got `{peeled_source}`"
-                            ),
+                            ts::not_iterable(&peeled_source),
+                            vec!["a spread element takes an array or another iterable".to_string()],
                         ),
                         Some(elem_t) => match &element_ty {
                             // Widens for the same reason as the value seed above.
@@ -9042,14 +9426,15 @@ impl Inferer<'_> {
             .try_expr(source)
             .map_err(super::arena_failure)?
             .span;
-        let original_message = self.mismatch_message(hint, actual);
-        let replacement_message = self.mismatch_message(hint.peel(), actual);
-        let _: () = if let Some(diagnostic) = self.diagnostics.last_mut()
-            && diagnostic.span == span
-            && diagnostic.message == original_message
-        {
-            diagnostic.message = replacement_message;
-        };
+        let reports_hint = self.diagnostics.last().is_some_and(|diagnostic| {
+            diagnostic.span == span && self.reports_mismatch(diagnostic, hint, actual)
+        });
+        if reports_hint {
+            let message = self.mismatch_message(MismatchSite::Assignment, hint.peel(), actual);
+            if let Some(diagnostic) = self.diagnostics.last_mut() {
+                diagnostic.message = message;
+            }
+        }
         Ok(())
     }
 
@@ -9062,21 +9447,21 @@ impl Inferer<'_> {
         already_errored: bool,
     ) {
         if !already_errored {
-            self.error_type_mismatch_with_context(span, &context, expected, actual, vec![]);
+            self.error_type_mismatch(span, expected, actual, vec![context]);
             return;
         }
         // Keep the inner diagnostic's help and location while adding slot context.
-        let original_message = self.mismatch_message(expected, actual);
-        if let Some(diagnostic) = self.diagnostics.last_mut()
-            && diagnostic.span == span
-            && diagnostic.message == original_message
-        {
-            diagnostic.message = format!("{context}{original_message}");
+        let reports_mismatch = self.diagnostics.last().is_some_and(|diagnostic| {
+            diagnostic.span == span && self.reports_mismatch(diagnostic, expected, actual)
+        });
+        if reports_mismatch && let Some(diagnostic) = self.diagnostics.last_mut() {
+            diagnostic.help.insert(0, context);
         }
     }
 
     fn infer_spread_tuple_literal(
         &mut self,
+        literal: ExprId,
         elements: Vec<crate::ArrayLiteralElement>,
         expected: &crate::types::TupleType,
         span: Span,
@@ -9124,19 +9509,7 @@ impl Inferer<'_> {
             }
         }
         if slots.required_len() < expected.required_len() || slots.len() > expected.len() {
-            let actual_count = if slots.optional == 0 {
-                slots.len().to_string()
-            } else {
-                format!("{} to {}", slots.required_len(), slots.len())
-            };
-            self.error(
-                span,
-                format!(
-                    "tuple literal has {actual_count} elements, but type expects {} to {}",
-                    expected.required_len(),
-                    expected.len()
-                ),
-            );
+            self.report_tuple_length(literal, span, &slots, expected);
         }
         for ((actual, want), already_errored) in
             slots.elements.iter_mut().zip(expected).zip(diagnosed)
@@ -9530,25 +9903,19 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         if elements.len() < expected_elems.required_len() || elements.len() > expected_elems.len() {
-            self.error(
-                span,
-                format!(
-                    "tuple literal has {} element{}, but type expects {}",
-                    elements.len(),
-                    if elements.len() == 1 { "" } else { "s" },
-                    expected_elems.len(),
-                ),
-            );
             // Still infer each element so any nested errors get
             // reported. Pair against the available expected slots;
             // extra source elements get no hint, extra expected slots
             // are silently unfilled in the typed AST.
             let mut typed_elements: Vec<ExprId> = Vec::with_capacity(elements.len());
+            let mut element_types = Vec::with_capacity(elements.len());
             for (i, elem_id) in elements.iter().enumerate() {
                 let hint = expected_elems.get(i);
-                let (typed_id, _ty) = self.infer_expr(*elem_id, hint)?;
+                let (typed_id, ty) = self.infer_expr(*elem_id, hint)?;
                 typed_elements.push(typed_id);
+                element_types.push(ty.widen_literal());
             }
+            self.report_tuple_length(literal, span, &element_types.into(), &expected_elems);
             return Ok((
                 TypedExprKind::TupleLiteral {
                     elements: typed_elements,
@@ -9750,10 +10117,10 @@ impl Inferer<'_> {
                         let help = enum_variant_help(&recv_name, variants.iter().map(|(v, _)| v));
                         self.error_with_help(
                             name.span,
-                            format!(
-                                "no variant `{}` on enum `{}`",
-                                name.name,
-                                display_type_name(&recv_name),
+                            enum_member_miss_message(
+                                &name.name,
+                                &recv_name,
+                                variants.iter().map(|(v, _)| v),
                             ),
                             help,
                         );
@@ -9790,10 +10157,10 @@ impl Inferer<'_> {
                         let help = enum_variant_help(&recv_name, variants.iter().map(|(v, _)| v));
                         self.error_with_help(
                             name.span,
-                            format!(
-                                "no variant `{}` on enum `{}`",
-                                name.name,
-                                display_type_name(&recv_name),
+                            enum_member_miss_message(
+                                &name.name,
+                                &recv_name,
+                                variants.iter().map(|(v, _)| v),
                             ),
                             help,
                         );
@@ -10089,10 +10456,24 @@ impl Inferer<'_> {
                              user-defined type guard before reading fields"
                         .to_string(),
                 };
+                let receiver_span = self
+                    .typed_ast
+                    .try_expr(typed_receiver)
+                    .map_err(super::arena_failure)?
+                    .span;
+                // A destructured name is read at the name, not after a receiver.
+                let message = if receiver_span.end == span.end {
+                    ts::property_does_not_exist(&name.name, &receiver_ty)
+                } else {
+                    self.unknown_value_message(receiver_span)
+                };
                 self.error_with_help(
                     span,
-                    format!("cannot read field `{}` on `unknown`", name.name,),
-                    vec![help],
+                    message,
+                    vec![
+                        format!("cannot read field `{}` on `unknown`", name.name,),
+                        help,
+                    ],
                 );
                 Type::Error
             }
@@ -10177,8 +10558,11 @@ impl Inferer<'_> {
             let name = member.as_named().map_or("", |name| name.name.as_str());
             self.error_with_help(
                 member.span(),
-                format!("method `{name}` may be undefined"),
-                vec![format!("call it with `?.()`: `receiver.{name}?.(…)`")],
+                ts::invokes_possibly_undefined(),
+                vec![
+                    format!("method `{name}` may be undefined"),
+                    format!("call it with `?.()`: `receiver.{name}?.(…)`"),
+                ],
             );
             self.walk_rejected_call_args(&args)?;
             return Ok((TypedExprKind::Undefined, Type::Error));
@@ -10627,10 +11011,7 @@ impl Inferer<'_> {
         let keys = Type::KeyOf(Box::new(receiver_ty.clone()));
         let fits = assignable(key_ty, &keys, self.resolver());
         if !fits {
-            self.error(
-                span,
-                format!("Type `{key_ty}` cannot be used to index type `{receiver_ty}`"),
-            );
+            self.error(span, ts::cannot_index_type(key_ty, receiver_ty));
         }
         fits
     }
@@ -10784,7 +11165,12 @@ impl Inferer<'_> {
                         }
                         Some(idx) => {
                             if let Some(origin) = &pattern_origin {
-                                let message = format!(
+                                let message = ts::tuple_index_out_of_range(
+                                    &receiver_ty,
+                                    elements.len(),
+                                    elements.len(),
+                                );
+                                let help = format!(
                                     "destructuring pattern has {} element{}, but right-hand side tuple has {} element{}",
                                     origin.slot_arity,
                                     if origin.slot_arity == 1 { "" } else { "s" },
@@ -10798,17 +11184,12 @@ impl Inferer<'_> {
                                         && diagnostic.message == message
                                 });
                                 if !reported {
-                                    self.error(origin.pattern_span, message);
+                                    self.error_with_help(origin.pattern_span, message, vec![help]);
                                 }
                             } else {
                                 self.error(
                                     index_expr.span,
-                                    format!(
-                                        "tuple index {} out of bounds; tuple has {} element{}",
-                                        idx,
-                                        elements.len(),
-                                        if elements.len() == 1 { "" } else { "s" },
-                                    ),
+                                    ts::tuple_index_out_of_range(&receiver_ty, elements.len(), idx),
                                 );
                             }
                             Type::Error
@@ -10847,8 +11228,9 @@ impl Inferer<'_> {
                 if let Some(origin) = &pattern_origin {
                     self.error_with_help(
                         origin.pattern_span,
-                        "cannot destructure a value of type `unknown`".to_string(),
+                        ts::not_iterable("unknown"),
                         vec![
+                            "cannot destructure a value of type `unknown`".to_string(),
                             "narrow first with `Array.isArray(x)` (or another \
                              type guard) before destructuring"
                                 .to_string(),
@@ -10857,8 +11239,14 @@ impl Inferer<'_> {
                 } else {
                     self.error_with_help(
                         span,
-                        "cannot index into `unknown`".to_string(),
+                        self.unknown_value_message(
+                            self.typed_ast
+                                .try_expr(typed_receiver)
+                                .map_err(super::arena_failure)?
+                                .span,
+                        ),
                         vec![
+                            "cannot index into `unknown`".to_string(),
                             "narrow first with `Array.isArray(x)` (or another \
                              type guard) before indexing"
                                 .to_string(),
@@ -10872,19 +11260,17 @@ impl Inferer<'_> {
             // is the real error. Distinguish it from genuinely non-indexable
             // receivers (`number`, etc.), which keep the message below.
             _ if pattern_origin.is_none() && receiver_ty.is_structural_object() => {
+                let (typed_index, idx_ty) = self.infer_expr(index, None)?;
                 self.error_with_help(
                     span,
-                    "objects can only be indexed by a string literal".to_string(),
+                    ts::implicit_any_index(&idx_ty, &receiver_ty),
                     vec![
+                        "objects can only be indexed by a string literal".to_string(),
                         "use `obj[\"fieldName\"]` for a known field, or \
                          `Map<string, V>` if you need dynamic string keys"
                             .to_string(),
                     ],
                 );
-                // the index isn't a number here, so skip the trailing
-                // `Some(&Type::Number)` inference that would add a spurious
-                // "expected number" secondary error.
-                let (typed_index, _) = self.infer_expr(index, None)?;
                 return Ok((
                     TypedExprKind::IndexAccess {
                         receiver: typed_receiver,
@@ -10897,12 +11283,22 @@ impl Inferer<'_> {
                 if let Some(origin) = &pattern_origin {
                     self.error_with_help(
                         origin.pattern_span,
-                        format!(
-                            "cannot destructure a value of type `{receiver_ty}`; expected a tuple or array"
+                        ts::not_iterable(&receiver_ty),
+                        with_fact(
+                            "an array pattern destructures a tuple or an array".to_string(),
+                            self.definition_help(&receiver_ty),
                         ),
-                        self.definition_help(&receiver_ty),
                     );
                 } else {
+                    // The report comes before the index is inferred when a guard
+                    // may be at fault: a call in the index would drop narrowings
+                    // of its own.
+                    let nullish = super::diagnostics::spells_nullish(&receiver_ty);
+                    let inferred_index = if nullish {
+                        None
+                    } else {
+                        Some(self.infer_expr(index, None)?)
+                    };
                     let help = self.definition_help(&receiver_ty);
                     // Only an indexable non-null form makes the narrowing the fix.
                     let culprit = self.nullish_culprit(&[(typed_receiver, &receiver_ty)], |t| {
@@ -10913,10 +11309,33 @@ impl Inferer<'_> {
                     });
                     self.error_with_narrowing_hint(
                         span,
-                        format!("cannot index into non-array type `{receiver_ty}`"),
-                        help,
+                        match &inferred_index {
+                            Some((_, idx_ty)) => ts::implicit_any_index(idx_ty, &receiver_ty),
+                            None => self.possibly_absent_message(
+                                self.typed_ast
+                                    .try_expr(typed_receiver)
+                                    .map_err(super::arena_failure)?
+                                    .span,
+                                &receiver_ty,
+                            ),
+                        },
+                        with_fact(
+                            format!("cannot index into non-array type `{receiver_ty}`"),
+                            help,
+                        ),
                         culprit,
                     )?;
+                    let (typed_index, _) = match inferred_index {
+                        Some(inferred) => inferred,
+                        None => self.infer_expr(index, None)?,
+                    };
+                    return Ok((
+                        TypedExprKind::IndexAccess {
+                            receiver: typed_receiver,
+                            index: typed_index,
+                        },
+                        Type::Error,
+                    ));
                 }
                 Type::Error
             }
@@ -11013,7 +11432,13 @@ impl Inferer<'_> {
         if !tuple_lacks_index {
             return Ok(Type::union(elements));
         }
-        self.report_union_tuple_index_out_of_bounds(idx, min_arity, index_span, pattern_origin);
+        self.report_union_tuple_index_out_of_bounds(
+            idx,
+            min_arity,
+            &Type::Union(members.to_vec()),
+            index_span,
+            pattern_origin,
+        );
         Ok(Type::Error)
     }
 
@@ -11021,25 +11446,30 @@ impl Inferer<'_> {
         &mut self,
         idx: usize,
         min_arity: usize,
+        receiver_ty: &Type,
         index_span: Span,
         pattern_origin: Option<&crate::PatternOrigin>,
     ) {
         let plural = if min_arity == 1 { "" } else { "s" };
         if let Some(origin) = pattern_origin {
             let slot_plural = if origin.slot_arity == 1 { "" } else { "s" };
-            self.error(
+            self.error_with_help(
                 origin.pattern_span,
-                format!(
-                    "destructuring pattern has {} element{slot_plural}, but a tuple in the right-hand side union has only {min_arity} element{plural}",
+                ts::property_does_not_exist(idx, receiver_ty),
+                vec![format!(
+                    "destructuring pattern has {} element{slot_plural}, but a tuple in the \
+                     right-hand side union has only {min_arity} element{plural}",
                     origin.slot_arity,
-                ),
+                )],
             );
         } else {
-            self.error(
+            self.error_with_help(
                 index_span,
-                format!(
-                    "index {idx} is out of bounds for a tuple in the union (the shortest has {min_arity} element{plural})",
-                ),
+                ts::property_does_not_exist(idx, receiver_ty),
+                vec![format!(
+                    "index {idx} is out of bounds for a tuple in the union (the shortest has \
+                     {min_arity} element{plural})",
+                )],
             );
         }
     }
@@ -12196,12 +12626,16 @@ impl Inferer<'_> {
                         && !is_cast_operand
                         && !assignable(h, own_param, self.resolver())
                     {
-                        self.error_type_mismatch_with_context(
+                        // The caller passes `h`, so `h` is the value here.
+                        self.error_type_mismatch(
                             p.name.span,
-                            &format!("parameter `{}`: ", p.name.name),
-                            h,
                             t,
-                            vec![],
+                            h,
+                            vec![format!(
+                                "parameter `{}` is declared `{t}`, and the expected function \
+                                 type passes it `{h}`",
+                                p.name.name
+                            )],
                         );
                         params_reported = true;
                     }
@@ -12259,11 +12693,22 @@ impl Inferer<'_> {
                         ),
                         None => "(x: T, y: U) => …".to_string(),
                     };
-                    self.error_with_help(
-                        p.name.span,
-                        format!("parameter `{}` requires a type annotation", p.name.name),
-                        vec![help],
-                    );
+                    let is_pattern = crate::lower_patterns::is_pattern_param(&p.name.name);
+                    let fact = if is_pattern {
+                        "a destructured parameter requires a type annotation".to_string()
+                    } else {
+                        format!("parameter `{}` requires a type annotation", p.name.name)
+                    };
+                    // tsc gives the function the expected type's type parameters.
+                    let sentence = if generic_target.is_some() {
+                        None
+                    } else if is_pattern {
+                        self.first_pattern_name(p.name.span)?
+                            .map(|name| ts::binding_element_implicitly_any(name, "any"))
+                    } else {
+                        Some(ts::parameter_implicitly_any(&p.name.name, "any"))
+                    };
+                    self.error_with_fact(p.name.span, sentence, fact, vec![help]);
                     Type::Error
                 }
             };
@@ -12388,12 +12833,11 @@ impl Inferer<'_> {
                     && !type_contains_type_var(hr)
                     && !assignable(&t, hr, self.resolver())
                 {
-                    self.error_type_mismatch_with_context(
+                    self.error_type_mismatch(
                         ann.span,
-                        "return type: ",
                         hr,
                         &t,
-                        vec![],
+                        vec!["this is the function's return type".to_string()],
                     );
                 }
                 annotated_ret = Some(t.clone());
@@ -12877,11 +13321,12 @@ impl Inferer<'_> {
             } else {
                 "annotate the closure's return type, or return one type on every path"
             };
-            self.error(
+            self.error_with_help(
                 *span,
-                format!(
+                ts::type_not_assignable(other, widest_so_far),
+                vec![format!(
                     "return type `{other}` conflicts with earlier return `{widest_so_far}`; {fix}"
-                ),
+                )],
             );
             return;
         }
@@ -12942,7 +13387,7 @@ impl Inferer<'_> {
                     .span;
                 self.error_with_help(
                     operand_span,
-                    format!("postfix `{op_symbol}` requires an assignable target"),
+                    ts::update_operand_not_a_reference(),
                     vec!["operand must be an identifier, `obj.field`, or `arr[i]`".to_string()],
                 );
                 // Still infer the operand so any nested type errors surface.
@@ -13015,7 +13460,20 @@ impl Inferer<'_> {
         Ok(declared_holds_more.then_some(path))
     }
 
-    fn report_invalid_update(&mut self, span: Span, operator: &str, ty: &Type) {
+    /// The span of `receiver.name`, from the receiver to the end of the name.
+    fn member_span(&self, receiver: ExprId, name: Span) -> Result<Span, CompilerFailure> {
+        let receiver = self
+            .ast
+            .try_expr(receiver)
+            .map_err(super::arena_failure)?
+            .span;
+        Ok(Span {
+            start: receiver.start,
+            ..name
+        })
+    }
+
+    fn report_invalid_update(&mut self, span: Span, operand: Span, operator: &str, ty: &Type) {
         let help = if ty.spells_null() || ty.spells_undefined() {
             vec!["the value may be null or undefined: for an optional number use `value = value ?? 0`, or check the value before updating".to_string()]
         } else {
@@ -13023,8 +13481,17 @@ impl Inferer<'_> {
         };
         self.error_with_help(
             span,
-            format!("postfix `{operator}` expects `number` or `bigint`, found `{ty}`"),
-            help,
+            match ty.peel() {
+                Type::Unknown => self.unknown_value_message(operand),
+                _ if super::diagnostics::spells_nullish(ty) => {
+                    self.possibly_absent_message(operand, ty)
+                }
+                _ => ts::arithmetic_operand_type(),
+            },
+            with_fact(
+                format!("postfix `{operator}` expects `number` or `bigint`, found `{ty}`"),
+                help,
+            ),
         );
     }
 
@@ -13058,7 +13525,7 @@ impl Inferer<'_> {
             );
             self.record_postfix_operand(&target, &operand_ty);
             if !takes_postfix(&operand_ty) {
-                self.report_invalid_update(target.span, op_symbol, &operand_ty);
+                self.report_invalid_update(target.span, target.span, op_symbol, &operand_ty);
             }
             // the increment writes back a value of the same
             // numeric kind as the operand — `BigInt` for bigint
@@ -13125,7 +13592,7 @@ impl Inferer<'_> {
                     self.diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         span: target.span,
-                        message: format!("cannot assign to const binding `{}`", target.name),
+                        message: ts::cannot_assign_to_constant(&target.name),
                         help: vec![format!(
                             "declare with `let` if reassignment is required: `let {} = …;`",
                             target.name
@@ -13147,9 +13614,10 @@ impl Inferer<'_> {
                 ValueKind::Function { .. } => {
                     self.error_with_help(
                         target.span,
-                        format!("cannot assign to function `{}`", target.name),
+                        ts::cannot_assign_to_function(&target.name),
                         vec![
-                            "top-level functions are immutable; declare a `let f = …` binding to reassign"
+                            "top-level functions are immutable; declare a `let f = …` binding \
+                             to reassign"
                                 .to_string(),
                         ],
                     );
@@ -13167,7 +13635,7 @@ impl Inferer<'_> {
                 }
             }
         } else {
-            self.report_unresolved_identifier(&target.name, target.span);
+            self.report_unresolved_target(&target.name, target.span);
             (
                 TypedExprKind::PostfixUnary {
                     op,
@@ -13230,12 +13698,13 @@ impl Inferer<'_> {
             Type::Error
         } else if let Some((prop_sig, _, _, _)) = self.find_property(&receiver_ty, &name.name) {
             if prop_sig.readonly {
-                self.error(
+                self.error_with_help(
                     name.span,
-                    format!(
+                    ts::read_only_property(&name.name),
+                    vec![format!(
                         "cannot assign to readonly property `{}` on `{}`",
                         name.name, receiver_ty,
-                    ),
+                    )],
                 );
             }
             if self.try_report_nullable_rw_target(
@@ -13264,12 +13733,13 @@ impl Inferer<'_> {
                     })
             }) {
                 if field.readonly {
-                    self.error(
+                    self.error_with_help(
                         name.span,
-                        format!(
+                        ts::read_only_property(&name.name),
+                        vec![format!(
                             "cannot assign to readonly property `{}` on `{}`",
                             name.name, receiver_ty,
-                        ),
+                        )],
                     );
                 }
                 if self.try_report_nullable_rw_target(
@@ -13288,7 +13758,7 @@ impl Inferer<'_> {
                 let help = self.definition_help(&receiver_ty);
                 self.error_with_help(
                     name.span,
-                    format!("no field `{}` on type `{}`", name.name, receiver_ty),
+                    self.property_does_not_exist(&receiver_ty, &name.name),
                     help,
                 );
                 Type::Error
@@ -13309,7 +13779,12 @@ impl Inferer<'_> {
             Type::Error
         };
         if !takes_postfix(&target_ty) {
-            self.report_invalid_update(name.span, op_symbol, &target_ty);
+            self.report_invalid_update(
+                name.span,
+                self.member_span(receiver, name.span)?,
+                op_symbol,
+                &target_ty,
+            );
         }
         let result_ty = postfix_result_ty(&target_ty);
         if !matches!(target_ty, Type::Error) && !self.postfix_write_fits(&result_ty, &target_ty) {
@@ -13371,7 +13846,7 @@ impl Inferer<'_> {
             .map_or_else(|| ty.clone(), |view| view.narrowed_ty.clone());
         self.record_postfix_operand(&name, &operand_ty);
         if !takes_postfix(&operand_ty) {
-            self.report_invalid_update(name.span, op_symbol, &operand_ty);
+            self.report_invalid_update(name.span, name.span, op_symbol, &operand_ty);
         }
         let result_ty = postfix_result_ty(&operand_ty);
         if !matches!(ty, Type::Error) && !self.postfix_write_fits(&result_ty, &ty) {
@@ -13479,7 +13954,7 @@ impl Inferer<'_> {
         };
         let read_ty = self.index_read_ty(typed_receiver, typed_index, &declared_read)?;
         if !takes_postfix(&read_ty) {
-            self.report_invalid_update(span, op_symbol, &read_ty);
+            self.report_invalid_update(span, span, op_symbol, &read_ty);
         }
         let result_ty = postfix_result_ty(&read_ty);
         if !matches!(elem_ty, Type::Error) && !self.postfix_write_fits(&result_ty, &elem_ty) {
@@ -14332,9 +14807,10 @@ impl Inferer<'_> {
                     idx_ty.peel(),
                     Type::Number | Type::NumberLiteral(_) | Type::Error
                 ) {
-                    self.error(
+                    self.error_with_help(
                         idx_span,
-                        format!("array index must be `number`, got `{idx_ty}`"),
+                        ts::index_not_a_number(),
+                        vec![format!("array index must be `number`, got `{idx_ty}`")],
                     );
                 }
                 let elem_ty = match receiver_ty.peel() {
@@ -14362,10 +14838,7 @@ impl Inferer<'_> {
                             elements.get(slot).cloned().unwrap_or_else(|| {
                                 self.error(
                                     idx_span,
-                                    format!(
-                                        "tuple index {slot} out of bounds; tuple has {} elements",
-                                        elements.len()
-                                    ),
+                                    ts::tuple_index_out_of_range(receiver_ty, elements.len(), slot),
                                 );
                                 Type::Error
                             })
@@ -14384,9 +14857,10 @@ impl Inferer<'_> {
                     Type::Unknown => Type::Unknown,
                     _ if receiver_ty.is_string_shaped() => Type::String,
                     other => {
-                        self.error(
+                        self.error_with_help(
                             span,
-                            format!("cannot index into `{other}` (expected an array)"),
+                            ts::implicit_any_index(&idx_ty, other),
+                            vec![format!("cannot index into `{other}` (expected an array)")],
                         );
                         Type::Error
                     }
@@ -14417,11 +14891,11 @@ impl Inferer<'_> {
                 {
                     self.error_with_help(
                         method.span,
-                        format!("method `{}` may be undefined", method.name),
-                        vec![format!(
-                            "call it with `?.()`: `receiver.{}?.(…)`",
-                            method.name
-                        )],
+                        ts::invokes_possibly_undefined(),
+                        vec![
+                            format!("method `{}` may be undefined", method.name),
+                            format!("call it with `?.()`: `receiver.{}?.(…)`", method.name),
+                        ],
                     );
                 }
                 if let Some(method) = &resolved_method
@@ -14501,7 +14975,7 @@ impl Inferer<'_> {
                     {
                         self.error(
                             span,
-                            "non-generic call expects 0 type arguments".to_string(),
+                            ts::type_argument_count(0, type_args.as_ref().map_or(0, Vec::len)),
                         );
                     }
                     if resolved_method.is_none()
@@ -14612,7 +15086,7 @@ impl Inferer<'_> {
                 {
                     self.error(
                         span,
-                        "non-generic call expects 0 type arguments".to_string(),
+                        ts::type_argument_count(0, type_args.as_ref().map_or(0, Vec::len)),
                     );
                 }
                 if let Some(rejected) =
@@ -14644,9 +15118,10 @@ impl Inferer<'_> {
                             Type::Error => Type::Error,
                             Type::Unknown => Type::Unknown,
                             _ => {
-                                self.error(
+                                self.error_with_help(
                                     span,
-                                    format!("cannot call `{other}` (expected a function)"),
+                                    ts::not_callable(),
+                                    vec![not_callable_reason(other)],
                                 );
                                 Type::Error
                             }
@@ -14937,7 +15412,7 @@ impl Inferer<'_> {
         if type_args.as_ref().is_some_and(|args| !args.is_empty()) {
             self.error(
                 span,
-                "non-generic call expects 0 type arguments".to_string(),
+                ts::type_argument_count(0, type_args.as_ref().map_or(0, Vec::len)),
             );
         }
         let params: Vec<crate::Param> = sig
@@ -15098,9 +15573,19 @@ impl Inferer<'_> {
         part: &ChainPart,
     ) -> Result<(), CompilerFailure> {
         let ChainStepPhrasing { action, span, .. } = chain_step_phrasing(part)?;
+        let index = match part {
+            ChainPart::Index { idx, .. } => {
+                let index = self.ast.try_expr(*idx).map_err(super::arena_failure)?;
+                matches!(index.kind, ExprKind::Number(_) | ExprKind::String(_))
+                    .then(|| self.short_source(index.span))
+                    .flatten()
+            }
+            _ => None,
+        };
         if matches!(receiver_ty.peel(), Type::Unknown) {
-            self.error_with_help(
+            self.error_with_fact(
                 span,
+                chain_step_miss_message(part, "{}", index),
                 format!("cannot {action} a value of type `unknown`"),
                 vec![
                     "narrow first with `typeof x === \"…\"`, `Array.isArray(x)`, \
@@ -15115,14 +15600,31 @@ impl Inferer<'_> {
             Type::Undefined | Type::Void => "undefined",
             _ => "null",
         };
-        self.error(
+        self.error_with_fact(
             span,
+            chain_step_miss_message(part, "never", index),
             format!(
                 "cannot {action} a value of type `{shown}` — the receiver is always \
                  {shown}, so give it a type that can hold a value"
             ),
+            vec![],
         );
         Ok(())
+    }
+
+    /// TypeScript's sentence for a plain chain step on a receiver that may be
+    /// absent.
+    fn absent_chain_receiver_message(
+        &self,
+        receiver_ty: &Type,
+        receiver_path: Option<&super::narrowing::ReferencePath>,
+        part: &ChainPart,
+    ) -> String {
+        if matches!(part, ChainPart::Call { .. }) {
+            return Self::possibly_absent_call_message(receiver_ty);
+        }
+        let name = receiver_path.map(narrowing::ReferencePath::render);
+        super::diagnostics::possibly_absent_sentence(receiver_ty, name.as_deref())
     }
 
     /// Report a plain `.`/`[]`/`()` step whose receiver can be null. The earlier
@@ -15156,8 +15658,11 @@ impl Inferer<'_> {
         }
         self.error_with_help_and_notes(
             span,
-            format!("cannot {action} a value of type `{receiver_ty}`"),
-            help,
+            self.absent_chain_receiver_message(receiver_ty, receiver_path, part),
+            with_fact(
+                format!("cannot {action} a value of type `{receiver_ty}`"),
+                help,
+            ),
             notes,
         );
         Ok(())
@@ -15871,10 +16376,7 @@ impl Inferer<'_> {
             }
             self.error_with_help(
                 span,
-                format!(
-                    "cannot cast `{inner_ty}` to `{target_ty}`: no assignable direction \
-                     between these types"
-                ),
+                ts::conversion_may_be_a_mistake(&inner_ty, &target_ty),
                 vec![format!(
                     "re-check the target — a typed value is usually usable directly. For a \
                      deliberate dynamic reinterpretation, cast through `unknown`: \
@@ -15966,7 +16468,10 @@ impl Inferer<'_> {
         ty: TypeAnnotation,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        let class_ty = self.resolve_runtime_class_test(&ty)?;
+        let class_ty = match self.report_non_class_test(&ty) {
+            true => Type::Error,
+            false => self.resolve_runtime_class_test(&ty)?,
+        };
         let (value_id, value_ty) = self.infer_expr(value, None)?;
 
         // Already in an error state (unknown type name or bad operand) — produce a node so
@@ -15987,14 +16492,27 @@ impl Inferer<'_> {
         // canonically unique, so codegen reaches it with the structural
         // `ref.test` that `is`/`as` already use.
         if !matches!(class_ty.peel(), Type::ClassRef { .. } | Type::Uint8Array) {
-            self.error_with_help(
-                ty.span,
-                format!(
-                    "`instanceof` requires a class on the right-hand side, but `{class_ty}` is not a class",
+            let sentence = match class_ty.peel() {
+                // TypeScript has constructors of these names.
+                Type::InterfaceRef { name, mangled, .. }
+                    if crate::mangle::is_builtin(mangled) && name != "Console" =>
+                {
+                    None
+                }
+                Type::InterfaceRef { .. } | Type::Object { .. } => Some(
+                    self.short_source(ty.span)
+                        .map_or_else(ts::instanceof_right_type, ts::type_used_as_value),
                 ),
-                vec![
-                    "interfaces aren't runtime types in v1 — test against a class".to_string(),
-                ],
+                _ => Some(ts::instanceof_right_type()),
+            };
+            self.error_with_fact(
+                ty.span,
+                sentence,
+                format!(
+                    "`instanceof` requires a class on the right-hand side, but `{class_ty}` is \
+                     not a class",
+                ),
+                vec!["interfaces aren't runtime types in v1 — test against a class".to_string()],
             );
             return Ok((
                 TypedExprKind::InstanceOf {
@@ -16029,9 +16547,16 @@ impl Inferer<'_> {
         if !related && !super::narrowing::has_erased_member(&value_ty) {
             self.error_with_help(
                 span,
-                format!(
-                    "`{value_ty} instanceof {class_ty}` is always false: the types are not related",
-                ),
+                if is_primitive(&value_ty)
+                    || super::literal_freshness::is_primitive_union(&value_ty)
+                {
+                    ts::instanceof_left_type()
+                } else {
+                    format!(
+                        "`{value_ty} instanceof {class_ty}` is always false: the types are not \
+                         related"
+                    )
+                },
                 vec![format!(
                     "`{value_ty}` can never be an instance of `{class_ty}` — widen to \
                      `unknown` first if a dynamic test is intended",
@@ -16107,6 +16632,37 @@ impl Inferer<'_> {
         })
     }
 
+    /// Report an `instanceof` against `Array` or against a value, such as a
+    /// function, which TypeScript takes as a constructor.
+    fn report_non_class_test(&mut self, ty: &TypeAnnotation) -> bool {
+        let (name, sentence, repair) = if let Some(name) = self.value_only_name(ty) {
+            let is_function = self
+                .lookup_value_type(name)
+                .is_none_or(|ty| matches!(ty.peel(), Type::Function { .. }));
+            (
+                name,
+                (!is_function).then(ts::instanceof_right_type),
+                "test against a class".to_string(),
+            )
+        } else if let crate::TypeAnnotationKind::Name { name, args } = &ty.kind
+            && name.name == "Array"
+            && args.is_empty()
+        {
+            (
+                "Array",
+                None,
+                "test an array with `Array.isArray(x)`".to_string(),
+            )
+        } else {
+            return false;
+        };
+        let fact = format!(
+            "`instanceof` requires a class on the right-hand side, but `{name}` is not a class"
+        );
+        self.error_with_fact(ty.span, sentence, fact, vec![repair]);
+        true
+    }
+
     pub(super) fn resolve_runtime_class_test(
         &mut self,
         ty: &TypeAnnotation,
@@ -16166,8 +16722,11 @@ impl Inferer<'_> {
         };
         self.error_with_help(
             ty.span,
-            format!("`{spelled}` cannot be tested at a specific instantiation"),
-            vec![help],
+            ts::instanceof_instantiation_expression(),
+            vec![
+                format!("`{spelled}` cannot be tested at a specific instantiation"),
+                help,
+            ],
         );
         Ok(Type::Error)
     }
@@ -16542,14 +17101,27 @@ impl Inferer<'_> {
         // "LLM-native errors" §1 + §3: the help is enough for an
         // LLM to fix the regex in one shot without any external
         // reference.
+        use crate::runtime::prelude::regex::engine::TranslateError;
         match crate::runtime::prelude::regex::engine::build_regex(&source, &flags) {
             Ok(_) => (
                 TypedExprKind::Regex { source, flags },
                 Type::prelude_class("RegExp", Vec::new()),
             ),
             Err(e) => {
-                let help = regex_error_help(&e);
-                self.error_with_help(span, e.to_string(), help);
+                let mut help = regex_error_help(&e);
+                // `d` and `v` are flags JavaScript has and Submilli doesn't.
+                let message = match &e {
+                    TranslateError::InvalidFlag(flag) if !matches!(flag, 'd' | 'v') => {
+                        help.insert(0, e.to_string());
+                        ts::unknown_regexp_flag()
+                    }
+                    TranslateError::DuplicateFlag(_) => {
+                        help.insert(0, e.to_string());
+                        ts::duplicate_regexp_flag()
+                    }
+                    _ => e.to_string(),
+                };
+                self.error_with_help(span, message, help);
                 (TypedExprKind::Null, Type::Error)
             }
         }
@@ -18409,10 +18981,7 @@ mod tests {
             let (_, diagnostics) = run(&format!("function main(): void {{ {body} }}"));
             let count = diagnostics
                 .iter()
-                .filter(|d| {
-                    d.message
-                        .contains("`this` is only valid inside a class method or constructor body")
-                })
+                .filter(|d| d.message.contains("'this' implicitly has type 'any'"))
                 .count();
             assert_eq!(count, 1, "{body}: {diagnostics:?}");
         }
@@ -18557,7 +19126,9 @@ mod tests {
                    if (v !== null) { const f = (): boolean => v + true; } }";
         let (_, diags) = run(src);
         assert!(
-            diags.iter().any(|d| d.message.contains("not defined for")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Operator '+' cannot be applied to types 'boolean' and 'boolean'.")),
             "expected the operator error, got: {diags:?}",
         );
         assert!(
@@ -18641,7 +19212,7 @@ mod tests {
     fn unresolved_identifier_diagnoses() {
         let (ta, diags) = run("let y: number = q;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unresolved identifier `q`");
+        assert_eq!(diags[0].message, "Cannot find name 'q'.");
         assert_eq!(nth_decl_value_ty(&ta, 0), Type::Error);
     }
 
@@ -18790,7 +19361,10 @@ mod tests {
     fn number_plus_assign_string_reports_once() {
         let (_, diags) = run(r#"function f(n: number): number { n += "a"; return n; }"#);
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(diags[0].message, "expected `number`, got `string`");
+        assert_eq!(
+            diags[0].message,
+            "Type 'string' is not assignable to type 'number'."
+        );
     }
 
     #[test]
@@ -18816,9 +19390,7 @@ mod tests {
             let (_, diagnostics) = run(&source);
             assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
             assert!(
-                diagnostics[0]
-                    .message
-                    .starts_with("expected `number[]`, got `"),
+                diagnostics[0].message.ends_with("type 'number[]'."),
                 "{diagnostics:?}"
             );
             let span = diagnostics[0].span;
@@ -18834,7 +19406,7 @@ mod tests {
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(
             diagnostics[0].message,
-            "expected `{ value: number }[]`, got `{ value: string }[]`"
+            "Type '{ value: string }[]' is not assignable to type '{ value: number }[]'."
         );
         assert!(diagnostics[0].help.is_empty(), "{diagnostics:?}");
     }
@@ -18844,7 +19416,10 @@ mod tests {
         let source = "function f(source: Set<string>): number[] { return [...source]; }";
         let (_, diagnostics) = run(source);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "expected `number`, got `string`");
+        assert_eq!(
+            diagnostics[0].message,
+            "Type 'string' is not assignable to type 'number'."
+        );
         let span = diagnostics[0].span;
         assert_eq!(&source[span.start as usize..span.end as usize], "...source");
     }
@@ -18857,7 +19432,7 @@ mod tests {
             &[&fs],
         );
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(diags[0].message, "unresolved identifier `fs`");
+        assert_eq!(diags[0].message, "Cannot find name 'fs'.");
         assert_eq!(
             diags[0].help,
             vec!["`fs` is a module; import it first:\n  import fs from \"submilli:fs\";"]
@@ -18932,12 +19507,11 @@ mod tests {
             ),
         ] {
             let (_, diags) = run_with_packages(source, &[&fs]);
-            assert_eq!(
+            assert!(
                 diags
-                    .first()
-                    .and_then(|d| d.help.first())
-                    .map(String::as_str),
-                Some(suggestion),
+                    .iter()
+                    .flat_map(|d| &d.help)
+                    .any(|line| line == suggestion),
                 "{source}: {diags:?}"
             );
         }
@@ -18947,7 +19521,10 @@ mod tests {
     fn unknown_where_a_type_is_expected_names_the_checked_cast() {
         let (_, diags) = run("function arr(): string[] { return JSON.parse(\"[]\"); }");
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(diags[0].message, "expected `string[]`, got `unknown`");
+        assert_eq!(
+            diags[0].message,
+            "Type 'unknown' is not assignable to type 'string[]'."
+        );
         assert_eq!(
             diags[0].help.last().map(String::as_str),
             Some(
@@ -18968,9 +19545,10 @@ mod tests {
         ] {
             let (_, diagnostics) = run(source);
             assert!(
-                diagnostics
-                    .iter()
-                    .any(|d| d.message == "expected `number[]`, got `unknown`"),
+                diagnostics.iter().any(|d| d
+                    .message
+                    .contains("ype 'unknown' is not assignable to ")
+                    && d.message.ends_with("type 'number[]'.")),
                 "{source}: {diagnostics:?}"
             );
         }
@@ -19010,7 +19588,7 @@ mod tests {
         ));
         let helps: Vec<&str> = diags
             .iter()
-            .map(|d| d.help.first().map(String::as_str).unwrap_or_default())
+            .map(|d| d.help.last().map(String::as_str).unwrap_or_default())
             .collect();
         let cast = |call: &str, target: &str| {
             format!(
@@ -19107,9 +19685,9 @@ mod tests {
         ] {
             let (_, diagnostics) = run(source);
             assert!(
-                diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.message.contains("expects 0 type argument")),
+                diagnostics.iter().any(|diagnostic| diagnostic
+                    .message
+                    .contains("Expected 0 type arguments, but got 1.")),
                 "{source}: {diagnostics:?}"
             );
         }
@@ -19209,12 +19787,15 @@ mod tests {
             any_cast, 3,
             "a withheld cast came back in other words: {diags:?}"
         );
-        assert!(offered.iter().any(|(message, _)| *message == "expected `Box<number> | undefined`, got `unknown`"), "{offered:?}");
+        assert!(
+            offered.iter().any(|(message, _)| *message
+                == "Type 'unknown' is not assignable to type 'Box<number> | undefined'."),
+            "{offered:?}"
+        );
         // A prelude data interface is no host type: a parsed object serves it.
         assert!(
-            offered
-                .iter()
-                .any(|(message, _)| *message == "expected `ErrorOptions`, got `unknown`"),
+            offered.iter().any(|(message, _)| *message
+                == "Type 'unknown' is not assignable to type 'ErrorOptions'."),
             "{offered:?}"
         );
         assert!(
@@ -19229,13 +19810,16 @@ mod tests {
     fn promise_names_the_synchronous_rewrite() {
         let (_, diags) = run("function main(): Promise<string> { return \"\"; }");
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(diags[0].message, "`Promise` is not supported");
+        assert_eq!(diags[0].message, "Cannot find name 'Promise'.");
         assert_eq!(
             diags[0].help,
-            vec!["calls return their value directly: write `string` instead of `Promise<string>`"]
+            vec![
+                "`Promise` is not supported",
+                "calls return their value directly: write `string` instead of `Promise<string>`"
+            ]
         );
         let (_, diags) = run("const all = Promise.all;");
-        assert_eq!(diags[0].message, "`Promise` is not supported", "{diags:?}");
+        assert_eq!(diags[0].message, "Cannot find name 'Promise'.", "{diags:?}");
     }
 
     #[test]
@@ -19260,11 +19844,10 @@ mod tests {
     fn arith_sub_wrong_operand() {
         let (_, d) = run(r#"let x: number = "a" - 2;"#);
         assert_eq!(d.len(), 1);
-        // dispatch shape changed from "force-hint Number,
-        // complain about LHS" to "infer operands freely, name which
-        // combo isn't defined" — the bigint mixed-type case fires the
-        // same phrasing.
-        assert_eq!(d[0].message, "`-` not defined for `string` and `number`");
+        assert_eq!(
+            d[0].message,
+            "The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type."
+        );
     }
 
     #[test]
@@ -19284,7 +19867,10 @@ mod tests {
         assert_eq!(d.len(), 1);
         // comparison accepts `number × number`, `bigint × bigint`,
         // or `string × string`; mismatch names both operands.
-        assert_eq!(d[0].message, "`<` not defined for `string` and `number`");
+        assert_eq!(
+            d[0].message,
+            "Operator '<' cannot be applied to types 'string' and 'number'."
+        );
     }
 
     #[test]
@@ -19303,7 +19889,10 @@ mod tests {
     fn equality_different_type_diagnoses() {
         let (_, d) = run(r#"let x: boolean = 1 === "a";"#);
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].message, "expected `1`, got `\"a\"`");
+        assert_eq!(
+            d[0].message,
+            "This comparison appears to be unintentional because the types '1' and '\"a\"' have no overlap."
+        );
     }
 
     #[test]
@@ -19402,7 +19991,7 @@ mod tests {
         "#;
         let (_, d) = run(src);
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].message, "expected 2 argument(s), got 1");
+        assert_eq!(d[0].message, "Expected 2 arguments, but got 1.");
     }
 
     #[test]
@@ -19413,7 +20002,10 @@ mod tests {
         "#;
         let (_, d) = run(src);
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].message, "expected `string`, got `number`");
+        assert_eq!(
+            d[0].message,
+            "Argument of type 'number' is not assignable to parameter of type 'string'."
+        );
     }
 
     #[test]
@@ -19430,7 +20022,7 @@ mod tests {
     fn call_non_function_diagnoses() {
         let (_, d) = run("let x: number = 1; let y: number = x(1);");
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].message, "cannot call value of type `number`");
+        assert_eq!(d[0].message, "This expression is not callable.");
     }
 
     #[test]
@@ -19488,7 +20080,7 @@ mod tests {
         let (_, d) = run("function main(): void { let p: { x: number; y: number } = { x: 1 }; }");
         assert!(
             d.iter()
-                .any(|x| x.message.contains("missing required field `y`")),
+                .any(|x| x.message.contains("Property 'y' is missing in type '{ x: number }' but required in type '{ x: number; y: number }'.")),
             "expected missing-field diag, got: {d:?}"
         );
     }
@@ -19499,11 +20091,11 @@ mod tests {
             run("function main(): void { let p: { x: number; y: number; z: number } = { x: 1 }; }");
         let missing: Vec<_> = d
             .iter()
-            .filter(|x| x.message.contains("missing required field"))
+            .filter(|x| x.message.contains("is missing the following properties"))
             .collect();
         assert_eq!(missing.len(), 1, "expected one collapsed diag, got: {d:?}");
         assert!(
-            missing[0].message.contains("`y`") && missing[0].message.contains("`z`"),
+            missing[0].message.ends_with(": y, z"),
             "collapsed diag should list every missing field: {:?}",
             missing[0].message,
         );
@@ -19513,7 +20105,7 @@ mod tests {
     fn fresh_object_literal_extra_field_diagnoses() {
         let (_, d) = run("function main(): void { let p: { x: number } = { x: 1, y: 2 }; }");
         assert!(
-            d.iter().any(|x| x.message.contains("unknown field `y`")),
+            d.iter().any(|x| x.message.contains("Object literal may only specify known properties, and 'y' does not exist in type '{ x: number }'.")),
             "expected excess-field diagnostic, got: {d:?}"
         );
     }
@@ -19608,7 +20200,9 @@ mod tests {
     fn field_access_on_non_object_diagnoses() {
         let (_, d) = run("function main(): void { let n = 1; let q = n.x; }");
         assert!(
-            d.iter().any(|x| x.message.contains("non-object type")),
+            d.iter().any(|x| x
+                .message
+                .contains("Property 'x' does not exist on type 'number'.")),
             "expected non-object diag, got: {d:?}"
         );
     }
@@ -19666,7 +20260,7 @@ mod tests {
     fn index_access_on_non_array_diagnoses() {
         let (_, d) = run("function main(): void { let n = 1; let q = n[0]; }");
         assert!(
-            d.iter().any(|x| x.message.contains("non-array type")),
+            d.iter().any(|x| x.message.contains("Element implicitly has an 'any' type because expression of type 'number' can't be used to index type 'number'.")),
             "expected non-array diag, got: {d:?}"
         );
     }
@@ -19712,9 +20306,9 @@ function main(): void { if (result < 10) { } }
     fn bare_to_string_is_unresolved() {
         let (_, diags) = run("function main(): void { let s = toString(42); }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("unresolved identifier `toString`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Cannot find name 'toString'. Did you mean 'String'?")),
             "expected unresolved identifier diagnostic, got: {diags:?}"
         );
     }
@@ -19725,7 +20319,7 @@ function main(): void { if (result < 10) { } }
     fn number_call_with_wrong_type_diagnoses() {
         let (_, diags) = run("function main(): void { let n = Number(null); }");
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert!(diags[0].message.contains("got `null`"), "{diags:?}");
+        assert!(diags[0].message.contains("Argument of type 'null' is not assignable to parameter of type 'number | bigint | string | boolean | undefined'."), "{diags:?}");
     }
 
     #[test]
@@ -19838,7 +20432,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("expected `number`")),
+                .any(|d| d.message.contains("This comparison appears to be unintentional because the types 'number' and 'string' have no overlap.")),
             "expected mixed-type equality diagnostic, got: {diags:?}"
         );
     }
@@ -19925,9 +20519,9 @@ function main(): void { if (result < 10) { } }
     fn arrow_bare_ident_without_hint_errors() {
         let (_, diags) = run("function main(): void { let f = x => x; }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("requires a type annotation")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Parameter 'x' implicitly has an 'any' type.")),
             "expected `parameter requires a type annotation`, got: {diags:?}"
         );
     }
@@ -19958,7 +20552,7 @@ function main(): void { if (result < 10) { } }
             run("function main(): string { let n: number = 3; return n.nope.toString(); }");
         let reads = diags
             .iter()
-            .filter(|d| d.message.contains("cannot read field `nope`"))
+            .filter(|d| d.message.contains("Property 'nope' does not exist"))
             .count();
         assert_eq!(reads, 1, "expected one read diagnostic, got {diags:?}");
     }
@@ -19983,9 +20577,9 @@ function main(): void { if (result < 10) { } }
     fn field_access_on_unknown_diagnoses() {
         let (_, diags) = run("function main(): void { let x: unknown = 1; let y = x.length; }");
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("cannot read field `length` on `unknown`")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("'x' is of type 'unknown'.")),
             "expected field-on-unknown diag, got: {diags:?}",
         );
         assert!(
@@ -20002,7 +20596,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("cannot index into `unknown`")),
+                .any(|d| d.message.contains("'x' is of type 'unknown'.")),
             "expected index-on-unknown diag, got: {diags:?}",
         );
     }
@@ -20013,7 +20607,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("cannot call value of type `unknown`")),
+                .any(|d| d.message.contains("'x' is of type 'unknown'.")),
             "expected call-on-unknown diag, got: {diags:?}",
         );
     }
@@ -20024,7 +20618,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("cannot apply `+` to `unknown`")),
+                .any(|d| d.message.contains("'x' is of type 'unknown'.")),
             "expected add-on-unknown diag, got: {diags:?}",
         );
     }
@@ -20035,9 +20629,10 @@ function main(): void { if (result < 10) { } }
             let src = format!("function main(): void {{ let x: unknown = 1; let y = x {op} 1; }}");
             let (_, diags) = run(&src);
             assert!(
-                diags.iter().any(|d| d
-                    .message
-                    .contains(&format!("cannot apply `{op}` to `unknown`"))),
+                diags
+                    .iter()
+                    .any(|d| d.message == "'x' is of type 'unknown'."
+                        && d.help[0] == format!("cannot apply `{op}` to `unknown`")),
                 "{op}: expected unknown-arith diag, got: {diags:?}",
             );
         }
@@ -20049,9 +20644,10 @@ function main(): void { if (result < 10) { } }
             let src = format!("function main(): void {{ let x: unknown = 1; let y = x {op} 1; }}");
             let (_, diags) = run(&src);
             assert!(
-                diags.iter().any(|d| d
-                    .message
-                    .contains(&format!("cannot apply `{op}` to `unknown`"))),
+                diags
+                    .iter()
+                    .any(|d| d.message == "'x' is of type 'unknown'."
+                        && d.help[0] == format!("cannot apply `{op}` to `unknown`")),
                 "{op}: expected unknown-ordering diag, got: {diags:?}",
             );
         }
@@ -20090,9 +20686,9 @@ function main(): void { if (result < 10) { } }
     fn unary_arithmetic_on_unknown_diagnoses() {
         let (_, diags) = run("function main(): void { let x: unknown = 1; let y = -x; }");
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("cannot apply unary arithmetic to `unknown`")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("'x' is of type 'unknown'.")),
             "expected unknown-unary-arith diag, got: {diags:?}",
         );
     }
@@ -20165,7 +20761,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags.iter().any(|d| d
                 .message
-                .contains("no assignable direction between these types")),
+                .contains("Conversion of type '{ a: string }' to type '{ b: number }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.")),
             "expected the generic unrelated-cast message, got: {diags:?}",
         );
     }
@@ -20201,9 +20797,9 @@ function main(): void { if (result < 10) { } }
         // for arbitrary member access.
         let (_, diags) = run("function main(): void { let x: unknown = 1; let n = x.length; }");
         assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("cannot read field `length` on `unknown`")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("'x' is of type 'unknown'.")),
             "expected length-on-unknown to reject, got: {diags:?}",
         );
     }
@@ -20568,7 +21164,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("argument(s), got 0")),
+                .any(|d| d.message.contains("Expected 1-2 arguments, but got 0.")),
             "expected arity diagnostic, got: {diags:?}",
         );
     }
@@ -20904,7 +21500,12 @@ function main(): void { if (result < 10) { } }
                    function main(): void { const c = llm.call(\"m\"); }";
         let (_, diags) = run_with_llm(src);
         assert_eq!(diags.len(), 1, "{diags:?}");
-        assert!(diags[0].message.contains("argument(s)"), "{diags:?}");
+        assert!(
+            diags[0]
+                .message
+                .contains("Expected 2-3 arguments, but got 1."),
+            "{diags:?}"
+        );
     }
 
     /// `Completion<T>` is a generic alias: a binding expected as
@@ -21134,7 +21735,7 @@ function main(): void { if (result < 10) { } }
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("unknown type `Function`")),
+                .any(|d| d.message.contains("Cannot find name 'Function'.")),
             "{diags:?}"
         );
         let (_, diags) = run("const x = JSON;");

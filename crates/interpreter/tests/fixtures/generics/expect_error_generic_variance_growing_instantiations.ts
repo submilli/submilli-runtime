@@ -1,7 +1,7 @@
 // Instantiations of one interface relate by its measured variances, as in
 // tsc, rather than by comparing members whose type arguments grow at every
 // level (`I0<I1<T, U>, T>`), which would never finish.
-// expect-error: expected `I1<string, 1>`, got `I1<string, number>`
+// expect-error: Type 'I1<string, number>' is not assignable to type 'I1<string, 1>'.
 // expect-error-count: 1
 interface I0<T, U> {
   m0: I0<I1<T, U>, T>;

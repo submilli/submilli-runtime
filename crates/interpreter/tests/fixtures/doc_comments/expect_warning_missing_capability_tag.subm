@@ -1,4 +1,4 @@
-// expect-warning: missing `@capability x/op`
+// expect-warning: missing `@capability x/op` for `check()` call
 import { check } from "submilli:security";
 
 function main(): void {

@@ -10,6 +10,6 @@ line 14: err
 
 errors:
 line 14: tsc TS18046: 'err' is of type 'unknown'. (we accept)
-line 5: ours: unresolved identifier `Intl` (tsc accepts)
-line 8: ours: unresolved identifier `Intl` (tsc accepts)
-line 12: ours: unresolved identifier `Intl` (tsc accepts)
+line 5: ours: Cannot find name 'Intl'. (tsc accepts)
+line 8: ours: Cannot find name 'Intl'. (tsc accepts)
+line 12: ours: Cannot find name 'Intl'. (tsc accepts)

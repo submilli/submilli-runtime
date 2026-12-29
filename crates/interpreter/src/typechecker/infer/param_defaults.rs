@@ -1,6 +1,8 @@
 //! Parameter defaults run in the callee, before its body and in source order.
 
+use super::diagnostics::with_fact;
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 use crate::{ExprId, ParamDecl, Span, StmtId, Type, TypedExprKind, TypedStmt, TypedStmtKind};
 
 use super::literal_freshness::LiteralOrigin;
@@ -677,9 +679,10 @@ impl Inferer<'_> {
             return;
         }
         let Some(concrete) = super::signatures::without_type_vars(declared) else {
-            self.error_with_help(span, format!(
+            self.error_with_help(span, ts::type_not_assignable(default_ty, declared), vec![format!(
                 "parameter `{}` cannot have a default value: its type `{declared}` is chosen by the caller", param.name.name,
-            ), vec!["use a value of the same type parameter, or a type independent of the caller's choice".into()]);
+            ), "use a value of the same type parameter, or a type independent of the caller's \
+                choice".into()]);
             return;
         };
         let help = if concrete == *declared {
@@ -689,7 +692,21 @@ impl Inferer<'_> {
                 "the caller picks what a type parameter stands for, so the default has to fit `{concrete}` — the rest of `{declared}`"
             )]
         };
-        self.error_with_help(span, format!("default value of type `{default_ty}` is not assignable to parameter type `{declared}`"), help);
+        self.error_with_help(
+            span,
+            self.mismatch_message(
+                super::mismatch::MismatchSite::Assignment,
+                declared,
+                default_ty,
+            ),
+            with_fact(
+                format!(
+                    "this is the default value of parameter `{}`",
+                    param.name.name
+                ),
+                help,
+            ),
+        );
     }
 
     pub(super) fn infer_parameter_destructuring(

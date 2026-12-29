@@ -1,4 +1,4 @@
-// expect-error: type alias `Box` expects 1 type argument, got 2
+// expect-error: Generic type 'Box' requires 1 type argument(s).
 
 type Box<T> = { value: T };
 

@@ -1,4 +1,5 @@
-// expect-error: `for-of` requires an array
+// expect-error: Type 'number' must have a '[Symbol.iterator]()' method that returns an iterator.
+// expect-help: `for-of` requires an array
 function main(): void {
   for (const x of 5) {
     assert(true, "");

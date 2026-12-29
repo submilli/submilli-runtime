@@ -1,4 +1,5 @@
-// expect-error: does not exist on all members
+// expect-error: Property 'radius' does not exist on type '{ height: number; kind: string; width: number } | { kind: string; radius: number }'.
+// expect-help: field `radius` is missing on `{ height: number; kind: string; width: number }`, one of the union's members
 
 function radiusOf(
   s: { kind: string; radius: number }

@@ -1,4 +1,4 @@
-// expect-error: unreachable code
+// expect-error: Unreachable code detected.
 // expect-error-count: 1
 class Reader {
   read(): number {

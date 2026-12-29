@@ -1,4 +1,5 @@
-// expect-error: `for-of` requires an array, tuple, string, `Iterator<T>`, or `Iterable<T>`
+// expect-error: Type 'TextEncoder' must have a '[Symbol.iterator]()' method that returns an iterator.
+// expect-help: `for-of` requires an array, tuple, string, `Iterator<T>`, or `Iterable<T>`
 
 function main(): void {
   const e = new TextEncoder();

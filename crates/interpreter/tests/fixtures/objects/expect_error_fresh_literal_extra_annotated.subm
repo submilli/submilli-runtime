@@ -1,6 +1,6 @@
-// expect-error: object literal has unknown field `completedAt` for the target type
-// expect-error: valid fields: `state`, `team`
-// expect-error: remove `completedAt` or rename it to a valid field
+// expect-error: Object literal may only specify known properties, and 'completedAt' does not exist in type '{ state?: string; team?: string }'.
+// expect-help: valid fields: `state`, `team`
+// expect-help: remove `completedAt` or rename it to a valid field
 
 function main(): void {
   const args: { team?: string; state?: string } = {

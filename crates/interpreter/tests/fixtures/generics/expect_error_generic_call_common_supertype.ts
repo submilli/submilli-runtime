@@ -2,10 +2,11 @@
 // rejected, as in tsc. An object literal does not widen what a non-literal
 // argument inferred: it is checked against it. An explicit type argument is
 // not a candidate, so nothing widens it.
-// expect-error: object literal is missing required field `bark` of type `Dog`
-// expect-error: expected `Dog`, got `Animal`
-// expect-error: expected `1`, got `"s"`
-// expect-error: field `bark` does not exist on `Animal`
+// expect-error: Argument of type '{ name: string }' is not assignable to parameter of type 'Dog'.
+// expect-help: Property 'bark' is missing in type '{ name: string }' but required in type 'Dog'.
+// expect-error: Argument of type 'Animal' is not assignable to parameter of type 'Dog'.
+// expect-error: Argument of type '"s"' is not assignable to parameter of type '1'.
+// expect-error: Property 'bark' does not exist on type 'Animal'.
 // expect-error-count: 4
 interface Animal {
   name: string;

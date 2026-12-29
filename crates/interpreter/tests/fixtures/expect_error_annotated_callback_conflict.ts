@@ -1,6 +1,6 @@
 // A fully annotated callback binds `U` from its own annotations, in argument
 // order, so the mismatch is reported once, at the initial value, as in tsc.
-// expect-error: expected `string`, got `number`
+// expect-error: Argument of type 'number' is not assignable to parameter of type 'string'.
 // expect-error-count: 1
 function fold<T, U>(xs: T[], f: (acc: U, x: T) => U, init: U): U {
   let a = init;

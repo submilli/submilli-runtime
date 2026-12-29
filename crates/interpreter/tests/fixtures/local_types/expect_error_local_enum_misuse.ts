@@ -1,11 +1,14 @@
 // expect-error: `Color` is an enum type, not a value; use `Color.<variant>`
-// expect-error: variants: `Color.Red`, `Color.Blue`
-// expect-error: no variant `Green` on enum `Color`
-// expect-error: enum member `Color.Red` is not a generic type
+// expect-help: variants: `Color.Red`, `Color.Blue`
+// expect-error: Namespace 'Color' has no exported member 'Green'.
+// expect-error: Type 'Red' is not generic.
+// expect-help: enum member `Color.Red` is not a generic type
 // expect-error: `Color` is an enum type, not a value, so `typeof` has no type to take
-// expect-error: unresolved identifier `Color`
-// expect-error: `instanceof` requires a class on the right-hand side, but `Color` is not a class
-// expect-error: `instanceof` requires a class on the right-hand side, but `Point` is not a class
+// expect-error: Cannot assign to 'Color' because it is an enum.
+// expect-error: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+// expect-help: `instanceof` requires a class on the right-hand side, but `Color` is not a class
+// expect-error: 'Point' only refers to a type, but is being used as a value here.
+// expect-help: `instanceof` requires a class on the right-hand side, but `Point` is not a class
 // Diagnostics about a local enum or interface use its source name.
 
 function main(): void {

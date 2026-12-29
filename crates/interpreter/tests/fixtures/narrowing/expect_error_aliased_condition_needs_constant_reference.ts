@@ -1,12 +1,10 @@
 // A stored condition narrows only a constant reference, through an
 // unannotated `const`, as in TypeScript: each test below reads the declared
 // type.
-// expect-error: cannot read field `length` on non-object type `number | string`
-// expect-error: field `radius` does not exist on all members
-// expect-error: field `radius` does not exist on all members
-// expect-error: field `radius` does not exist on all members
-// expect-error: field `radius` does not exist on all members
+// expect-error: Property 'length' does not exist on type 'number | string'.
+// expect-error: Property 'radius' does not exist on type 'Shape'.
 // expect-error-count: 5
+// expect-error: Property 'radius' does not exist on type '{ kind: "square"; side: number }'.
 type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
 
 function assignedLater(box: { readonly value: string | number }): number {

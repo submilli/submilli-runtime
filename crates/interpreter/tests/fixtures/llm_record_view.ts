@@ -4,9 +4,8 @@
 // that works on a completion as it does on an object literal, because a
 // completion *is* one: the host builds it as a plain shape, not as an opaque
 // host value with getters. The cast hands back the same object, not a copy.
-// (Submilli accepts the direct `as Record<string, unknown>` from the declared
-// interface; TypeScript needs `as unknown as` there, since an interface has no
-// index signature. The mismatched-value case below goes through `unknown`.)
+// (The cast goes through `unknown`: an interface has no index signature, so
+// TypeScript refuses a direct `as Record<string, unknown>`.)
 import llm from "submilli:llm";
 
 interface Brief {
@@ -18,7 +17,7 @@ type Loose = Record<string, unknown>;
 
 function main(): void {
   const raw = llm.texts("claude-haiku-4-5", ["Reply with the single word ok."]);
-  const item = raw[0] as Record<string, unknown>;
+  const item = raw[0] as unknown as Record<string, unknown>;
 
   // The view enumerates exactly the fields the object carries: an absent
   // optional is an absent key, so `Object.keys` lists what `JSON.stringify` writes.
@@ -39,7 +38,7 @@ function main(): void {
   const anything: unknown = raw[0];
   const viaUnknown = anything as Record<string, unknown>;
   assert(viaUnknown["ok"] === true, "a cast through unknown checks the same shape");
-  const loose = raw[0] as Loose;
+  const loose = raw[0] as unknown as Loose;
   assert(loose["ok"] === true, "a cast through an alias checks the same shape");
 
   // A Record whose value type the fields do not fit is refused at runtime,

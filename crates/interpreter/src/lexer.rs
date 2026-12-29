@@ -1,5 +1,6 @@
 use crate::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use crate::literal_units::{push_literal_char, push_lone_surrogate};
+use crate::typescript_messages as ts;
 use num_bigint::BigUint;
 use num_traits::Num;
 use unicode_ident::{is_xid_continue, is_xid_start};
@@ -243,12 +244,12 @@ impl<'a> Lexer<'a> {
             return;
         }
         let span = self.span(self.pos, self.pos + 1);
-        let message = if b.is_ascii() && !b.is_ascii_control() {
-            format!("unexpected character `{}`", b as char)
+        let help = if b.is_ascii() && !b.is_ascii_control() {
+            format!("remove the character `{}`", b as char)
         } else {
-            format!("unexpected byte 0x{b:02X}")
+            format!("remove the byte 0x{b:02X}")
         };
-        self.error(span, message);
+        self.error_with_help(span, ts::invalid_character(), vec![help]);
     }
 
     fn diagnose_unexpected_char(&mut self, c: char) {
@@ -256,9 +257,10 @@ impl<'a> Lexer<'a> {
             return;
         }
         let len = c.len_utf8() as u32;
-        self.error(
+        self.error_with_help(
             self.span(self.pos, self.pos + len),
-            format!("unexpected character `{c}`"),
+            ts::invalid_character(),
+            vec![format!("remove the character `{c}`")],
         );
     }
 
@@ -310,7 +312,11 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None => {
-                    self.error(self.span(start, start + 2), "unterminated block comment");
+                    self.error_with_help(
+                        self.span(start, start + 2),
+                        ts::unterminated_block_comment(),
+                        vec!["end the comment with `*/`".to_string()],
+                    );
                     return;
                 }
                 Some(b'*') if self.peek_at(1) == Some(b'/') => {
@@ -329,7 +335,11 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None => {
-                    self.error(self.span(start, start + 3), "unterminated block comment");
+                    self.error_with_help(
+                        self.span(start, start + 3),
+                        ts::unterminated_block_comment(),
+                        vec!["end the comment with `*/`".to_string()],
+                    );
                     return;
                 }
                 Some(b'*') if self.peek_at(1) == Some(b'/') => {
@@ -423,7 +433,11 @@ impl<'a> Lexer<'a> {
             let digits_start = self.pos;
             self.scan_digits(|b| b.is_ascii_digit());
             if digits_start == self.pos {
-                self.error(self.span(exp_start, self.pos), "missing digits in exponent");
+                self.error_with_help(
+                    self.span(exp_start, self.pos),
+                    ts::digit_expected(),
+                    vec!["write the digits of the exponent: `1e10`, `1e-3`".to_string()],
+                );
                 return Token::new(
                     TokenKind::NumberLiteral(f64::NAN),
                     self.span(start, self.pos),
@@ -435,10 +449,10 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
             let span = self.span(start, self.pos);
             if has_fraction_or_exponent {
-                self.error(
+                self.error_with_help(
                     span,
-                    "bigint literal cannot have a fractional or exponent part; \
-                     remove the `.` / exponent or drop the `n` suffix",
+                    ts::bigint_not_an_integer(),
+                    vec!["remove the fraction or exponent, or drop the `n` suffix".to_string()],
                 );
             }
             // Without a fraction or exponent the digits are `int_part`; with one,
@@ -504,8 +518,11 @@ impl<'a> Lexer<'a> {
         };
         self.error_with_help(
             self.span(start, self.pos + 1),
-            format!("`{int_part}.` is a complete number, so a name cannot follow it directly"),
-            vec![help],
+            ts::identifier_after_numeric_literal(),
+            vec![
+                format!("`{int_part}.` is a complete number, so a name cannot follow it directly"),
+                help,
+            ],
         );
     }
 
@@ -536,8 +553,10 @@ impl<'a> Lexer<'a> {
         if int_part.as_bytes().get(1) == Some(&b'_') {
             self.error_with_help(
                 span,
-                format!("a numeric separator cannot follow a leading `0` in `{literal}`"),
-                vec![format!("write `{suggested_literal}`")],
+                ts::numeric_separator_not_allowed(),
+                vec![format!(
+                    "a separator cannot follow a leading `0`: write `{suggested_literal}`"
+                )],
             );
             return;
         }
@@ -551,14 +570,21 @@ impl<'a> Lexer<'a> {
             };
             self.error_with_help(
                 span,
-                format!("legacy octal literal `{literal}` is not allowed"),
+                ts::octal_literal(format!(
+                    "0o{}",
+                    if significant.is_empty() {
+                        "0"
+                    } else {
+                        significant
+                    }
+                )),
                 vec![help],
             );
             return;
         }
         self.error_with_help(
             span,
-            format!("decimal literal `{literal}` cannot have a leading zero"),
+            ts::decimal_with_leading_zero(),
             vec![format!("write `{suggested_literal}`")],
         );
     }
@@ -576,7 +602,11 @@ impl<'a> Lexer<'a> {
         let digits = without_separators(digits);
         if digits.is_empty() {
             let span = self.span(start, self.pos);
-            self.error(span, format!("missing digits after `{}`", radix.prefix()));
+            self.error_with_help(
+                span,
+                radix.digit_expected(),
+                vec![format!("write digits after `{}`", radix.prefix())],
+            );
             return Token::new(TokenKind::NumberLiteral(f64::NAN), span);
         }
 
@@ -628,13 +658,16 @@ impl<'a> Lexer<'a> {
         if !is_between_digits {
             self.error_with_help(
                 span,
-                "numeric separators are only allowed between digits",
-                vec!["remove the `_`".to_string()],
+                ts::numeric_separator_not_allowed(),
+                vec![
+                    "remove the `_`: a separator goes between two digits, as in `1_000`"
+                        .to_string(),
+                ],
             );
         } else if self.pos - start > 1 {
             self.error_with_help(
                 span,
-                "only one numeric separator is allowed between digits",
+                ts::consecutive_numeric_separators(),
                 vec!["remove the extra `_`".to_string()],
             );
         }
@@ -677,7 +710,11 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None => {
-                    self.error(self.span(start, self.pos), "unterminated string literal");
+                    self.error_with_help(
+                        self.span(start, self.pos),
+                        ts::unterminated_string(),
+                        vec!["end the string with the quote it starts with".to_string()],
+                    );
                     return Token::new(TokenKind::StringLiteral(value), self.span(start, self.pos));
                 }
                 Some(b) if b == quote => {
@@ -717,7 +754,15 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None | Some(b'\n' | b'\r') => {
-                    self.error(self.span(start, self.pos), "unterminated regex literal");
+                    self.error_with_help(
+                        self.span(start, self.pos),
+                        ts::unterminated_regular_expression(),
+                        vec![
+                            "end the regular expression with `/` on the same line; write a `/` \
+                             inside it as `\\/`"
+                                .to_string(),
+                        ],
+                    );
                     return Token::new(
                         TokenKind::RegexLiteral {
                             source,
@@ -786,9 +831,10 @@ impl<'a> Lexer<'a> {
         self.pos += 1;
         match self.peek() {
             None => {
-                self.error(
+                self.error_with_help(
                     self.span(esc_start, self.pos),
-                    "unterminated string literal",
+                    ts::unterminated_string(),
+                    vec!["end the string with the quote it starts with".to_string()],
                 );
             }
             Some(b'"') => {
@@ -866,16 +912,18 @@ impl<'a> Lexer<'a> {
             }
             let hex_end = self.pos;
             if hex_end == hex_start {
-                self.error(
+                self.error_with_help(
                     self.span(esc_start, self.pos),
-                    "invalid unicode escape: expected hex digits",
+                    ts::hexadecimal_digit_expected(),
+                    vec!["write hexadecimal digits between the braces: `\\u{1f600}`".to_string()],
                 );
                 return;
             }
             if self.peek() != Some(b'}') {
-                self.error(
+                self.error_with_help(
                     self.span(esc_start, self.pos),
-                    "invalid unicode escape: expected `}`",
+                    ts::unterminated_unicode_escape(),
+                    vec!["end the escape with `}`: `\\u{1f600}`".to_string()],
                 );
                 return;
             }
@@ -893,9 +941,10 @@ impl<'a> Lexer<'a> {
             }
             let value = u32::from_str_radix(hex, 16).unwrap_or(0);
             if value > 0x10FFFF {
-                self.error(
+                self.error_with_help(
                     self.span(esc_start, self.pos),
-                    "invalid code point in `\\u{…}`: exceeds U+10FFFF",
+                    ts::unicode_escape_out_of_range(),
+                    vec!["write a code point of at most `10FFFF` between the braces".to_string()],
                 );
                 return;
             }
@@ -924,9 +973,10 @@ impl<'a> Lexer<'a> {
                 value = value * 16 + d;
                 self.pos += 1;
             } else {
-                self.error(
+                self.error_with_help(
                     self.span(esc_start, self.pos),
-                    "invalid unicode escape: expected 4 hex digits",
+                    ts::hexadecimal_digit_expected(),
+                    vec!["write four hexadecimal digits: `\\u00e9`".to_string()],
                 );
                 return None;
             }
@@ -1225,7 +1275,14 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None => {
-                    self.error(self.span(start, self.pos), "unterminated template literal");
+                    self.error_with_help(
+                        self.span(start, self.pos),
+                        ts::unterminated_template(),
+                        vec![
+                            "end the template with a backquote, and each `${` in it with `}`"
+                                .to_string(),
+                        ],
+                    );
                     let kind = if is_head {
                         TokenKind::TemplateNoSubstitution(value)
                     } else {
@@ -1352,6 +1409,14 @@ impl Radix {
             Self::Hex => 16,
             Self::Binary => 2,
             Self::Octal => 8,
+        }
+    }
+
+    fn digit_expected(self) -> String {
+        match self {
+            Self::Hex => ts::hexadecimal_digit_expected(),
+            Self::Binary => ts::binary_digit_expected(),
+            Self::Octal => ts::octal_digit_expected(),
         }
     }
 
@@ -1658,7 +1723,7 @@ mod tests {
         // U+200B is a format character (Cf), not a space separator, in JavaScript too.
         let (_tokens, diags) = tokenize_all("a\u{200b}b");
         assert_eq!(diags.len(), 1);
-        assert!(diags[0].message.starts_with("unexpected character"));
+        assert!(diags[0].message == "Invalid character.");
     }
 
     #[test]
@@ -1682,7 +1747,7 @@ mod tests {
         let diags = lx.into_diagnostics();
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].span, Span::new(F, 1, 2).unwrap());
-        assert_eq!(diags[0].message, "missing digits in exponent");
+        assert_eq!(diags[0].message, "Digit expected.");
     }
 
     #[test]
@@ -1760,7 +1825,7 @@ mod tests {
         assert!(
             diags[0]
                 .message
-                .contains("bigint literal cannot have a fractional or exponent part"),
+                .contains("A bigint literal must be an integer."),
             "unexpected message: {:?}",
             diags[0].message
         );
@@ -1780,7 +1845,7 @@ mod tests {
         assert!(
             diags[0]
                 .message
-                .contains("bigint literal cannot have a fractional or exponent part"),
+                .contains("A bigint literal must be an integer."),
             "unexpected message: {:?}",
             diags[0].message
         );
@@ -1826,7 +1891,11 @@ mod tests {
 
     #[test]
     fn lex_radix_missing_digits() {
-        for src in ["0x", "0b", "0o"] {
+        for (src, message) in [
+            ("0x", "Hexadecimal digit expected."),
+            ("0b", "Binary digit expected."),
+            ("0o", "Octal digit expected."),
+        ] {
             let mut lx = Lexer::new(src, crate::FileId(0));
             let tok = lx.next_token();
             assert_eq!(tok.span, Span::new(F, 0, 2).unwrap(), "span for {src:?}");
@@ -1837,11 +1906,7 @@ mod tests {
             );
             let diags = lx.into_diagnostics();
             assert_eq!(diags.len(), 1, "diags for {src:?}");
-            assert!(
-                diags[0].message.contains("missing digits after"),
-                "unexpected message for {src:?}: {:?}",
-                diags[0].message
-            );
+            assert_eq!(diags[0].message, message, "message for {src:?}");
         }
     }
 
@@ -1863,17 +1928,17 @@ mod tests {
     fn lex_legacy_octal_rejected() {
         expect_single_leading_zero_error(
             "010",
-            "legacy octal literal `010` is not allowed",
+            "Octal literals are not allowed. Use the syntax '0o10'.",
             "write `0o10` for octal, or `10` for decimal",
         );
         expect_single_leading_zero_error(
             "010n",
-            "legacy octal literal `010n` is not allowed",
+            "Octal literals are not allowed. Use the syntax '0o10'.",
             "write `0o10n` for octal, or `10n` for decimal",
         );
         expect_single_leading_zero_error(
             "000",
-            "legacy octal literal `000` is not allowed",
+            "Octal literals are not allowed. Use the syntax '0o0'.",
             "write `0`",
         );
     }
@@ -1882,27 +1947,27 @@ mod tests {
     fn lex_leading_zero_decimal_rejected() {
         expect_single_leading_zero_error(
             "09",
-            "decimal literal `09` cannot have a leading zero",
+            "Decimals with leading zeros are not allowed.",
             "write `9`",
         );
         expect_single_leading_zero_error(
             "08.5",
-            "decimal literal `08.5` cannot have a leading zero",
+            "Decimals with leading zeros are not allowed.",
             "write `8.5`",
         );
         expect_single_leading_zero_error(
             "00.5",
-            "decimal literal `00.5` cannot have a leading zero",
+            "Decimals with leading zeros are not allowed.",
             "write `0.5`",
         );
         expect_single_leading_zero_error(
             "07e1",
-            "decimal literal `07e1` cannot have a leading zero",
+            "Decimals with leading zeros are not allowed.",
             "write `7e1`",
         );
         expect_single_leading_zero_error(
             "08n",
-            "decimal literal `08n` cannot have a leading zero",
+            "Decimals with leading zeros are not allowed.",
             "write `8n`",
         );
     }
@@ -1950,7 +2015,7 @@ mod tests {
             );
             assert_eq!(diags.len(), 1, "diags for {source:?}: {diags:?}");
             assert_eq!(
-                diags[0].message, "numeric separators are only allowed between digits",
+                diags[0].message, "Numeric separators are not allowed here.",
                 "message for {source:?}"
             );
         }
@@ -1958,13 +2023,13 @@ mod tests {
         assert_eq!(diags.len(), 1, "diags: {diags:?}");
         assert_eq!(
             diags[0].message,
-            "only one numeric separator is allowed between digits"
+            "Multiple consecutive numeric separators are not permitted."
         );
         assert_eq!(diags[0].span, Span::new(F, 1, 3).unwrap());
         expect_single_leading_zero_error(
             "0_1",
-            "a numeric separator cannot follow a leading `0` in `0_1`",
-            "write `1`",
+            "Numeric separators are not allowed here.",
+            "a separator cannot follow a leading `0`: write `1`",
         );
     }
 
@@ -1998,14 +2063,11 @@ mod tests {
         assert!(
             diags[0]
                 .message
-                .contains("bigint literal cannot have a fractional")
+                .contains("A bigint literal must be an integer.")
         );
         let (_, _, diags) = tokenize_one(".5_");
         assert_eq!(diags.len(), 1, "diags: {diags:?}");
-        assert_eq!(
-            diags[0].message,
-            "numeric separators are only allowed between digits"
-        );
+        assert_eq!(diags[0].message, "Numeric separators are not allowed here.");
     }
 
     #[test]
@@ -2022,7 +2084,9 @@ mod tests {
             let (tokens, diags) = tokenize_all(source);
             assert_eq!(diags.len(), 1, "diags for {source:?}: {diags:?}");
             assert!(
-                diags[0].message.contains("is a complete number"),
+                diags[0].message.contains(
+                    "An identifier or keyword cannot immediately follow a numeric literal."
+                ),
                 "message for {source:?}: {diags:?}"
             );
             assert_eq!(diags[0].span, Span::new(F, 0, literal_end).unwrap());
@@ -2032,19 +2096,28 @@ mod tests {
         let (_, diags) = tokenize_all("1.toString");
         assert_eq!(
             diags[0].help,
-            vec!["wrap the number in parentheses, `(1).toString`, or write `1..toString`"]
+            vec![
+                "`1.` is a complete number, so a name cannot follow it directly",
+                "wrap the number in parentheses, `(1).toString`, or write `1..toString`"
+            ]
         );
         let (_, diags) = tokenize_all("1.\u{e4}");
         assert_eq!(
             diags[0].help,
-            vec!["wrap the number in parentheses, `(1).\u{e4}`, or write `1..\u{e4}`"]
+            vec![
+                "`1.` is a complete number, so a name cannot follow it directly",
+                "wrap the number in parentheses, `(1).\u{e4}`, or write `1..\u{e4}`"
+            ]
         );
         // Repeating a literal that is itself an error would suggest broken code.
         let (_, diags) = tokenize_all("1_.x");
         assert_eq!(diags.len(), 2, "diags: {diags:?}");
         assert_eq!(
             diags[1].help,
-            vec!["wrap the number in parentheses, or write a second `.`"]
+            vec![
+                "`1_.` is a complete number, so a name cannot follow it directly",
+                "wrap the number in parentheses, or write a second `.`"
+            ]
         );
     }
 
@@ -2052,7 +2125,7 @@ mod tests {
     fn lex_legacy_octal_leaves_decimal_point() {
         let (tokens, diags) = tokenize_all("010.toString");
         assert_eq!(diags.len(), 1, "diags: {diags:?}");
-        assert!(diags[0].message.contains("legacy octal literal `010`"));
+        assert!(diags[0].message.contains("Octal literals are not allowed."));
         assert_eq!(tokens[1].kind, TokenKind::Dot);
     }
 
@@ -2143,7 +2216,7 @@ mod tests {
         let (tok, _eof, diags) = tokenize_one("\"hello");
         assert!(matches!(tok.kind, TokenKind::StringLiteral(ref s) if s == "hello"));
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unterminated string literal");
+        assert_eq!(diags[0].message, "Unterminated string literal.");
     }
 
     #[test]
@@ -2165,7 +2238,7 @@ mod tests {
         let (tok, _eof, diags) = tokenize_one("\"abc\n");
         assert!(matches!(tok.kind, TokenKind::StringLiteral(ref s) if s == "abc\n"));
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unterminated string literal");
+        assert_eq!(diags[0].message, "Unterminated string literal.");
     }
 
     #[test]
@@ -2216,14 +2289,18 @@ mod tests {
     fn string_brace_escape_empty_diagnosed() {
         let (_, _, diags) = tokenize_one("\"\\u{}\"");
         assert_eq!(diags.len(), 1);
-        assert!(diags[0].message.starts_with("invalid unicode escape"));
+        assert!(diags[0].message == "Hexadecimal digit expected.");
     }
 
     #[test]
     fn string_brace_escape_too_big_diagnosed() {
         let (_, _, diags) = tokenize_one("\"\\u{110000}\"");
         assert_eq!(diags.len(), 1);
-        assert!(diags[0].message.contains("exceeds U+10FFFF"));
+        assert!(
+            diags[0]
+                .message
+                .contains("must be between 0x0 and 0x10FFFF")
+        );
     }
 
     #[test]
@@ -2231,7 +2308,7 @@ mod tests {
         let (_, _, diags) = tokenize_one("\"\\u{1F600\"");
         // At minimum the first diagnostic is about the unicode escape; unterminated string may follow.
         assert!(!diags.is_empty());
-        assert!(diags[0].message.contains("invalid unicode escape"));
+        assert!(diags[0].message == "Unterminated Unicode escape sequence.");
     }
 
     #[test]
@@ -2240,7 +2317,7 @@ mod tests {
         let (_, diags) = tokenize_all(source);
         let unterminated = diags
             .iter()
-            .find(|d| d.message == "unterminated string literal")
+            .find(|d| d.message == "Unterminated string literal.")
             .expect("expected an unterminated-string diagnostic");
         let rendered = diagnostics::render(unterminated, &sources(source));
         insta::assert_snapshot!(rendered);
@@ -2387,7 +2464,7 @@ mod tests {
     fn template_unterminated_no_substitution_diagnosed() {
         let (tokens, diags) = tokenize_all("`hello");
         assert_eq!(diags.len(), 1, "diags: {diags:?}");
-        assert_eq!(diags[0].message, "unterminated template literal");
+        assert_eq!(diags[0].message, "Unterminated template literal.");
         assert!(matches!(
             &tokens[0].kind,
             TokenKind::TemplateNoSubstitution(s) if s == "hello"
@@ -2406,7 +2483,7 @@ mod tests {
     fn template_unterminated_after_interpolation_diagnosed() {
         let (_, diags) = tokenize_all("`a${x}b");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unterminated template literal");
+        assert_eq!(diags[0].message, "Unterminated template literal.");
     }
 
     #[test]
@@ -2415,7 +2492,7 @@ mod tests {
         let (_, diags) = tokenize_all(source);
         let unterminated = diags
             .iter()
-            .find(|d| d.message == "unterminated template literal")
+            .find(|d| d.message == "Unterminated template literal.")
             .expect("expected an unterminated-template diagnostic");
         let rendered = diagnostics::render(unterminated, &sources(source));
         insta::assert_snapshot!(rendered);
@@ -2691,9 +2768,9 @@ mod tests {
         let (toks, diags) = tokenize_all("/abc\n");
         assert!(
             !diags.is_empty()
-                && diags
-                    .iter()
-                    .any(|d| d.message.contains("unterminated regex literal")),
+                && diags.iter().any(|d| d
+                    .message
+                    .contains("Unterminated regular expression literal.")),
             "expected unterminated diagnostic, got {diags:?}"
         );
         assert!(matches!(toks[0].kind, TokenKind::RegexLiteral { .. }));
@@ -2703,9 +2780,9 @@ mod tests {
     fn lex_regex_unterminated_at_eof_is_diagnosed() {
         let (_toks, diags) = tokenize_all("/abc");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("unterminated regex literal")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Unterminated regular expression literal.")),
             "expected unterminated diagnostic, got {diags:?}"
         );
     }
@@ -2917,7 +2994,7 @@ mod tests {
     fn unterminated_block_comment_diagnosed() {
         let (_, diags) = tokenize_all("/* unterminated");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unterminated block comment");
+        assert_eq!(diags[0].message, "'*/' expected.");
         assert_eq!(diags[0].span, Span::new(F, 0, 2).unwrap());
     }
 
@@ -2926,7 +3003,7 @@ mod tests {
         // `/*/` is parsed as the start of a block comment with no terminator.
         let (_, diags) = tokenize_all("/*/");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unterminated block comment");
+        assert_eq!(diags[0].message, "'*/' expected.");
     }
 
     #[test]
@@ -2991,7 +3068,7 @@ mod tests {
         let (tok, _eof, diags) = tokenize_one("/** unterminated");
         assert_eq!(tok.kind, TokenKind::Eof);
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unterminated block comment");
+        assert_eq!(diags[0].message, "'*/' expected.");
     }
 
     /// Editors commonly prepend U+FEFF; TypeScript ignores it, and so do we.
@@ -3018,7 +3095,7 @@ mod tests {
         let (_tokens, diags) = tokenize_all("const \u{feff}x = 1;");
         assert_eq!(diags.len(), 1);
         assert!(
-            diags[0].message.contains("unexpected character"),
+            diags[0].message == "Invalid character.",
             "got: {}",
             diags[0].message
         );
@@ -3034,7 +3111,7 @@ mod tests {
         assert!(
             diagnostics
                 .iter()
-                .all(|diagnostic| diagnostic.message.contains("unexpected character"))
+                .all(|diagnostic| diagnostic.message == "Invalid character.")
         );
     }
 

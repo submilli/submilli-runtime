@@ -8,48 +8,64 @@
 // makes *this* access legal. Advice that lands on a second rejection is worse
 // than the generic message it replaces, and costs the reader that message's
 // type dump as well.
-// expect-error: cannot read field `f` on `A | null`: the receiver can be `null`
-// expect-error: guard first — `if (x !== null) { … x.f … }` — or read it as `x?.f`, or assert non-null with `x!.f`
-// expect-error: cannot assign to field `f` of `A | null`: the receiver can be `null`
-// expect-error: guard first — `if (y !== null) { y.f = … }` — or assert non-null with `y!.f = …`
+// expect-error: 'x' is possibly 'null'.
+// expect-error: Object is possibly 'null'.
+// expect-help: cannot read field `f` on `A | null`: the receiver can be `null`
+// expect-help: guard first — `if (x !== null) { … x.f … }` — or read it as `x?.f`, or assert non-null with `x!.f`
+// expect-error: 'y' is possibly 'null'.
+// expect-error: 'c' is possibly 'null'.
+// expect-error: 'd' is possibly 'null'.
+// expect-help: cannot assign to field `f` of `A | null`: the receiver can be `null`
+// expect-help: guard first — `if (y !== null) { y.f = … }` — or assert non-null with `y!.f = …`
 // A nullable *interface* receiver reaches the same pair.
-// expect-error: cannot read field `g` on `I | null`: the receiver can be `null`
+// expect-error: 'i' is possibly 'null'.
+// expect-help: cannot read field `g` on `I | null`: the receiver can be `null`
 // A read-modify-write names its own operator: `p!.f = …` is a different edit
 // from `p.f++`, and a rewrite that compiles but is not the edit still costs a
 // round trip.
-// expect-error: guard first — `if (c !== null) { c.f += … }` — or assert non-null with `c!.f += …`
-// expect-error: guard first — `if (d !== null) { d.f++ }` — or assert non-null with `d!.f++`
+// expect-help: guard first — `if (c !== null) { c.f += … }` — or assert non-null with `c!.f += …`
+// expect-help: guard first — `if (d !== null) { d.f++ }` — or assert non-null with `d!.f++`
 // A method is read through a call, so its rewrites carry it — `x?.m` alone is a
 // method reference, which is not a value here. The arity rides along: a method
 // that takes arguments gets `(…)`, because `a!.map()` is a fix that does not
 // compile and would silently drop the arguments the reader already wrote.
-// expect-error: guard first — `if (m !== null) { … m.go() … }` — or read it as `m?.go()`, or assert non-null with `m!.go()`
-// expect-error: guard first — `if (arr !== null) { … arr.map(…) … }` — or read it as `arr?.map(…)`, or assert non-null with `arr!.map(…)`
+// expect-help: guard first — `if (m !== null) { … m.go() … }` — or read it as `m?.go()`, or assert non-null with `m!.go()`
+// expect-help: guard first — `if (arr !== null) { … arr.map(…) … }` — or read it as `arr?.map(…)`, or assert non-null with `arr!.map(…)`
 // An array, a string and a `Map` are the commonest nullable receivers in
 // generated code, and their members are properties rather than fields.
-// expect-error: cannot read field `length` on `string | null`: the receiver can be `null`
+// expect-error: 'str' is possibly 'null'.
+// expect-help: cannot read field `length` on `string | null`: the receiver can be `null`
 
 // --- shapes where the guard is NOT the fix, and the generic message stands ---
 
 // The non-null half carries no members at all.
-// expect-error: cannot read field `f` on non-object type `number | null`
+// expect-error: 'n' is possibly 'null'.
+// expect-help: cannot read field `f` on `number | null`
 // The field is absent on what remains, so every rewrite lands on a second error.
-// expect-error: cannot read field `nothere` on non-object type `A | null`
+// expect-error: 'absent' is possibly 'null'.
+// expect-help: cannot read field `nothere` on `A | null`
 // A union write has no single field layout to reach, so neither a guard nor `!`
 // makes it legal — unlike the union *read* just below it, which both fix.
-// expect-error: cannot assign to field of `A | B | null`
+// expect-error: 'u' is possibly 'null'.
+// expect-help: cannot assign to a field of `A | B | null`
 // One member of the surviving union cannot back the field, and a union read
 // rejects wholesale.
-// expect-error: cannot read field `f` on non-object type `I | A | null`
+// expect-error: 'mixed' is possibly 'null'.
+// expect-help: cannot read field `f` on `I | A | null`
 // A `readonly` field and a getter with no setter are both readable and neither
 // is assignable, so the write side asks the *write* authority, not the read one.
-// expect-error: cannot assign to field of `RO | null`
-// expect-error: cannot assign to field of `Getter | null`
+// expect-error: 'ro' is possibly 'null'.
+// expect-help: cannot assign to a field of `RO | null`
+// expect-error: 'g' is possibly 'null'.
+// expect-help: cannot assign to a field of `Getter | null`
 
 // --- a guard needs a place to live on ---
 
-// expect-error: an element is not a place a guard can narrow — bind `elems[0]` to a `const` first and guard that, or assert non-null with `elems[0]!.f = …`
-// expect-error: bind `(maybeA(true))` to a `const` first and guard that, or read it as `(maybeA(true))?.f`, or assert non-null with `(maybeA(true))!.f`
+// expect-help: an element is not a place a guard can narrow — bind `elems[0]` to a `const` first and guard that, or assert non-null with `elems[0]!.f = …`
+// expect-help: bind `(maybeA(true))` to a `const` first and guard that, or read it as `(maybeA(true))?.f`, or assert non-null with `(maybeA(true))!.f`
+// expect-error: 'm' is possibly 'null'.
+// expect-error: 'arr' is possibly 'null'.
+// expect-error: 'wide' is possibly 'null'.
 
 class A { f: number = 1; }
 class B { f: number = 2; }

@@ -1,4 +1,4 @@
-// expect-error: method `reduce` expects 2 argument(s), got 1
+// expect-error: Expected 2 arguments, but got 1.
 // Not a test262 port: pins a documented divergence (spec.md §1.2). reduce
 // requires an explicit initial value — JS's absent-initial form (seed with
 // the first element, TypeError on empty) is a compile-time arity error here.

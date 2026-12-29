@@ -1,4 +1,4 @@
-// expect-error: expected `number | undefined`, got `string`
+// expect-error: Type 'string' is not assignable to type 'number | undefined'.
 // expect-error-count: 1
 // A type annotation on a `for-of` head is a Submilli extension: tsc rejects
 // it (TS2483). Where it is written, the pattern's defaults are checked against

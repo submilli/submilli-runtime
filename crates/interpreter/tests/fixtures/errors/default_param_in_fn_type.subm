@@ -1,4 +1,7 @@
-// expect-error: default values in function-type annotations are not yet supported
+// expect-error: A parameter initializer is only allowed in a function or constructor implementation.
+// expect-help: remove the default value: only a function with a body has one
+// expect-error: Expression expected.
+// expect-error: Cannot find name 'f'.
 
 
 function main(): void {

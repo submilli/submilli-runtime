@@ -1,4 +1,4 @@
-// expect-error: expected `42`, got `43`
+// expect-error: Type '43' is not assignable to type '42'.
 
 
 function main(): void {

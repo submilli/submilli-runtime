@@ -1,4 +1,4 @@
-// expect-error: expected `"A" | "B"`, got `"C"`
+// expect-error: Type '"C"' is not assignable to type '"A" | "B"'.
 // `typeof x.p` on an instantiated generic interface is the field's type with
 // the interface's type arguments, not its bare type parameter, narrowed where
 // `x.p` is.

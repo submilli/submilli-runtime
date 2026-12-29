@@ -6099,7 +6099,7 @@ function main(): number { return counter + max_iterations; }"#,
         assert!(
             diags
                 .iter()
-                .any(|d| d.message == "cannot assign to const binding `c`"),
+                .any(|d| d.message == "Cannot assign to 'c' because it is a constant."),
             "expected const-reassignment diagnostic, got {diags:?}",
         );
     }
@@ -6123,9 +6123,9 @@ function main(): number { return counter + max_iterations; }"#,
         let (ast, _) = parse(bad, tokens, crate::FileId(0));
         let diags = infer_with_runtime_packages(bad, &ast);
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("expected `number`")),
+            diags.iter().any(|d| d
+                .message
+                .contains("Type 'string' is not assignable to type 'number'.")),
             "expected type-mismatch diagnostic, got {diags:?}",
         );
     }
@@ -6148,7 +6148,7 @@ function main(): number { return counter + max_iterations; }"#,
         assert!(
             diags
                 .iter()
-                .any(|d| d.message == "cannot assign to function `helper`"),
+                .any(|d| d.message == "Cannot assign to 'helper' because it is a function."),
             "expected function-reassignment diagnostic, got {diags:?}",
         );
     }
@@ -6948,7 +6948,7 @@ function main(): void {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("duplicate declaration of `console`")),
+                .any(|d| d.message == "`console` is a built-in and can't be declared again"),
             "expected duplicate-declaration diagnostic, got {diags:?}",
         );
     }

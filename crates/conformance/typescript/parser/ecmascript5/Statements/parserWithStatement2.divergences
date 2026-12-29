@@ -1,4 +1,4 @@
 types: 0 of 2 tsc entries compared, 0 differ
 
 errors:
-line 3: ours: `return` outside function (tsc accepts)
+line 3: ours: A 'return' statement can only be used within a function body. (tsc accepts)

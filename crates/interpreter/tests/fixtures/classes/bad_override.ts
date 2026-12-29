@@ -1,5 +1,7 @@
-// expect-error: override of method `value` is not compatible
-// expect-error: override of method `read` is not compatible
+// expect-error: Property 'value' in type 'Sub' is not assignable to the same property in base type 'Base'.
+// expect-help: override of method `value` is not compatible
+// expect-error: Property 'read' in type 'UnboundOverride' is not assignable to the same property in base type 'GenericBase'.
+// expect-help: override of method `read` is not compatible
 class Base {
   value(): number {
     return 1;

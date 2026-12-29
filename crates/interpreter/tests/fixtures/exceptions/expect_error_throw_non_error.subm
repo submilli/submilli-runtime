@@ -1,4 +1,4 @@
-// expect-error: expected `Error`
+// expect-error: expected `Error`, got `string`
 
 function main(): void {
   throw "oops";

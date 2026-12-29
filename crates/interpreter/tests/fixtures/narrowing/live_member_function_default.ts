@@ -1,5 +1,5 @@
 // expect-error-count: 1
-// expect-error: cannot read field `join`
+// expect-error: Property 'join' does not exist on type 'number[] | Joiner'.
 // A call in the condition invalidates the preceding module-variable guard.
 function join(separator: string = "function"): string { return separator; }
 class Joiner { join: (separator: string) => string = join; }

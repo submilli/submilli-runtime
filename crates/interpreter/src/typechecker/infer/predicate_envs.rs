@@ -1,6 +1,7 @@
 //! Predicate-environment extraction for the narrowing engine.
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 use crate::{ExprId, Ident, Span, Type, TypedExpr, TypedExprKind};
 
 use super::assignable::{literal_to_type, literal_value_of};
@@ -559,18 +560,11 @@ impl<'a> Inferer<'a> {
         match self.assertion_target(call)? {
             AssertionTarget::Declared => {}
             AssertionTarget::Inferred => {
-                self.error(
-                    span,
-                    "assertions require every name in the call target to be declared with an explicit type annotation".to_string(),
-                );
+                self.error(span, ts::assertion_target_needs_annotation());
                 return Ok(());
             }
             AssertionTarget::NotAName => {
-                self.error(
-                    span,
-                    "assertions require the call target to be an identifier or qualified name"
-                        .to_string(),
-                );
+                self.error(span, ts::assertion_target_not_a_name());
                 return Ok(());
             }
         }

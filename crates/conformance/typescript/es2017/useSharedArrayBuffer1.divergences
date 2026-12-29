@@ -25,4 +25,4 @@ line 6: foge
   ours: <error>
 
 errors:
-line 4: ours: unresolved identifier `SharedArrayBuffer` (tsc accepts)
+line 4: ours: Cannot find name 'SharedArrayBuffer'. (tsc accepts)

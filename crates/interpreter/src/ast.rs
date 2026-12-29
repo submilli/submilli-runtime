@@ -86,9 +86,16 @@ pub enum ExprKind {
     This,
     /// `this` parsed across a receiver boundary. Keep this distinction when
     /// method shorthand is lowered to an arrow; inference owns the diagnostic.
-    ThisOutsideReceiver,
+    ThisOutsideReceiver {
+        /// Inside a function declaration, where TypeScript refuses it too. It
+        /// accepts one at the top level and in a shorthand method.
+        in_function_declaration: bool,
+    },
     /// `super` — composes with `Call`/`FieldAccess` for `super(...)` / `super.method(...)`.
-    Super,
+    Super {
+        /// A `.` or `[` follows, so it isn't a bare `super`.
+        names_member: bool,
+    },
     /// `parts.len() == exprs.len() + 1`. No-substitution `` `plain` `` is collapsed to `String` by the parser.
     TemplateLiteral {
         parts: Vec<String>,
@@ -728,6 +735,16 @@ impl Binding {
             Binding::Object { span, .. } | Binding::Array { span, .. } => *span,
         }
     }
+
+    /// The first name the pattern declares.
+    pub fn first_name(&self) -> Option<&Ident> {
+        match self {
+            Binding::Object { fields, rest, .. } => {
+                fields.iter().map(|field| &field.local).chain(rest).next()
+            }
+            Binding::Array { elems, rest, .. } => elems.iter().flatten().chain(rest).next(),
+        }
+    }
 }
 
 /// `source` is the field name on the RHS; `local` is the binding name. Equal for shorthand `{ a }`, differ for `{ a: x }`.
@@ -1028,6 +1045,35 @@ impl Ast {
     /// Snapshot of allocated statement IDs, usable while appending new nodes.
     pub fn stmt_ids(&self) -> Result<impl DoubleEndedIterator<Item = StmtId> + use<>, ArenaError> {
         Ok(arena::ids(self.stmts.len(), ArenaKind::Statements)?.map(StmtId))
+    }
+
+    /// Every expression passed as an argument to a call or to `new`, with the
+    /// parentheses around it looked through.
+    pub(crate) fn argument_expressions(&self) -> std::collections::BTreeSet<ExprId> {
+        let mut arguments = std::collections::BTreeSet::new();
+        for expr in &self.exprs {
+            match &expr.kind {
+                ExprKind::Call { args, .. } | ExprKind::New { args, .. } => arguments.extend(args),
+                ExprKind::OptionalChain { parts, .. } => {
+                    for part in parts {
+                        if let ChainPart::Call { args, .. } = part {
+                            arguments.extend(args);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut pending: Vec<ExprId> = arguments.iter().copied().collect();
+        while let Some(argument) = pending.pop() {
+            if let Ok(expr) = self.try_expr(argument)
+                && let ExprKind::Paren(inner) = expr.kind
+                && arguments.insert(inner)
+            {
+                pending.push(inner);
+            }
+        }
+        arguments
     }
 
     pub fn exprs_len(&self) -> usize {

@@ -43,5 +43,5 @@ line 23: ssk
 errors:
 line 16: ours: cannot spread `K` into an object literal (tsc accepts)
 line 17: ours: cannot spread `K` into an object literal (tsc accepts)
-line 18: ours: field `p` does not exist on `{}` (tsc accepts)
-line 21: ours: field `p` does not exist on `{}` (tsc accepts)
+line 18: ours: Property 'p' does not exist on type '{}'. (tsc accepts)
+line 21: ours: Property 'p' does not exist on type '{}'. (tsc accepts)

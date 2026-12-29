@@ -1,4 +1,5 @@
-// expect-error: cannot apply `*` to `unknown`
+// expect-error: 'amount' is of type 'unknown'.
+// expect-help: cannot apply `*` to `unknown`
 // expect-warning: caller-supplied `amount` is used as an operand in `charge`, which calls `check()`
 // expect-error-count: 2
 import { check } from "submilli:security";

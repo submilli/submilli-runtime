@@ -1,4 +1,4 @@
-// expect-error: exceeds the compiler limit of 32768 steps
+// expect-error: the runtime check of `I10` exceeds the compiler limit of 32768 steps
 // A runtime check of an interface is emitted inline with its members' checks,
 // and each interface here checks the one below it twice, so the code for a
 // check doubles per level. The limit is reached inside the check of an inner

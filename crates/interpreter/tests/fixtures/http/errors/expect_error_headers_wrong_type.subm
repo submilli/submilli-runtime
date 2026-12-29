@@ -1,4 +1,4 @@
-// expect-error: expected `Headers | undefined`, got `number`
+// expect-error: Argument of type 'number' is not assignable to parameter of type 'Headers | undefined'.
 
 import { get } from "submilli:http";
 

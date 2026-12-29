@@ -1,4 +1,4 @@
-// expect-error: cannot assign to const binding `rest`
+// expect-error: Cannot assign to 'rest' because it is a constant.
 function main(): void {
   const source = { a: 1, b: 2 };
   const { a, ...rest } = source;

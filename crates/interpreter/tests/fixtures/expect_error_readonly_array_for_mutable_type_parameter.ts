@@ -1,10 +1,11 @@
 // A readonly array is not a mutable one, also where a generic parameter's
 // type parameter would take it: the callee could write to an array the caller
 // declared readonly. tsc infers `T` through the array and rejects the argument.
-// expect-error: expected `("off" | "on")[]`, got `readonly Mode[]`
-// expect-error: expected `T[]`, got `readonly number[]`
-// expect-error: expected `T[]`, got `readonly string[]`
-// expect-error: parameter `copy`: expected `readonly number[]`, got `number[]`
+// expect-error: The type 'readonly Mode[]' is 'readonly' and cannot be assigned to the mutable type '("off" | "on")[]'.
+// expect-error: Argument of type 'readonly number[]' is not assignable to parameter of type 'T[]'.
+// expect-error: Argument of type 'readonly string[]' is not assignable to parameter of type 'T[]'.
+// expect-error: The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type 'number[]'.
+// expect-help: parameter `copy` is declared `number[]`, and the expected function type passes it `readonly number[]`
 // expect-error-count: 4
 type Mode = "on" | "off";
 

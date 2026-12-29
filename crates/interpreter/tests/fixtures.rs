@@ -1,7 +1,16 @@
-//! `// expect-error-count: N` checks the total compiler diagnostic count, including
-//! warnings. Declare it once per fixture, including multi-file fixtures.
-//! Fixture harness: pass if no trap; `// expect-error: <substring>` and
-//! `// expect-warning: <substring>` header directives check expected diagnostics.
+//! Fixture harness: pass if no trap. A fixture with compile diagnostics expects
+//! them with these header directives:
+//!
+//! - `// expect-error: <substring>` matches the message of an error: TypeScript's
+//!   sentence, or Submilli's own for a rule TypeScript doesn't have. The lines
+//!   are the whole set: every reported error must match one of them.
+//! - `// expect-warning: <substring>` matches the message of a warning.
+//! - `// expect-help: <substring>` matches a `help` or `note` line of any
+//!   diagnostic: the facts and repairs that the message leaves out.
+//! - `// expect-error-count: N` checks the total diagnostic count, including
+//!   warnings, where the number of reports matters and not only the set of
+//!   messages. Declare it once per fixture, including multi-file fixtures.
+//!
 //! `// deny-capability: <substring>` installs a security policy denying every
 //! matching capability with reason "denied by fixture policy", so fixtures can
 //! exercise the catchable `PermissionDeniedError` path.
@@ -42,7 +51,7 @@ use submilli_engine::runtime::{
 };
 use submilli_engine::{
     Asi, BacktraceMode, CompiledPackage, Diagnostic, ModulePath, PackageDeclaration,
-    PackageSourceModule, RunResult, RuntimeConfig, Sources, Token, TokenKind,
+    PackageSourceModule, RunResult, RuntimeConfig, Severity, Sources, Token, TokenKind,
     compile_package_with_transitive, compile_script, diagnostics, infer_package, lower_patterns,
     parse, render_backtrace,
 };
@@ -423,25 +432,12 @@ fn run_one(
         Ok(compiled) => &compiled.warnings,
         Err(diags) => diags,
     };
-    assert_diagnostic_count(expectations.diagnostic_count, diags)?;
-    match (compiled, expectations.errors.as_slice()) {
-        (Ok(_), n) if !n.is_empty() => Err(format!(
-            "expected compile error(s) {n:?}, but compilation succeeded",
-        )),
+    expectations.check(diags, || render_diags(diags, &filename, &src))?;
+    match compiled {
+        // Every error was expected, or `check` would have failed.
+        Err(_) => Ok(()),
 
-        (Err(diags), n) if !n.is_empty() || expectations.diagnostic_count.is_some() => {
-            assert_diagnostics(&diags, n, &filename, &src)?;
-            assert_diagnostics(&diags, &expectations.warnings, &filename, &src)?;
-            Ok(())
-        }
-
-        (Err(diags), _) => Err(format!(
-            "compile failed:\n{}",
-            render_diags(&diags, &filename, &src),
-        )),
-
-        (Ok(compiled), _) => {
-            assert_diagnostics(&compiled.warnings, &expectations.warnings, &filename, &src)?;
+        Ok(compiled) => {
             let outcome = tokio.block_on(runtime.run(
                 &compiled,
                 &expectations.deny_capabilities,
@@ -474,17 +470,12 @@ fn run_multi(path: &Path) -> Result<(), String> {
     let mut sources = Sources::new();
     let mut owned_asts = Vec::new();
     let mut all_diags = Vec::new();
-    let mut error_needles = Vec::new();
-    let mut diagnostic_count = None;
-    let mut warning_needles = Vec::new();
+    let mut expectations = Expectations::default();
     let mut seen = std::collections::BTreeMap::new();
 
     for file_path in files {
         let src = fs::read_to_string(&file_path).map_err(|e| format!("read: {e}"))?;
-        let expectations = parse_expectations(&src)?;
-        merge_diagnostic_count(&mut diagnostic_count, expectations.diagnostic_count)?;
-        error_needles.extend(expectations.errors);
-        warning_needles.extend(expectations.warnings);
+        expectations.merge(parse_expectations(&src)?)?;
         let module = module_path_for_fixture(path, &file_path)?;
         if let Some(first) = seen.insert(module.as_str().to_string(), file_path.clone()) {
             let message = format!(
@@ -493,7 +484,11 @@ fn run_multi(path: &Path) -> Result<(), String> {
                 rel(&first),
                 rel(&file_path)
             );
-            if error_needles.iter().any(|needle| message.contains(needle)) {
+            if expectations
+                .errors
+                .iter()
+                .any(|needle| message.contains(needle))
+            {
                 return Ok(());
             }
             return Err(message);
@@ -532,30 +527,7 @@ fn run_multi(path: &Path) -> Result<(), String> {
     );
     all_diags.append(&mut infer_diags);
 
-    assert_diagnostic_count(diagnostic_count, &all_diags)?;
-    match (
-        all_diags
-            .iter()
-            .any(|d| d.severity == submilli_engine::Severity::Error),
-        error_needles.as_slice(),
-    ) {
-        (false, n) if !n.is_empty() => Err(format!(
-            "expected compile error(s) {n:?}, but package inference succeeded",
-        )),
-        (true, n) if !n.is_empty() || diagnostic_count.is_some() => {
-            assert_multi_diagnostics(&all_diags, n, &sources)?;
-            assert_multi_diagnostics(&all_diags, &warning_needles, &sources)?;
-            Ok(())
-        }
-        (true, _) => Err(format!(
-            "package inference failed:\n{}",
-            render_multi_diags(&all_diags, &sources),
-        )),
-        (false, _) => {
-            assert_multi_diagnostics(&all_diags, &warning_needles, &sources)?;
-            Ok(())
-        }
-    }
+    expectations.check(&all_diags, || render_multi_diags(&all_diags, &sources))
 }
 
 /// One entry from a `packages.manifest`. Line format (whitespace-separated,
@@ -667,9 +639,7 @@ fn run_packages_fixture(
     // borrow them through compilation).
     let mut sources_by_pkg: std::collections::BTreeMap<String, Vec<(ModulePath, String)>> =
         std::collections::BTreeMap::new();
-    let mut error_needles: Vec<String> = Vec::new();
-    let mut diagnostic_count = None;
-    let mut deny_capabilities: Vec<String> = Vec::new();
+    let mut expectations = Expectations::default();
     for pkg in &manifest {
         let dir = path.join(&pkg.dir);
         let mut files = Vec::new();
@@ -678,10 +648,7 @@ fn run_packages_fixture(
         let mut modules = Vec::new();
         for file in files {
             let src = fs::read_to_string(&file).map_err(|e| format!("read: {e}"))?;
-            let expectations = parse_expectations(&src)?;
-            merge_diagnostic_count(&mut diagnostic_count, expectations.diagnostic_count)?;
-            error_needles.extend(expectations.errors);
-            deny_capabilities.extend(expectations.deny_capabilities);
+            expectations.merge(parse_expectations(&src)?)?;
             let module = module_path_for_fixture(&dir, &file)?;
             modules.push((module, src));
         }
@@ -729,12 +696,9 @@ fn run_packages_fixture(
             }
             Err(diags) => {
                 compile_diagnostics.extend(diags);
-                return finish_with_expected_errors(
-                    &error_needles,
-                    diagnostic_count,
-                    &compile_diagnostics,
-                    name,
-                );
+                return expectations.check(&compile_diagnostics, || {
+                    failed_to_compile(name, &compile_diagnostics)
+                });
             }
         }
     }
@@ -760,22 +724,16 @@ fn run_packages_fixture(
         Ok(script) => script,
         Err(diags) => {
             compile_diagnostics.extend(diags);
-            return finish_with_expected_errors(
-                &error_needles,
-                diagnostic_count,
-                &compile_diagnostics,
-                &root_entry.name,
-            );
+            return expectations.check(&compile_diagnostics, || {
+                failed_to_compile(&root_entry.name, &compile_diagnostics)
+            });
         }
     };
 
     compile_diagnostics.extend(root_script.warnings.iter().cloned());
-    assert_diagnostic_count(diagnostic_count, &compile_diagnostics)?;
-    if !error_needles.is_empty() {
-        return Err(format!(
-            "expected compile error(s) {error_needles:?}, but everything compiled",
-        ));
-    }
+    expectations.check(&compile_diagnostics, || {
+        failed_to_compile(&root_entry.name, &compile_diagnostics)
+    })?;
 
     let deps: Vec<&CompiledPackage> = order
         .iter()
@@ -783,37 +741,20 @@ fn run_packages_fixture(
         .map(|n| &compiled[n])
         .collect();
     let fixture = rel(path);
-    match tokio.block_on(runtime.run_packages(&deps, &root_script, &deny_capabilities, &fixture)) {
+    match tokio.block_on(runtime.run_packages(
+        &deps,
+        &root_script,
+        &expectations.deny_capabilities,
+        &fixture,
+    )) {
         Ok(_) => Ok(()),
         Err(err) => Err(format!("trapped: {err}")),
     }
 }
 
-/// Shared compile-error handling for a manifest entry: if the fixture declared
-/// `// expect-error:` needles and they all match, the failure is expected (pass);
-/// otherwise report the unexpected compile failure.
-fn finish_with_expected_errors(
-    needles: &[String],
-    diagnostic_count: Option<usize>,
-    diags: &[Diagnostic],
-    entry: &str,
-) -> Result<(), String> {
-    assert_diagnostic_count(diagnostic_count, diags)?;
-    if (!needles.is_empty() || diagnostic_count.is_some())
-        && needles
-            .iter()
-            .all(|needle| diags.iter().any(|d| d.message.contains(needle)))
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "`{entry}` failed to compile:\n{}",
-        diags
-            .iter()
-            .map(|d| d.message.clone())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    ))
+fn failed_to_compile(entry: &str, diags: &[Diagnostic]) -> String {
+    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    format!("diagnostics of `{entry}`:\n{}", messages.join("\n"))
 }
 
 /// A count applies to the whole fixture; declare it once, including in multi-file fixtures.
@@ -863,11 +804,62 @@ fn parse_source(
 #[derive(Default)]
 struct Expectations {
     errors: Vec<String>,
+    help: Vec<String>,
     diagnostic_count: Option<usize>,
     warnings: Vec<String>,
     deny_capabilities: Vec<String>,
     deny_llm_models: Vec<String>,
     deny_embedding_models: Vec<String>,
+}
+
+impl Expectations {
+    /// Adds the directives of another file of the same fixture.
+    fn merge(&mut self, other: Expectations) -> Result<(), String> {
+        merge_diagnostic_count(&mut self.diagnostic_count, other.diagnostic_count)?;
+        self.errors.extend(other.errors);
+        self.help.extend(other.help);
+        self.warnings.extend(other.warnings);
+        self.deny_capabilities.extend(other.deny_capabilities);
+        self.deny_llm_models.extend(other.deny_llm_models);
+        self.deny_embedding_models
+            .extend(other.deny_embedding_models);
+        Ok(())
+    }
+
+    /// `render` shows the diagnostics when one of them, or a missing one, fails
+    /// the fixture.
+    fn check(&self, diags: &[Diagnostic], render: impl Fn() -> String) -> Result<(), String> {
+        let fail = |problem: String| Err(format!("{problem}\nactual:\n{}", render()));
+        assert_diagnostic_count(self.diagnostic_count, diags)?;
+        for (severity, kind, needles) in [
+            (Severity::Error, "error", &self.errors),
+            (Severity::Warning, "warning", &self.warnings),
+        ] {
+            for needle in needles {
+                let reported = diags
+                    .iter()
+                    .any(|d| d.severity == severity && d.message.contains(needle));
+                if !reported {
+                    return fail(format!("no {kind} message contains {needle:?}"));
+                }
+            }
+        }
+        for needle in &self.help {
+            let offered = diags.iter().any(|d| {
+                d.help.iter().any(|help| help.contains(needle))
+                    || d.notes.iter().any(|(_, note)| note.contains(needle))
+            });
+            if !offered {
+                return fail(format!("no help or note contains {needle:?}"));
+            }
+        }
+        for diag in diags.iter().filter(|d| d.severity == Severity::Error) {
+            if !self.errors.iter().any(|n| diag.message.contains(n)) {
+                return fail(format!("unexpected error: {}", diag.message));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parse_expectations(src: &str) -> Result<Expectations, String> {
@@ -887,6 +879,12 @@ fn parse_expectations(src: &str) -> Result<Expectations, String> {
             let needle = s.trim();
             if !needle.is_empty() {
                 expectations.errors.push(needle.to_string());
+            }
+        }
+        if let Some((_, s)) = line.split_once("// expect-help:") {
+            let needle = s.trim();
+            if !needle.is_empty() {
+                expectations.help.push(needle.to_string());
             }
         }
         if let Some((_, s)) = line.split_once("// expect-warning:") {
@@ -1539,50 +1537,6 @@ impl submilli_engine::runtime::SecurityCheck for FixtureDeny {
     }
 }
 
-fn assert_diagnostics(
-    diags: &[Diagnostic],
-    needles: &[String],
-    filename: &str,
-    src: &str,
-) -> Result<(), String> {
-    for needle in needles {
-        // also match help/notes so fixtures can assert against help: text
-        let matched = diags.iter().any(|d| {
-            d.message.contains(needle)
-                || d.help.iter().any(|h| h.contains(needle))
-                || d.notes.iter().any(|(_, text)| text.contains(needle))
-        });
-        if !matched {
-            return Err(format!(
-                "expected diagnostic substring {needle:?} not found.\nactual:\n{}",
-                render_diags(diags, filename, src),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn assert_multi_diagnostics(
-    diags: &[Diagnostic],
-    needles: &[String],
-    sources: &Sources,
-) -> Result<(), String> {
-    for needle in needles {
-        let matched = diags.iter().any(|d| {
-            d.message.contains(needle)
-                || d.help.iter().any(|h| h.contains(needle))
-                || d.notes.iter().any(|(_, text)| text.contains(needle))
-        });
-        if !matched {
-            return Err(format!(
-                "expected diagnostic substring {needle:?} not found.\nactual:\n{}",
-                render_multi_diags(diags, sources),
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn render_diags(diags: &[Diagnostic], filename: &str, src: &str) -> String {
     let (sources, _) = Sources::single(filename, src).unwrap();
     diags
@@ -1668,7 +1622,7 @@ fn diagnostic_count_directive_rejects_missing_and_duplicate_reports() {
     )
     .unwrap();
     let diagnostic = Diagnostic {
-        severity: submilli_engine::Severity::Error,
+        severity: Severity::Error,
         span: submilli_engine::Span::at(submilli_engine::FileId(0)),
         message: "mismatch".into(),
         help: vec![],
@@ -1690,6 +1644,37 @@ fn diagnostic_count_directive_rejects_missing_and_duplicate_reports() {
     );
     assert!(assert_diagnostic_count(Some(1), &[diagnostic.clone(), diagnostic]).is_err());
     assert!(assert_diagnostic_count(Some(0), &[]).is_ok());
+}
+
+#[test]
+fn directives_match_messages_and_help_apart() {
+    let diagnostic = Diagnostic {
+        severity: Severity::Error,
+        span: submilli_engine::Span::at(submilli_engine::FileId(0)),
+        message: "the message".into(),
+        help: vec!["the repair".into()],
+        notes: vec![(
+            submilli_engine::Span::at(submilli_engine::FileId(0)),
+            "the note".into(),
+        )],
+    };
+    for (directives, passes) in [
+        ("// expect-error: message", true),
+        ("// expect-error: repair", false),
+        ("// expect-warning: message", false),
+        ("// expect-error: message\n// expect-help: repair", true),
+        ("// expect-error: message\n// expect-help: note", true),
+        ("// expect-error: message\n// expect-help: message", false),
+        // Every error needs a directive, whatever else is expected.
+        ("", false),
+        ("// expect-error-count: 1", false),
+        ("// expect-help: repair", false),
+    ] {
+        let checked = parse_expectations(directives)
+            .unwrap()
+            .check(std::slice::from_ref(&diagnostic), String::new);
+        assert_eq!(checked.is_ok(), passes, "{directives}: {checked:?}");
+    }
 }
 
 #[test]

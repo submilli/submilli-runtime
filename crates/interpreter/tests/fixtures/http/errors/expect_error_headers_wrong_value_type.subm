@@ -1,4 +1,4 @@
-// expect-error: expected `Headers | undefined`, got `Map<string, number>`
+// expect-error: Argument of type 'Map<string, number>' is not assignable to parameter of type 'Headers | undefined'.
 
 import { get } from "submilli:http";
 

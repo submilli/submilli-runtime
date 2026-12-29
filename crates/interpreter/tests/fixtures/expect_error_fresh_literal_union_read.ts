@@ -1,5 +1,15 @@
-// expect-error: field `a` does not exist on all members
+// expect-error: Property 'a' does not exist on type '{} | { a: number }'.
+// expect-error: Property 'a' does not exist on type '{ a: number } | { b: number }'.
+// expect-error: Property 'a' does not exist on type '{} | { a: number } | (T & {}) & ({} | { a: number })'.
 // expect-error-count: 13
+// expect-error: Property 'c' does not exist on type '{ b: number } | { c: number }'.
+// expect-error: Property 'c' does not exist on type '{ b: number; d: number } | { c: number }'.
+// expect-error: Property 'c' does not exist on type '{ b: number } | { c: boolean }'.
+// expect-error: Property 'c' does not exist on type '{ a: number } | { a: string; c: string }'.
+// expect-error: Property 'c' does not exist on type '{ b: number } | { b: string; c: string }'.
+// expect-error: Property 'f' does not exist on type '{}'.
+// expect-error: Property 'valueOf' does not exist on type '{} | { valueOf: number }'.
+// expect-error: Property 'b' does not exist on type '{} | { a: number }'.
 // Reads the fresh-literal rule must not accept: a member that looks like the
 // literal may hold another value. Each case says why.
 

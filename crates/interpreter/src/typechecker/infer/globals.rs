@@ -1,6 +1,7 @@
 //! Step 2 — top-level let/const + non-decl statements (source order).
 
 use crate::compiler_error::CompilerFailure;
+use crate::typescript_messages as ts;
 
 use crate::{ClassMember, StmtKind, TypedStmt, TypedStmtKind, ValueKind};
 
@@ -343,7 +344,7 @@ impl<'a> Inferer<'a> {
         };
         self.error(
             annotation.span,
-            format!("class `{parent_name}` used before its declaration"),
+            ts::class_used_before_declaration(parent_name),
         );
         Ok(())
     }
@@ -426,12 +427,17 @@ impl<'a> Inferer<'a> {
             {
                 let init_span = self.ast.try_expr(*init).map_err(super::arena_failure)?.span;
                 self.drop_contextual_mismatch(init_span, &sig.ty, &value_ty);
-                self.error(
+                self.error_with_help(
                     init_span,
-                    format!(
+                    self.mismatch_message(
+                        super::mismatch::MismatchSite::Assignment,
+                        &sig.ty,
+                        &value_ty,
+                    ),
+                    vec![format!(
                         "static field `{}` initializer is `{value_ty}`, expected `{}`",
                         name.name, sig.ty
-                    ),
+                    )],
                 );
             }
             let ident = crate::Ident {
@@ -681,7 +687,7 @@ mod tests {
         let (_, diags) = run("const a = 1; function main(): void { a = 2; }");
         assert_eq!(diags.len(), 1, "unexpected diagnostics: {diags:?}");
         assert!(
-            diags[0].message.contains("cannot assign to const binding"),
+            diags[0].message.contains("because it is a constant."),
             "got: {}",
             diags[0].message
         );
@@ -691,7 +697,7 @@ mod tests {
     fn top_level_forward_reference_in_initializer_diagnoses() {
         let (ta, diags) = run("let a: number = b; let b: number = 1;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unresolved identifier `b`");
+        assert_eq!(diags[0].message, "Cannot find name 'b'.");
         assert_eq!(nth_decl_value_ty(&ta, 0), Type::Error);
     }
 
@@ -699,7 +705,7 @@ mod tests {
     fn top_level_self_reference_diagnoses() {
         let (_, diags) = run("let a: number = a;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unresolved identifier `a`");
+        assert_eq!(diags[0].message, "Cannot find name 'a'.");
     }
 
     #[test]
@@ -731,14 +737,20 @@ mod tests {
     fn let_inferred_then_misused() {
         let (_, diags) = run("let a = 1; let b: string = a;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected `string`, got `number`");
+        assert_eq!(
+            diags[0].message,
+            "Type 'number' is not assignable to type 'string'."
+        );
     }
 
     #[test]
     fn let_annotation_mismatch_inferred_initializer() {
         let (ta, diags) = run("let a: string = 1;");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "expected `string`, got `number`");
+        assert_eq!(
+            diags[0].message,
+            "Type 'number' is not assignable to type 'string'."
+        );
         let reg = PackageDeclaration::from_typed_ast(&ta);
         match &reg.values.get("a").unwrap().kind {
             ValueKind::Let { ty, .. } => assert_eq!(*ty, Type::String),

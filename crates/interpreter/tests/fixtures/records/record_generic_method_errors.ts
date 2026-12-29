@@ -1,5 +1,11 @@
-// expect-error: incompatible inherited member `id`
-// expect-error: incompatible inherited member `read`
+// expect-error: Interface 'ConcreteOverride' incorrectly extends interface 'Identity'.
+// expect-error: Interface 'BadBases' cannot simultaneously extend types 'Identity' and 'Concrete'.
+// expect-error: Interface 'UnusedMismatch' cannot simultaneously extend types 'Unused' and 'Concrete'.
+// expect-error: Interface 'BadRelationship' incorrectly extends interface 'Independent'.
+// expect-help: incompatible inherited member `id`
+// expect-error: Interface 'ConcreteFactory' incorrectly extends interface 'Factory'.
+// expect-help: incompatible inherited member `read`
+// expect-error: Property 'identity' of type '(arg0: $method0) => $method0' is not assignable to 'string' index type '(arg0: number) => string'.
 interface Identity { [key: string]: unknown; id<T>(value: T): T; }
 interface ConcreteOverride extends Identity { id(value: number): number; }
 interface Concrete { id(value: number): number; }

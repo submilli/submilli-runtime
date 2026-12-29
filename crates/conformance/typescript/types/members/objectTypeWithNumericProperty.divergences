@@ -1,5 +1,5 @@
 types: 44 of 71 tsc entries compared, 0 differ
 
 errors:
-line 5: ours: property `1` has no initializer and is not assigned in the constructor (tsc accepts)
-line 6: ours: property `1.1` has no initializer and is not assigned in the constructor (tsc accepts)
+line 5: ours: Property '1' has no initializer and is not definitely assigned in the constructor. (tsc accepts)
+line 6: ours: Property '1.1' has no initializer and is not definitely assigned in the constructor. (tsc accepts)

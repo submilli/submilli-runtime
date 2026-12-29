@@ -3,10 +3,24 @@
 // its members has, two different literals, and a template of constants against
 // a string it doesn't spell. Members of different enums never compare, even
 // with equal values.
-// expect-error: expected `"bar"`, got `"foo"`
-// expect-error: expected `Color.Red`, got `Shade`
-// expect-error: case label of type `Shade.Dark` is not compatible with switch discriminant of type `Color`
+// expect-error: This comparison appears to be unintentional because the types '"bar"' and '"foo"' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Color.Red' and 'Shade' have no overlap.
+// expect-error: Type 'Shade.Dark' is not comparable to type 'Color'.
 // expect-error-count: 17
+// expect-error: This comparison appears to be unintentional because the types '"foo"' and '"bar"' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Color' and '0' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types '3' and 'Color' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Mode' and '"auto"' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Color.Red' and 'Color.Green' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'true' and 'false' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types '"id1"' and '"id2"' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Shade | null' and 'Color.Green' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types 'Mode.On' and '"off"' have no overlap.
+// expect-error: This comparison appears to be unintentional because the types '"0"' and '"-0"' have no overlap.
+// expect-error: Type '5' is not comparable to type '12'.
+// expect-error: Type '0' is not comparable to type 'Color'.
+// expect-error: Type '"v3"' is not comparable to type '"v2"'.
+// expect-error: Type 'Color.Red' is not comparable to type 'Mode'.
 enum Color { Red = 1, Green = 2 }
 enum Mode { On = "on", Off = "off" }
 enum Shade { Dark = 1, Light = 2 }

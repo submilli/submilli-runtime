@@ -1,4 +1,4 @@
-// expect-error: object literal is missing required field `b`
+// expect-error: Property 'b' is missing in type '{ a: number }' but required in type '{ a: number; b: number } | undefined'.
 // A parameter typed from its argument checks its default as an annotated one
 // does, and a default that doesn't fit is reported once, as in tsc.
 function main(): void {

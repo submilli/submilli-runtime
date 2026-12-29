@@ -1,6 +1,7 @@
-// expect-error: `const` declaration requires an initializer
-// expect-error: expected `;` after declaration
-// expect-error: `export` statements must appear at the top of the file
+// expect-error: 'const' declarations must be initialized.
+// expect-error: ';' expected.
+// expect-error: Modifiers cannot appear here.
+// expect-help: move this `export` to the top level of the module
 // expect-error-count: 3
 // A destructuring declarator whose statement fails later (at another declarator,
 // or as a nested `export`) reports only that error, not an internal compiler

@@ -1,4 +1,4 @@
-// expect-error: expected
+// expect-error: ';' expected.
 
 type Guard = (x: number) => x is number;
 

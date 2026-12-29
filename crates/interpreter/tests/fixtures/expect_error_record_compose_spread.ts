@@ -1,4 +1,4 @@
-// expect-error: field `a1` does not exist on `{}`
+// expect-error: Property 'a1' does not exist on type '{}'.
 // As in tsc, a spread keeps an index signature only where every source has one
 // of the same key, so spreading records of different domains leaves none.
 function main(): void {

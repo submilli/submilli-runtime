@@ -1,10 +1,12 @@
-// expect-error: variable `direct` is used before being assigned
-// expect-error: variable `branch` is used before being assigned
-// expect-error: variable `loop` is used before being assigned
-// expect-error: variable `self` is used before being assigned
-// expect-error: variable `increment` is used before being assigned
-// expect-error: variable `compound` is used before being assigned
-// expect-error: variable `caught` is used before being assigned
+// expect-error: Variable 'direct' is used before being assigned.
+// expect-error: Variable 'branch' is used before being assigned.
+// expect-error: Variable 'loop' is used before being assigned.
+// expect-error: Variable 'self' is used before being assigned.
+// expect-error: Variable 'increment' is used before being assigned.
+// expect-error: Variable 'compound' is used before being assigned.
+// expect-error: Variable 'caught' is used before being assigned.
+// expect-error: 'increment' is possibly 'undefined'.
+// expect-error: 'compound' is possibly 'undefined'.
 function check(flag: boolean): void {
   let direct: number;
   console.log(direct);

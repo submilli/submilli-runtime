@@ -1,4 +1,6 @@
-// expect-error: mixing `??` with `||` / `&&` requires parentheses
+// expect-error: '&&' and '??' operations cannot be mixed without parentheses.
+// expect-help: add parentheses to choose the grouping: `(a && b) ?? c` or `a && (b ?? c)`
+// expect-error: This comparison appears to be unintentional because the types 'false' and 'true' have no overlap.
 
 function main(): void {
   const a: boolean = true;

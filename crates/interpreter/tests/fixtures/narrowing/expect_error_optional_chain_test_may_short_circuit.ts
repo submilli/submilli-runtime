@@ -1,4 +1,5 @@
-// expect-error: cannot read field `foo` on `Thing | undefined`
+// expect-error: 'o' is possibly 'undefined'.
+// expect-help: cannot read field `foo` on `Thing | undefined`
 // expect-error-count: 3
 // Equal to a value that may be `undefined`, or of any `typeof` that may be
 // `"undefined"`, the chain may have short-circuited.

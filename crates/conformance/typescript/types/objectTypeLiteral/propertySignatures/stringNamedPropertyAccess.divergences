@@ -1,6 +1,6 @@
 types: 17 of 34 tsc entries compared, 0 differ
 
 errors:
-line 3: ours: property `a b` has no initializer and is not assigned in the constructor (tsc accepts)
+line 3: ours: Property 'a b' has no initializer and is not definitely assigned in the constructor. (tsc accepts)
 line 4: ours: a static field must be initialized (tsc accepts)
-line 8: ours: class `C` has no static member `c d` (tsc accepts)
+line 8: ours: Property 'c d' does not exist on type 'typeof C'. (tsc accepts)

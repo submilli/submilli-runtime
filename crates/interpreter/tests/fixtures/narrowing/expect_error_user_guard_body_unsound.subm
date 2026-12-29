@@ -1,4 +1,4 @@
-// expect-error: type-guard return value does not narrow parameter
+// expect-error: type-guard return value does not narrow parameter `s` to `{ kind: "circle"; radius: number }`
 
 function isCircle(
   s: { kind: "circle"; radius: number }

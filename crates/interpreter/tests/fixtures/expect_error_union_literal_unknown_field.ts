@@ -4,14 +4,19 @@
 // `a: null` has picked the first member, as in tsc. A union with no object
 // member has no fields to check, so only the assignment is reported. Each
 // unknown field is reported once, even when only some members are weak.
-// expect-error: object literal has unknown field `c` for the target type
-// expect-error: valid fields: `a`, `b`
-// expect-error: object literal has unknown field `b` for the target type
-// expect-error: object literal has unknown field `z` for the target type
-// expect-error: object literal has unknown field `w` for the target type
-// expect-error: remove `w` or rename it to `a`
-// expect-error: valid fields: `id`, `name`
-// expect-error: expected `number | string`, got `{ a: number }`
+// expect-error: Object literal may only specify known properties, and 'c' does not exist in type '{ a: number } | { b: string }'.
+// expect-error: Object literal may only specify known properties, and 'c' does not exist in type '{ a: string; c: number } | { a: null; b: string }'.
+// expect-error: Object literal may only specify known properties, and 'c' does not exist in type '{ a?: number } | { b: string }'.
+// expect-help: valid fields: `a`, `b`
+// expect-error: Object literal may only specify known properties, and 'b' does not exist in type '{ a: string; c: number } | { a: null; b: string }'.
+// expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ a?: number } | { b?: string }'.
+// expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ a: number } | { b: string } | null'.
+// expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ a: number } | { b: string }'.
+// expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ id: number } | Named'.
+// expect-error: Object literal may only specify known properties, and 'w' does not exist in type '{ a: number } | { b: string }'.
+// expect-help: remove `w` or rename it to `a`
+// expect-help: valid fields: `id`, `name`
+// expect-error: Type '{ a: number }' is not assignable to type 'number | string'.
 // expect-error-count: 10
 type AB = { a: number } | { b: string };
 type ByNull = { a: null; b: string } | { a: string; c: number };

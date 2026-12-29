@@ -1,4 +1,4 @@
-// expect-error: expected `never`, got `number`
+// expect-error: Type 'number' is not assignable to type 'never'.
 
 function broken(): never {
   return 42;

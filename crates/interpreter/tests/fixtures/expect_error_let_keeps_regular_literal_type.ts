@@ -2,14 +2,14 @@
 // a declared field keeps it, as in TypeScript, so a different literal can't be
 // assigned to it later. So does one a pattern or a loop takes from a declared
 // value, and an object literal's property copying a declared field.
-// expect-error: expected `"hello"`, got `"other"`
-// expect-error: expected `0 | 1`, got `2`
-// expect-error: expected `"on"`, got `"off"`
-// expect-error: expected `"m"`, got `"n"`
-// expect-error: expected `0 | 1`, got `3`
-// expect-error: expected `"a"`, got `"z"`
-// expect-error: expected `0 | 1`, got `4`
-// expect-error: expected `0 | 1`, got `5`
+// expect-error: Type '"other"' is not assignable to type '"hello"'.
+// expect-error: Type '2' is not assignable to type '0 | 1'.
+// expect-error: Type '"off"' is not assignable to type '"on"'.
+// expect-error: Type '"n"' is not assignable to type '"m"'.
+// expect-error: Type '3' is not assignable to type '0 | 1'.
+// expect-error: Type '"z"' is not assignable to type '"a"'.
+// expect-error: Type '4' is not assignable to type '0 | 1'.
+// expect-error: Type '5' is not assignable to type '0 | 1'.
 // expect-error-count: 8
 interface Bit {
   value: 0 | 1;

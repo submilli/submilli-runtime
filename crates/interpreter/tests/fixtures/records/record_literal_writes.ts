@@ -1,4 +1,4 @@
-// expect-warning: `??` on non-nullable type
+// expect-warning: `??` on non-nullable type `"x"` — right side is unreachable
 function main(): void {
   nonnullable("x");
   alternatives(true, null);

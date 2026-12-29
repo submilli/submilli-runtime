@@ -33,4 +33,4 @@ line 55: animal
   ours: { bark: string; type: "dog" }
 
 errors:
-line 32: ours: expected `never`, got `{ bark: string; type: "dog" }` (tsc accepts)
+line 32: ours: Argument of type '{ bark: string; type: "dog" }' is not assignable to parameter of type 'never'. (tsc accepts)

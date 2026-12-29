@@ -1,4 +1,4 @@
 types: 10 of 15 tsc entries compared, 0 differ
 
 errors:
-line 5: ours: expected `E`, got `number` (tsc accepts)
+line 5: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)

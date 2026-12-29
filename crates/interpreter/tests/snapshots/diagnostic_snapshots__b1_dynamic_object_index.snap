@@ -1,15 +1,16 @@
 ---
 source: crates/interpreter/tests/diagnostic_snapshots.rs
-assertion_line: 74
 expression: "render_inside_main(\"  let o = { a: 1 };\\n  let k = \\\"a\\\";\\n  let r = o[k];\")"
 ---
-error: objects can only be indexed by a string literal or a finite union of their keys
+error: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ a: number }'.
  --> test.subm:4:13
   |
 3 |   let k = "a";
 4 |   let r = o[k];
   |             ^
 5 | }
+  |
+help: objects can only be indexed by a string literal or a finite union of their keys
   |
 help: add a `Record<string, V>` annotation for arbitrary string keys
 ---

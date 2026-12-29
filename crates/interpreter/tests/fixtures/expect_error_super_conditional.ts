@@ -1,8 +1,8 @@
 // expect-error-count: 5
-// expect-error: this constructor can finish without calling `super(...)`
-// expect-error: this `return` can run before `super(...)`
+// expect-error: a subclass constructor must call `super(...)` on every path: this constructor can finish without calling `super(...)`
+// expect-error: a subclass constructor must call `super(...)` on every path: this `return` can run before `super(...)`
 // expect-error: `super(...)` must be a statement of its own
-// expect-error: unreachable code
+// expect-error: Unreachable code detected.
 // A `super(...)` some path skips would leave the parent's fields unset
 // (SUB-1159).
 class Base {

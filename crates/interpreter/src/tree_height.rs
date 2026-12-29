@@ -544,8 +544,8 @@ impl SyntaxChildren {
             | ExprKind::Null
             | ExprKind::Identifier(_)
             | ExprKind::This
-            | ExprKind::ThisOutsideReceiver
-            | ExprKind::Super
+            | ExprKind::ThisOutsideReceiver { .. }
+            | ExprKind::Super { .. }
             | ExprKind::Regex { .. } => {}
             ExprKind::Binary { lhs, rhs, .. } => self.exprs(&[*lhs, *rhs]),
             ExprKind::Unary { operand, .. }

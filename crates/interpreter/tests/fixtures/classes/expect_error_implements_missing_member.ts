@@ -1,6 +1,7 @@
-// expect-error: does not implement
-// expect-error: missing member `area`
-// expect-error: interface Shape
+// expect-error: Class 'Circle' incorrectly implements interface 'Shape'.
+// expect-help: does not implement
+// expect-help: missing member `area`
+// expect-help: interface Shape
 // A class declaring `implements Shape` must provide every member of `Shape`.
 // `Circle` omits `area`, so conformance fails and the diagnostic lifts the
 // interface's expected shape.

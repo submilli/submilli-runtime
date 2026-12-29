@@ -1,4 +1,4 @@
-// expect-error: circular import
+// expect-error: circular import: b -> lib -> b
 import { b } from "./b";
 
 export const a: number = b;

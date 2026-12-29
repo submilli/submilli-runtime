@@ -1,8 +1,10 @@
 // A condition whose syntax alone decides it is a mistake, as tsc reports:
 // always truthy (TS2872) or always falsy (TS2873). `0` and `1` stay legal, as
 // in `while (1)`, and a value whose type alone decides the test is not judged.
-// expect-error: this kind of expression is always truthy
-// expect-error: this kind of expression is always falsy
+// expect-error: This kind of expression is always truthy.
+// expect-help: the test can never fail; test a value that can change
+// expect-error: This kind of expression is always falsy.
+// expect-help: the test can never pass; test a value that can change
 // expect-error-count: 8
 function main(): void {
   const n: number = 2;

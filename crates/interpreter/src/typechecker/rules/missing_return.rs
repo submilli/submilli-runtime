@@ -2,6 +2,8 @@ use super::body_walk::{self, Visitor};
 use super::control_flow::{ControlFlow, control_flow};
 use super::declarations::TypeDeclarations;
 use crate::compiler_error::CompilerFailure;
+use crate::typechecker::infer::with_fact;
+use crate::typescript_messages as ts;
 use crate::{
     ClosureBody, Diagnostic, ExprId, Severity, Span, StmtId, Type, TypedAst, TypedClassAccessor,
     TypedClassDecl, TypedStmtKind, TypedTypeDecl,
@@ -110,8 +112,11 @@ impl MissingReturn<'_, '_> {
             self.diags.push(Diagnostic {
                 severity: Severity::Error,
                 span,
-                message: format!("{subject} has no `return`; a getter must return a value"),
-                help: vec!["add a `return` with the value the getter reads".to_string()],
+                message: ts::getter_must_return_a_value(),
+                help: vec![
+                    format!("{subject} has no `return`; a getter must return a value"),
+                    "add a `return` with the value the getter reads".to_string(),
+                ],
                 notes: vec![],
             });
             return Ok(());
@@ -128,7 +133,7 @@ impl MissingReturn<'_, '_> {
         if admits_undefined && contains_return(self.ta, body)? {
             return Ok(());
         }
-        let (message, help) = if admits_undefined {
+        let (fact, repairs) = if admits_undefined {
             (
                 format!("{subject} returns `{return_type}` but has no `return`"),
                 vec![
@@ -142,11 +147,18 @@ impl MissingReturn<'_, '_> {
                 vec![],
             )
         };
+        let message = if matches!(return_type, Type::Never) {
+            ts::never_function_reaches_its_end()
+        } else if contains_return(self.ta, body)? {
+            ts::missing_ending_return()
+        } else {
+            ts::function_must_return_a_value()
+        };
         self.diags.push(Diagnostic {
             severity: Severity::Error,
             span,
             message,
-            help,
+            help: with_fact(fact, repairs),
             notes: vec![],
         });
         Ok(())
@@ -278,7 +290,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `f` does not return a value on all paths"
+            "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value."
         );
     }
 
@@ -295,7 +307,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `f` does not return a value on all paths"
+            "Function lacks ending return statement and return type does not include 'undefined'."
         );
     }
 
@@ -305,7 +317,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `f` does not return a value on all paths"
+            "Function lacks ending return statement and return type does not include 'undefined'."
         );
     }
 
@@ -315,7 +327,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `f` does not return a value on all paths"
+            "Function lacks ending return statement and return type does not include 'undefined'."
         );
     }
 
@@ -334,7 +346,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `f` does not return a value on all paths"
+            "Function lacks ending return statement and return type does not include 'undefined'."
         );
     }
 
@@ -344,7 +356,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `f` does not return a value on all paths"
+            "Function lacks ending return statement and return type does not include 'undefined'."
         );
     }
 
@@ -358,7 +370,7 @@ mod tests {
     fn error_return_type_no_cascade() {
         let diags = run("function f(): foo { }");
         assert_eq!(diags.len(), 1);
-        assert_eq!(diags[0].message, "unknown type `foo`");
+        assert_eq!(diags[0].message, "Cannot find name 'foo'.");
     }
 
     #[test]
@@ -367,7 +379,7 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(
             diags[0].message,
-            "function `bad` does not return a value on all paths"
+            "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value."
         );
     }
 
@@ -377,7 +389,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("arrow function does not return")),
+                .any(|d| d.message.contains("A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.")),
             "expected arrow missing-return diagnostic, got: {diags:?}"
         );
     }
@@ -429,7 +441,9 @@ mod tests {
         );
         assert_eq!(
             messages,
-            ["function `f` does not return a value on all paths"]
+            [
+                "Function lacks ending return statement and return type does not include 'undefined'."
+            ]
         );
     }
 
@@ -467,7 +481,9 @@ mod tests {
         );
         assert_eq!(
             messages,
-            ["function `name` does not return a value on all paths"]
+            [
+                "Function lacks ending return statement and return type does not include 'undefined'."
+            ]
         );
     }
 
@@ -533,12 +549,21 @@ class C {
                 // The field's arrow is contextually typed, so its fall-off end
                 // adds `undefined` to the inferred return, as in TypeScript.
                 reported(
-                    "field `f` initializer is `() => number | undefined`, expected `() => number`",
+                    "Type '() => number | undefined' is not assignable to type '() => number'.",
                     4
                 ),
-                reported("method `C.pick` does not return a value on all paths", 9),
-                reported("getter `C.sign` does not return a value on all paths", 19),
-                reported("arrow function does not return a value on all paths", 10),
+                reported(
+                    "Function lacks ending return statement and return type does not include 'undefined'.",
+                    9
+                ),
+                reported(
+                    "Function lacks ending return statement and return type does not include 'undefined'.",
+                    19
+                ),
+                reported(
+                    "Function lacks ending return statement and return type does not include 'undefined'.",
+                    10
+                ),
             ]
         );
     }
@@ -565,8 +590,8 @@ class C {
         assert_eq!(
             messages,
             [
-                "function `f` returns `unknown` but has no `return`",
-                "getter `C.v` has no `return`; a getter must return a value",
+                "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.",
+                "A 'get' accessor must return a value.",
             ]
         );
     }

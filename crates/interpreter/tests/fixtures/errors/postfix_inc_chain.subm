@@ -1,4 +1,4 @@
-// expect-error: expected `;` after declaration
+// expect-error: ';' expected.
 
 function main(): void {
   let x: number = 1;

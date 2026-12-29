@@ -7,8 +7,8 @@ import embedding from "submilli:embedding";
 function main(): void {
   const all = embedding.models();
   const first = all[0];
-  const record = first as Record<string, unknown>;
-  assert(record === first, "model identity");
+  const record = first as unknown as Record<string, unknown>;
+  assert((record as unknown) === first, "model identity");
   assert(record["dimensions"] === first.dimensions, "boxed model dimensions");
   assert(Object.keys(first).length === 6, "all model fields present");
   assert(Object.keys(first).includes("description"), "description key present even if undefined");

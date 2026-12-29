@@ -844,7 +844,7 @@ fn sessions_list_each_sessions_first_message_and_its_tests_and_reruns() {
     let mut broken = RunSpec::new(Vec::new()).session("s-b");
     broken.error = Some(crate::commands::playground::store::run::StoredError {
         kind: ErrorKind::CompileError,
-        message: "error: unresolved identifier".into(),
+        message: "error: Cannot find name 'charge'.".into(),
         ..cancelled()
     });
     fixture.run(broken);

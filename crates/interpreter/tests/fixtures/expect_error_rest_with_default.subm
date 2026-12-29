@@ -1,3 +1,4 @@
-// expect-error: rest parameter cannot have a default value
+// expect-error: A rest parameter cannot have an initializer.
+// expect-help: omit the `= …`; an unspecified rest defaults to `[]`
 function f(...xs: number[] = []): void {}
 function main(): void {}

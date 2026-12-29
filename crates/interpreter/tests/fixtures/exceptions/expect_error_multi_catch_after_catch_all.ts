@@ -1,4 +1,4 @@
-// expect-error: unreachable `catch` clause: `HttpError` extends `Error`
+// expect-error: unreachable `catch` clause: `HttpError` extends `Error`, which an earlier clause already catches
 // expect-error: duplicate `catch` clause for `Error`
 
 class HttpError extends Error {

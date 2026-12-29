@@ -38,7 +38,7 @@ function parenthesized([a, b = 5] = ([1])): number {
 function arrayDefault([a, b = [0]] = [1]): number {
   return a + b.length;
 }
-function arrowDefault({ x, f = () => 2 } = { x: 1 }): number {
+function arrowDefault({ x, f = (): number => 2 } = { x: 1 }): number {
   return x + f();
 }
 function objectDefault({ x, o = { k: 1 } } = { x: 1 }): number {

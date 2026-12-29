@@ -1,4 +1,4 @@
-// expect-error: static member `count` of class `Counter` is private
+// expect-error: Property 'count' is private and only accessible within class 'Counter'.
 import { Counter } from "@test/counters";
 
 function main(): void {

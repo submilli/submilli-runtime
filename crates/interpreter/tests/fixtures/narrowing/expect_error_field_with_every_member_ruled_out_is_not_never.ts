@@ -1,4 +1,4 @@
-// expect-error: expected `never`, got `E.B`
+// expect-error: Argument of type 'E.B' is not assignable to parameter of type 'never'.
 // A field whose every member is ruled out doesn't read `never`, since an alias
 // or a call may change a field behind the checks. TypeScript reads `never`.
 enum E { A, B }

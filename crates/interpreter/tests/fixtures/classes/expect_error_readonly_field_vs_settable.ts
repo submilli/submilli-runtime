@@ -1,7 +1,8 @@
 // The `readonly`-field form of the same mutability mismatch the getter-only case
 // hits: both sides are `number`, so only naming the writability names a fix.
-// expect-error: member `area` is not writable
-// expect-error: make the class member writable
+// expect-error: Class 'Base' incorrectly implements interface 'Shape'.
+// expect-help: member `area` is not writable
+// expect-help: make the class member writable
 interface Shape {
   area: number;
 }

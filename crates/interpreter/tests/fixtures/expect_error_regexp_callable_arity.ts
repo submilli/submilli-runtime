@@ -1,5 +1,5 @@
-// expect-error: expects 1-2 argument(s), got 0
-// expect-error: expects 1-2 argument(s), got 3
+// expect-error: Expected 1-2 arguments, but got 0.
+// expect-error: Expected 1-2 arguments, but got 3.
 // expect-error-count: 2
 function main(): void {
   RegExp();

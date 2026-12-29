@@ -1,6 +1,7 @@
 // expect-error: cannot infer the type of `before` at this read
 // expect-error: cannot infer the type of `captured` at this read
-// expect-error: expected `number`, got `string`
+// expect-error: Argument of type 'string' is not assignable to parameter of type 'number'.
+// expect-error: Type 'unknown[]' is not assignable to type 'number[]'.
 function main(): void {
   const before = [];
   const alias: number[] = before;

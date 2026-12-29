@@ -1,4 +1,4 @@
-// expect-error: `const` declaration requires an initializer
+// expect-error: 'const' declarations must be initialized.
 function main(): void {
   const a = 1, b;
 }

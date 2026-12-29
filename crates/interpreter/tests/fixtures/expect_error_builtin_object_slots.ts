@@ -1,6 +1,7 @@
-// expect-error: expected `{ length: string }`, got `string`
-// expect-error: expected `{ missing: number }`, got `number[]`
-// expect-error: cannot assign to readonly property `size`
+// expect-error: Type 'string' is not assignable to type '{ length: string }'.
+// expect-error: Type 'number[]' is not assignable to type '{ missing: number }'.
+// expect-error: Cannot assign to 'size' because it is a read-only property.
+// expect-help: cannot assign to readonly property `size`
 function main(): void {
   const wrong: { length: string } = "abc";
   const missing: { missing: number } = [1, 2];

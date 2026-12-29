@@ -1,14 +1,18 @@
 // A value fits `T["a"]` only where every instantiation's property holds it,
 // and a write may not contradict a bound naming another type parameter or a
 // `readonly` property (TS2322, TS2540).
-// expect-error: expected `T["a"]`, got `number`
-// expect-error: expected `U`, got `number`
-// expect-error: cannot assign to readonly property `a`
-// expect-error: cannot assign to readonly property `r`
-// expect-error: cannot assign to readonly property `g`
-// expect-error: field `a` does not exist on `Pick<T, K>
-// expect-error: expected `number`, got `undefined`
-// expect-error: template substitution must be string
+// expect-error: Type 'number' is not assignable to type 'T["a"]'.
+// expect-error: Type 'number' is not assignable to type 'U'.
+// expect-error: Cannot assign to 'a' because it is a read-only property.
+// expect-help: cannot assign to readonly property `a`
+// expect-error: Cannot assign to 'r' because it is a read-only property.
+// expect-help: cannot assign to readonly property `r`
+// expect-error: Cannot assign to 'g' because it is a read-only property.
+// expect-help: cannot assign to readonly property `g`
+// expect-error: Property 'a' does not exist on type 'Pick<T, K> & Pick<{ a: number; b: string }, never>'.
+// expect-error: Type 'undefined' is not assignable to type 'number'.
+// expect-error: Type 'Partial<T>' is not assignable to type 'string | number | bigint | boolean | null | undefined'.
+// expect-help: template substitution must be string
 function read<T extends { a: number }>(value: T): T["a"] { return 5; }
 function nested<U extends string | number, T extends { a: U }>(value: T): void { value["a"] = 5; }
 function frozen<T extends { readonly a: number }>(value: T): void { value["a"] = 5; }

@@ -331,7 +331,8 @@ submilli server run-code teams.ts --blueprint browse
 
 ```text
 warning: @mcp/linear: server unavailable: not authenticated — run `submilli server mcp authenticate`
-error: MCP server `linear` is unavailable — `@mcp/linear` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
+error: Cannot find module '@mcp/linear' or its corresponding type declarations.
+help: MCP server `linear` is unavailable — `@mcp/linear` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
 ```
 
 An MCP server is an outbound destination like any other, so the server's
@@ -402,7 +403,8 @@ and as a `WARN` line in the server's log. A program that imports the
 missing Package doesn't compile:
 
 ```text
-error: MCP server `playwright` is unavailable — `@mcp/playwright` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
+error: Cannot find module '@mcp/playwright' or its corresponding type declarations.
+help: MCP server `playwright` is unavailable — `@mcp/playwright` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
 ```
 
 Each tool call has sixty seconds, including login and connection. Results

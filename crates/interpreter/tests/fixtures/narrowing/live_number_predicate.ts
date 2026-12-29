@@ -1,5 +1,5 @@
 // expect-error-count: 1
-// expect-error: expected `number`, got `number | null`
+// expect-error: Type 'number | null' is not assignable to type 'number'.
 // A call in the condition invalidates the preceding module-variable guard.
 let current: number | null = 3;
 function clear(): boolean { current = null; return false; }

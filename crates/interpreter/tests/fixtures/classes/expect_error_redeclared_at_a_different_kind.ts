@@ -1,17 +1,31 @@
-// expect-error: `v` redeclares an inherited field as an accessor
-// expect-error: `w` redeclares an inherited accessor as a field
+// expect-error: 'v' is defined as a property in class 'FieldBase', but is overridden here in 'AccessorOverField' as an accessor.
+// expect-help: `v` redeclares an inherited field as an accessor
+// expect-error: 'w' is defined as an accessor in class 'AccessorBase', but is overridden here in 'FieldOverAccessor' as an instance property.
+// expect-help: `w` redeclares an inherited accessor as a field
 // expect-error: `m` redeclares an inherited method as a field
-// expect-error: `n` redeclares an inherited field as a method
-// expect-error: `a` redeclares an inherited method as an accessor
-// expect-error: `b` redeclares an inherited accessor as a method
-// expect-error: `k` redeclares an inherited field as an accessor
-// expect-error: `k` redeclares an inherited accessor as a field
-// expect-error: `p` redeclares an inherited accessor as a field
-// expect-error: `sv` redeclares an inherited field as an accessor
-// expect-error: `pm` redeclares an inherited field as a method
-// expect-error: `pv` redeclares an inherited field as an accessor
-// expect-error: `gk` redeclares an inherited field as an accessor
-// expect-error: `fv` redeclares an inherited field as an accessor
+// expect-error: Class 'FieldBase' defines instance member property 'n', but extended class 'MethodOverField' defines it as instance member function.
+// expect-help: `n` redeclares an inherited field as a method
+// expect-error: Class 'MethodBase' defines instance member function 'a', but extended class 'AccessorOverMethod' defines it as instance member accessor.
+// expect-help: `a` redeclares an inherited method as an accessor
+// expect-error: Class 'AccessorBase' defines instance member accessor 'b', but extended class 'MethodOverAccessor' defines it as instance member function.
+// expect-help: `b` redeclares an inherited accessor as a method
+// expect-error: 'k' is defined as a property in class 'GrandParent', but is overridden here in 'Middle' as an accessor.
+// expect-help: `k` redeclares an inherited field as an accessor
+// expect-error: 'k' is defined as an accessor in class 'Middle', but is overridden here in 'Leaf' as an instance property.
+// expect-help: `k` redeclares an inherited accessor as a field
+// expect-error: 'p' is defined as an accessor in class 'ParamAccessorBase', but is overridden here in 'ParamPropOverAccessor' as an instance property.
+// expect-help: `p` redeclares an inherited accessor as a field
+// expect-error: 'sv' is defined as a property in class 'SetterBase', but is overridden here in 'SetterOverField' as an accessor.
+// expect-help: `sv` redeclares an inherited field as an accessor
+// expect-error: Class 'ParamMethodBase' defines instance member property 'pm', but extended class 'MethodOverParamProp' defines it as instance member function.
+// expect-help: `pm` redeclares an inherited field as a method
+// expect-error: 'pv' is defined as a property in class 'PrivBase', but is overridden here in 'AccOverPrivate' as an accessor.
+// expect-help: `pv` redeclares an inherited field as an accessor
+// expect-error: 'gk' is defined as a property in class 'GKindBase', but is overridden here in 'AccOverGeneric' as an accessor.
+// expect-help: `gk` redeclares an inherited field as an accessor
+// expect-error: 'fv' is defined as a property in class 'FwdParent', but is overridden here in 'FwdChild' as an accessor.
+// expect-help: `fv` redeclares an inherited field as an accessor
+// expect-error: Class 'FwdParent' used before its declaration.
 // A redeclaration shares the inherited member's payload slot or vtable slot, so
 // it has to keep the inherited kind. Each direction fails differently if it
 // doesn't: an accessor over a field never runs (the data slot wins every

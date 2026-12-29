@@ -1,4 +1,4 @@
-// expect-error: field `sound` does not exist
+// expect-error: Property 'sound' does not exist on type 'Animal'.
 import { Animal } from "@test/zoo3";
 
 // `sound` is private to `Animal`'s package; a consumer cannot read it even

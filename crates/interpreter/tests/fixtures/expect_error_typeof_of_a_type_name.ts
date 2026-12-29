@@ -6,7 +6,7 @@
 // expect-error: `Shape` is a class, not a value, so `typeof` has no type to take
 // expect-error: `Level` is an enum type, not a value, so `typeof` has no type to take
 // expect-error: `Named` is a type, not a value, so `typeof` has no type to take
-// expect-error: unresolved identifier `node`
+// expect-error: `typeof` names a value declared before the annotation
 class Shape {
   static unit(): number {
     return 1;
