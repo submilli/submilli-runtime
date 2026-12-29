@@ -8,11 +8,6 @@ function main(): void {
   const required: string = match[0];
   assert(required === "b", "the whole match is always present");
 
-  assert((match[1] ?? "none") === "none", "`??` on a group that did not take part");
-  assert(match[1] === undefined, "`=== undefined` on it");
-  assert(!match[1], "`!` on it");
-  assert(typeof match[1] === "undefined", "`typeof` on it");
-
   const [whole, first] = match;
   assert(whole === "b", "a destructured whole match");
   assert((first ?? "none") === "none", "a destructured group checked later");
@@ -22,7 +17,7 @@ function main(): void {
   } catch (e: MissingValueError) {
     threw = e.message;
   }
-  assert(threw === "`first` is missing: its destructured element on line 16 found no value", threw);
+  assert(threw === "`first` is missing: its destructured element on line 11 found no value", threw);
 
   let direct = "";
   try {
@@ -31,6 +26,11 @@ function main(): void {
     direct = e.message;
   }
   assert(direct === "group 1 of `match` did not take part in the match; use `match[1] ?? …`", direct);
+
+  assert((match[1] ?? "none") === "none", "`??` on a group that did not take part");
+  assert(match[1] === undefined, "`=== undefined` on it");
+  assert(!match[1], "`!` on it");
+  assert(typeof match[1] === "undefined", "`typeof` on it");
 
   const optional: string | undefined = match[1];
   assert(optional === undefined, "a place that names `undefined` takes it");

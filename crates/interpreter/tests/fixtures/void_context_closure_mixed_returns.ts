@@ -14,7 +14,8 @@ function main(): void {
     }
     return out.push(x);
   });
-  assert(out.length === 2, "forEach skips the bare return");
+  const pushed: number = out.length;
+  assert(pushed === 2, "forEach skips the bare return");
 
   let total = 0;
   [1, 2, 3].forEach((x) => {

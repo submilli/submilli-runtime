@@ -17,6 +17,12 @@ function sameUnits(actual: string, expected: number[], label: string): void {
     }
 }
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+    return value;
+}
+
 function main(): void {
     const edges = [0x0000, 0x0041, 0x7fff, 0x8000, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xfffe, 0xffff];
     let text = "";
@@ -52,13 +58,13 @@ function main(): void {
     const bytes = new Uint8Array([0x00, 0x7f, 0x80, 0xfe, 0xff]);
     const alias = bytes;
     bytes.reverse();
-    assert(alias[0] === 0xff && alias[1] === 0xfe && alias[2] === 0x80 && alias[4] === 0x00, "reverse");
+    assert(alias[0] === 0xff && alias[1] === 0xfe && alias[2] === 0x80 && current(alias[4]) === 0x00, "reverse");
     bytes.fill(0x80, 1, 3);
-    assert(bytes[0] === 0xff && bytes[1] === 0x80 && bytes[2] === 0x80 && bytes[3] === 0x7f, "fill a range");
+    assert(current(bytes[0]) === 0xff && current(bytes[1]) === 0x80 && bytes[2] === 0x80 && current(bytes[3]) === 0x7f, "fill a range");
     bytes.copyWithin(0, 3);
-    assert(bytes[0] === 0x7f && bytes[1] === 0x00 && bytes[2] === 0x80, "copyWithin");
+    assert(current(bytes[0]) === 0x7f && current(bytes[1]) === 0x00 && bytes[2] === 0x80, "copyWithin");
     bytes.set(new Uint8Array([0xaa, 0xbb]), 3);
-    assert(bytes[3] === 0xaa && bytes[4] === 0xbb && bytes[0] === 0x7f, "set at an offset");
+    assert(bytes[3] === 0xaa && bytes[4] === 0xbb && current(bytes[0]) === 0x7f, "set at an offset");
     bytes.sort();
     assert(bytes[0] === 0x00 && bytes[1] === 0x7f && bytes[2] === 0x80 && bytes[4] === 0xbb, "sort");
     assert(alias.length === 5 && alias[4] === 0xbb, "the alias sees every write");

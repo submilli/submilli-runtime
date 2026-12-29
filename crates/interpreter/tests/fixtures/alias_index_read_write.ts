@@ -29,8 +29,8 @@ function main(): void {
   assert(a[0] === 10, "postfix through an array alias");
 
   const p: Pair = ["x", 1];
-  assert(p[0] === "x", "read through a tuple alias");
   const [s, n] = p;
+  assert(p[0] === "x", "read through a tuple alias");
   assert(s === "x" && n === 1, "destructure through a tuple alias");
 
   const c: Chained = ["y", 2];

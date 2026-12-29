@@ -1,7 +1,13 @@
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   assert(RegExp("a+").test("aa"), "call without flags");
   const global = RegExp("a", "g");
-  assert(global.test("aa") && global.lastIndex === 1, "global call advances lastIndex");
+  assert(global.test("aa") && current(global.lastIndex) === 1, "global call advances lastIndex");
   assert(global.test("aa") && global.lastIndex === 2, "global call keeps state");
 
   const date = RegExp("([A-Za-z]+) (\\d{1,2}), (\\d{4})").exec("November 7, 2026");

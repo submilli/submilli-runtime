@@ -109,15 +109,21 @@ function viaFinally(k: number): number {
   }
 }
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   rcvCalls = 0;
   rcv().n += 5;
   assert(rcvCalls === 1, "class field `+=` evaluates its receiver once");
-  assert(shared.n === 15, "class field `+=` result");
+  assert(current(shared.n) === 15, "class field `+=` result");
 
   rcvCalls = 0;
   rcv().n++;
-  assert(rcvCalls === 1, "class field `++` evaluates its receiver once");
+  assert(current(rcvCalls) === 1, "class field `++` evaluates its receiver once");
   rcv().n--;
   rcv().n *= 2;
   rcv().n /= 2;
@@ -127,10 +133,10 @@ function main(): void {
 
   boxCalls = 0;
   boxRcv().n += 5;
-  assert(boxCalls === 1, "object field `+=` evaluates its receiver once");
+  assert(current(boxCalls) === 1, "object field `+=` evaluates its receiver once");
   boxRcv().n++;
   assert(boxCalls === 2, "object field `++` evaluates its receiver once");
-  assert(sharedBox.n === 16, "object field arithmetic result");
+  assert(current(sharedBox.n) === 16, "object field arithmetic result");
   // Expression position goes through a different emitter than the statement
   // form, and an interface-typed receiver has to be stripped and cast there
   // too — its slot is `(ref null $Object)`, the write helper wants
@@ -146,8 +152,8 @@ function main(): void {
   // the read dispatches the getter, both through the one receiver.
   accCalls = 0;
   accRcv().v += 5;
-  assert(accCalls === 1, "accessor `+=` evaluates its receiver once");
-  assert(temp.v === 15, "accessor `+=` result");
+  assert(current(accCalls) === 1, "accessor `+=` evaluates its receiver once");
+  assert(current(temp.v) === 15, "accessor `+=` result");
   accRcv().v *= 2;
   assert(accCalls === 2, "accessor `*=` evaluates its receiver once");
   assert(temp.v === 30, "accessor `*=` result");
@@ -155,8 +161,8 @@ function main(): void {
   idxCalls = 0;
   const c: number[] = [1, 2, 3];
   c[idx()] += 5;
-  assert(idxCalls === 1, "index expression evaluates once");
-  assert(c[0] === 6, "indexed `+=` result");
+  assert(current(idxCalls) === 1, "index expression evaluates once");
+  assert(current(c[0]) === 6, "indexed `+=` result");
   c[idx()]++;
   assert(idxCalls === 2, "index expression evaluates once under `++`");
   assert(c[0] === 7, "indexed `++` result");

@@ -1,6 +1,7 @@
 function fresh_match(s: string): boolean {
   const re: RegExp = /a/g;
-  assert(re.lastIndex === 0, "fresh per call");
+  const fresh: number = re.lastIndex;
+  assert(fresh === 0, "fresh per call");
   const matched: boolean = re.test(s);
   assert(re.lastIndex === 1 || re.lastIndex === 0, "advanced or reset");
   return matched;
@@ -9,13 +10,19 @@ function fresh_match(s: string): boolean {
 function shared_advances(): void {
   const re: RegExp = /a/g;
   assert(re.test("aaa"), "first match");
-  assert(re.lastIndex === 1, "advanced");
+  assert(current(re.lastIndex) === 1, "advanced");
   assert(re.test("aaa"), "second match");
-  assert(re.lastIndex === 2, "advanced again");
+  assert(current(re.lastIndex) === 2, "advanced again");
   assert(re.test("aaa"), "third match");
-  assert(re.lastIndex === 3, "advanced to end");
+  assert(current(re.lastIndex) === 3, "advanced to end");
   assert(!re.test("aaa"), "exhausted");
   assert(re.lastIndex === 0, "reset on no-match");
+}
+
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
 }
 
 function main(): void {

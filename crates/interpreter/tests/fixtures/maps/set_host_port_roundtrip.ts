@@ -11,7 +11,8 @@ function main(): void {
   s.add(a);
   s.add(b);
   s.add({ id: 1 }); // structural duplicate — a no-op
-  assert(s.size === 2, "structural dedup");
+  const distinctSize: number = s.size;
+  assert(distinctSize === 2, "structural dedup");
   assert(s.has({ id: 1 }), "structural lookup");
   assert(s.delete({ id: 2 }), "delete by structural value");
   assert(!s.has(b), "deleted value is gone");
@@ -72,7 +73,8 @@ function main(): void {
   assert(fromArray.size === 3, "array initializer dedups");
   const copy = new Set(fromArray);
   copy.add(4);
-  assert(fromArray.size === 3 && copy.size === 4, "copy is independent");
+  const copySize: number = copy.size;
+  assert(fromArray.size === 3 && copySize === 4, "copy is independent");
   const fromString = new Set("abca");
   assert(fromString.size === 3, "string initializer yields code points");
 

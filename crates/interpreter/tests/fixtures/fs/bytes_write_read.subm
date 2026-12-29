@@ -5,8 +5,7 @@ function main(): void {
   write("/bytes.bin", payload);
   const back: Uint8Array | undefined = read("/bytes.bin");
   if (back === undefined) {
-    assert(false, "read returned null for a small file");
-    return;
+    throw new Error("read returned null for a small file");
   }
   assert(back.length === 5, "byte count preserved");
   assert(back.equals(payload), "byte values preserved");

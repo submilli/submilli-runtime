@@ -33,7 +33,8 @@ function main(): void {
 
   const changed = [1];
   changed[changed.length] = grow(changed);
-  assert(changed.length === 2 && changed[1] === 7, "RHS growth turns append into overwrite");
+  const grownLength: number = changed.length;
+  assert(grownLength === 2 && changed[1] === 7, "RHS growth turns append into overwrite");
   changed[0] = grow(changed);
   assert(changed[0] === 7 && changed[2] === 99, "RHS growth retains the existing-index write");
   changed[2] = shrink(changed);

@@ -78,7 +78,8 @@ function main(): void {
 
   const counting = new CountingEncoder();
   const upper = new TextDecoder().decode(encodeWith(counting, "ab"));
-  assert(upper === "AB" && counting.calls === 1, "an override runs through the base type");
+  const baseCalls: number = counting.calls;
+  assert(upper === "AB" && baseCalls === 1, "an override runs through the base type");
   assert(roundTrip(counting, "abc") === "bytes:3" && counting.calls === 2, "and through the union");
   const trimming: TextDecoder = new TrimmingDecoder();
   assert(trimming.decode(encoder.encode("  x ")) === "x", "super.decode reaches the built-in");

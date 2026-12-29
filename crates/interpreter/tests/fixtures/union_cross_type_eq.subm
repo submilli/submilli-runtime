@@ -8,9 +8,9 @@ type U = { k: number } | number;
 function main(): void {
   const xs: Mixed[] = [1, "a", true, 9n];
   const big: Mixed = xs[3];
-  assert(big === 9n, "bigint equals its literal");
   assert(big !== 1, "bigint differs from a number");
   assert(big !== "a", "bigint differs from a string");
+  assert(big === 9n, "bigint equals its literal");
 
   // Arrays of differing element types share one `$Array` vtable; the element
   // compare recurses and the primitive guards keep it from trapping.

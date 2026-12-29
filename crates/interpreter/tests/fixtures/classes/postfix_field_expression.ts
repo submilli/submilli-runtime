@@ -31,7 +31,8 @@ function main(): void {
 
   const sum = d.own-- + d.own--;
   assert(sum === 15);
-  assert(d.own === 6);
+  const decremented: number = d.own;
+  assert(decremented === 6);
 
   const arr: Derived[] = [d];
   assert(arr[0].own++ === 6);

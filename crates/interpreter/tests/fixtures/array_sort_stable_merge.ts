@@ -86,7 +86,8 @@ function main(): void {
     none.sort();
     const single = [new Counted("x")];
     single.sort();
-    assert(toStringCalls === 0, "one element: no toString()");
+    const singleCalls: number = toStringCalls;
+    assert(singleCalls === 0, "one element: no toString()");
     const pair = [new Counted("b"), new Counted("a")];
     pair.sort();
     assert(pair[0].key === "a" && pair[1].key === "b", "two elements sort by string");
@@ -147,8 +148,7 @@ function main(): void {
         const a = wide[i - 1];
         const b = wide[i];
         if (a === null || b === null) {
-            assert(false, "wide strings sort before \"null\"");
-            continue;
+            throw new Error("wide strings should sort before \"null\"");
         }
         assert(a.label <= b.label, "wide keys ascend at " + i.toString());
         if (a.label === b.label) {

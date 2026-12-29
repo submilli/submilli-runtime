@@ -22,7 +22,8 @@ function main(): void {
   assert(withExtra(1).extra === "kept", "inferred object return retains extra fields");
   let seen = 0;
   discard(n => { seen = n; });
-  assert(seen === 1, "void bound");
+  const firstSeen: number = seen;
+  assert(firstSeen === 1, "void bound");
   discard(n => { seen = n + 1; return n + 2; });
   assert(seen === 2, "void bound discards an inferred value");
 }

@@ -27,8 +27,7 @@ function find(key: string): Slot<number> | null {
 function main(): void {
   const hit = find("hit");
   if (hit === null) {
-    assert(false, "find(\"hit\") returned a slot");
-    return;
+    throw new Error("find(\"hit\") should return a slot");
   }
   const v = hit.take();
   assert(v !== null && v === 99, "erased T | null return narrows");

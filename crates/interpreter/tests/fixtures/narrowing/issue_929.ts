@@ -11,8 +11,9 @@ export function main(): void {
   const b = new Box<string>();
   b.source("yes");
   assert(b.value === "yes", "narrower generic union");
-  b.source(3);
-  assert(b.value === 3, "concrete union member");
+  const numberBox = new Box<string>();
+  numberBox.source(3);
+  assert(numberBox.value === 3, "concrete union member");
   b.nullable(null);
   assert(b.value === null, "nullable widening");
   const c = new Child<string>();

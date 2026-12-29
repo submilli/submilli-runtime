@@ -123,8 +123,7 @@ function expectMessage(thunk: () => void): string {
   } catch (e: Error) {
     return e.message;
   }
-  assert(false, "expected JSON.parse(... ) as T to throw");
-  return "";
+  throw new Error("expected JSON.parse(... ) as T to throw");
 }
 
 function main(): void {

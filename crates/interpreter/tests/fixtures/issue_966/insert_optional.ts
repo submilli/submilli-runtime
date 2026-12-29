@@ -6,8 +6,8 @@ function main(): void {
   parsed.a = null;
   assert('a' in alias, 'insertion visible through alias');
   const present = 'a' in alias;
-  assert(present === true, 'inserted presence is a canonical boolean');
   assert(present !== false, 'inserted presence differs from false');
+  assert(present === true, 'inserted presence is a canonical boolean');
   assert(JSON.stringify(raw) === '{"a":null}', 'null inserted');
   parsed.a = 'hello';
   assert(alias.a === 'hello', 'overwrite inserted slot');

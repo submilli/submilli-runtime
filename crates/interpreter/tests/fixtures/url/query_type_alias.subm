@@ -6,7 +6,8 @@ function summarise(q: Query): number {
 
 function main(): void {
   const parsed: Query = decodeQuery("a=1&b=2&c=3");
-  assert(parsed.size === 3, "Query annotation accepts decodeQuery result");
+  const decodedSize: number = parsed.size;
+  assert(decodedSize === 3, "Query annotation accepts decodeQuery result");
 
   const n: number = summarise(parsed);
   assert(n === 3, "Query flows through function parameters");

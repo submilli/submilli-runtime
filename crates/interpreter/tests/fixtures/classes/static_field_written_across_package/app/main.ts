@@ -13,7 +13,8 @@ function readTitle(): string {
 function main(): void {
   const before = readLevel();
   assert(before === 1, `expected initial level 1, got ${before}`);
-  assert(SubSettings.level === 1, `expected inherited static level 1, got ${SubSettings.level}`);
+  const inherited: number = SubSettings.level;
+  assert(inherited === 1, `expected inherited static level 1, got ${inherited}`);
   Settings.setNamed("abc");
   assert(Settings.level === 3, `expected level 3, got ${Settings.level}`);
   assert(SubSettings.level === 3, `expected inherited level 3, got ${SubSettings.level}`);

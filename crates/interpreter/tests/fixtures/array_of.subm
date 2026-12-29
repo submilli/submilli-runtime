@@ -1,6 +1,7 @@
 function main(): void {
   const xs = Array.of(1, 2, 3);
-  assert(xs.length === 3 && xs[0] === 1 && xs[2] === 3, "Array.of packs its arguments");
+  const packedLength: number = xs.length;
+  assert(packedLength === 3 && xs[0] === 1 && xs[2] === 3, "Array.of packs its arguments");
 
   const one = Array.of("only");
   assert(one.length === 1 && one[0] === "only", "single element");

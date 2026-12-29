@@ -8,7 +8,8 @@ function unwrap(value: number | boolean | undefined): number | boolean | undefin
 }
 function main(): void {
   assert(render(undefined) === undefined);
-  assert(calls === 0);
+  const skippedCalls: number = calls;
+  assert(skippedCalls === 0);
   assert(render(42) === "2a");
   assert(render(false) === "false");
   assert(render("text") === "text");

@@ -25,7 +25,8 @@ function main(): void {
   r.k += 4;
   assert(r[k]++ === 7, "index postfix result");
   r[k] -= 3;
-  assert(r.k === 5, "updates stored");
+  const stored: number = r.k;
+  assert(stored === 5, "updates stored");
   let receivers = 0;
   let keys = 0;
   const receiver = (): Record<string, number> => { receivers++; return r; };

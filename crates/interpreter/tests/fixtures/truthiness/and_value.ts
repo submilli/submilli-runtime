@@ -3,8 +3,7 @@ interface Box {
 }
 
 function boom(): boolean {
-  assert(false, "rhs must not evaluate when the lhs short-circuits");
-  return true;
+  throw new Error("rhs must not evaluate when the lhs short-circuits");
 }
 
 function main(): void {

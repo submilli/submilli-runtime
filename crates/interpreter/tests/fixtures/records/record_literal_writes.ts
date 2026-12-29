@@ -5,9 +5,11 @@ function main(): void {
   alternatives(false, "y");
   const values: Record<"x" | "y", number> = { x: 1, y: 10 };
   values["x"] = 2;
-  assert(values.x === 2);
+  const written: number = values.x;
+  assert(written === 2);
   values["x"] += 3;
-  assert(values.x === 5);
+  const added: number = values.x;
+  assert(added === 5);
   const before = values["x"]++;
   assert(before === 5 && values.x === 6);
   values["y"]--;

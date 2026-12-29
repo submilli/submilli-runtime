@@ -91,7 +91,8 @@ function main(): void {
   );
   console.log("console.log still writes");
   out.log("console.log through a view still writes");
-  assert(replaced === 0 && tagged.tag === undefined, "console is unchanged");
+  const replacementCalls: number = replaced;
+  assert(replacementCalls === 0 && tagged.tag === undefined, "console is unchanged");
   assert(
     refused(() => Object.assign(console, { log: (...values: unknown[]): void => {} })),
     "Object.assign of an own log onto console",
@@ -138,7 +139,8 @@ function main(): void {
   );
   const countView: CountField = counting;
   countView.count = 2;
-  assert(counting.count === 2, "a write through a view to a subclass's own field");
+  const viewCount: number = counting.count;
+  assert(viewCount === 2, "a write through a view to a subclass's own field");
   Object.assign(counting, { count: 3 });
   assert(counting.count === 3, "a subclass's own field stays writable");
 

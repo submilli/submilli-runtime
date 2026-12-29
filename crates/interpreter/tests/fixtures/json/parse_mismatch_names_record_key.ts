@@ -25,8 +25,7 @@ function expectMessage(thunk: () => void): string {
   } catch (e: Error) {
     return e.message;
   }
-  assert(false, "expected the cast to throw");
-  return "";
+  throw new Error("expected the cast to throw");
 }
 
 function main(): void {

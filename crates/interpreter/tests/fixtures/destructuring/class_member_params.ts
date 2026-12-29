@@ -49,7 +49,8 @@ class GenericChild<T> extends Box<T> {
 
 function main(): void {
   const point = new Point({ a: 1, b: 2 }, [3]);
-  assert(point.n === 1 && point.extra === 10, "constructor patterns");
+  const constructed: number = point.n;
+  assert(constructed === 1 && point.extra === 10, "constructor patterns");
   assert(point.sum({ x: 4 }) === 5, "an instance method pattern");
   assert(Point.product([3, 4]) === 12, "a static method pattern");
   assert(Point.first(["x", "y"]) === "x", "a generic static method pattern");

@@ -6,9 +6,11 @@ function main(): void {
  const b: Base = c;
  const i: Picker = c;
  c.x = null;
- assert(c.n === -1, "imported widened setter");
+ const widened: number = c.n;
+ assert(widened === -1, "imported widened setter");
  c.put(9);
- assert(c.n === 9, "imported mixed parameter");
+ const mixed: number = c.n;
+ assert(mixed === 9, "imported mixed parameter");
  b.put("abc");
  assert(c.n === 3, "imported base call");
  assert(c.pick() === 42, "direct narrow result");

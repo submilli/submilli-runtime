@@ -7,7 +7,8 @@ function main(): void {
   let captured: number;
   captured = 1;
   const change = (): void => { captured = 2; };
-  assert(captured === 1, "capture preserves prior assignment");
+  const before: number = captured;
+  assert(before === 1, "capture preserves prior assignment");
   change();
   assert(captured === 2, "captured writes cannot unassign a local");
   captured++;

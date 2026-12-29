@@ -14,7 +14,8 @@ function main(): void {
   const a: Array<number> = [1, 2, 3];
   assert(a[0] === 1, "index 0");
   assert(a[2] === 3, "index 2");
-  assert(a.length === 3, "length");
+  const initialLength: number = a.length;
+  assert(initialLength === 3, "length");
 
   // method dispatch on the generic spelling
   a.push(4);

@@ -6,16 +6,14 @@ function main(): void {
 
   const f: Stat | undefined = stat("/file.txt");
   if (f === undefined) {
-    assert(false, "stat(file) should not be null");
-    return;
+    throw new Error("stat(file) should not be null");
   }
   assert(f.kind === "file", "file kind");
   assert(f.size === 5, "file size");
 
   const d: Stat | undefined = stat("/dir");
   if (d === undefined) {
-    assert(false, "stat(dir) should not be null");
-    return;
+    throw new Error("stat(dir) should not be null");
   }
   assert(d.kind === "directory", "directory kind");
   assert(d.size === 0, "non-file size is 0");

@@ -1,14 +1,20 @@
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   const s = new Set<string>();
-  assert(s.size === 0, "fresh set is empty");
+  assert(current(s.size) === 0, "fresh set is empty");
 
   s.add("apple");
   s.add("banana");
   s.add("cherry");
-  assert(s.size === 3, "three distinct adds");
+  assert(current(s.size) === 3, "three distinct adds");
 
   s.add("apple");
-  assert(s.size === 3, "duplicate add leaves size unchanged");
+  assert(current(s.size) === 3, "duplicate add leaves size unchanged");
 
   assert(s.has("apple"), "has(apple)");
   assert(s.has("banana"), "has(banana)");
@@ -17,7 +23,7 @@ function main(): void {
 
   const removed: boolean = s.delete("banana");
   assert(removed, "delete returns true");
-  assert(s.size === 2, "size drops to 2");
+  assert(current(s.size) === 2, "size drops to 2");
   assert(!s.has("banana"), "deleted no longer present");
 
   const removedAgain: boolean = s.delete("banana");

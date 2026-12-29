@@ -63,7 +63,9 @@ function readOptional(value: { readonly hi?: number }): number | undefined {
 function reads(): void {
   const getter: HasHi = new Getter();
   const copy = { ...getter };
-  assert(Object.keys(copy).length === 0 && !("hi" in copy) && !Object.hasOwn(copy, "hi"));
+  // The annotation keeps `assert` from narrowing `copy`, whose `hi` is read below.
+  const present: boolean = "hi" in copy;
+  assert(Object.keys(copy).length === 0 && !present && !Object.hasOwn(copy, "hi"));
   assert(JSON.stringify(copy) === "{}");
 
   assertMissing(() => copy.hi, "field");

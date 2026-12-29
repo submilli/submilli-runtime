@@ -28,7 +28,8 @@ function main(): void {
   {
     n = 2;
   }
-  assert(n === 1, "`if` / `else` braces on their own lines");
+  const afterIfElse: number = n;
+  assert(afterIfElse === 1, "`if` / `else` braces on their own lines");
 
   if (n === 9)
   {
