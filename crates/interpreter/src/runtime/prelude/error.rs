@@ -1285,7 +1285,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 extends: Some(crate::ClassExtends::plain(crate::mangle::prelude("Error"))),
                 implements: Vec::new(),
                 doc: doc(
-                    "/** A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match. Check the read where it happens: `r[k] ?? fallback`, `k in r`, or `a.at(i)`. */",
+                    "/** A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match. Check the read where it happens: `r[k] ?? fallback`, `k in r`, or `a.at(i)`. A read of a class getter's property from a spread's copy throws it too: test `\"x\" in copy` first, or set the property after the spread. */",
                 ),
             },
             type_only: false,
@@ -1316,7 +1316,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 extends: Some(crate::ClassExtends::plain(crate::mangle::prelude("Error"))),
                 implements: Vec::new(),
                 doc: doc(
-                    "/** The built-in type-error class (`extends Error`, `name` = `\"TypeError\"`). Thrown by the runtime when a value fails a type-shaped runtime check: a non-null assertion (`x!`) applied to `null` or `undefined`, a runtime-checked `as` cast that doesn't match (including `JSON.parse` result shapes), `TextDecoder.decode` of invalid UTF-8, or an invalid URL. Catch selectively with `catch (e: TypeError)`. */",
+                    "/** The built-in type-error class (`extends Error`, `name` = `\"TypeError\"`). Thrown by the runtime when a value fails a type-shaped runtime check: a non-null assertion (`x!`) applied to `null` or `undefined`, a runtime-checked `as` cast that doesn't match (including `JSON.parse` result shapes), or an invalid URL. Catch selectively with `catch (e: TypeError)`. */",
                 ),
             },
             type_only: false,

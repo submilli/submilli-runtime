@@ -34,11 +34,14 @@ pub struct ValidatorBodies {
     /// Interface identity → (generics, property field map). Method-bearing
     /// interfaces are omitted — they can't be constructed as plain objects, so
     /// the typechecker rejects them as JSON/cast targets before codegen.
-    imported_interfaces: BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    local_interfaces: BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
+    imported_interfaces: BTreeMap<MangledName, InterfaceFields>,
+    local_interfaces: BTreeMap<String, InterfaceFields>,
     /// Codegen's allowance for expanding generic declarations.
     limits: TypeLimits,
 }
+
+/// An interface's type parameters and the fields it declares or inherits.
+type InterfaceFields = (Vec<String>, BTreeMap<String, ObjectField>);
 
 impl ValidatorBodies {
     pub fn collect<'a>(
@@ -101,13 +104,14 @@ impl ValidatorBodies {
                 if !limits.spend_work(1) {
                     return Err(TypeTooLarge::Work);
                 }
-                if let Some(fields) = inherited_fields(
-                    iface,
-                    &local_interfaces,
-                    &imported_interfaces,
-                    &ta.package_name,
-                    &limits,
-                )? {
+                let heritage = Heritage {
+                    local: &local_interfaces,
+                    imported: &imported_interfaces,
+                    aliases: &aliases,
+                    package: &ta.package_name,
+                    limits: &limits,
+                };
+                if let Some(fields) = heritage.inherited_fields(iface)? {
                     ready = Some((name.clone(), iface.generics.to_vec(), fields));
                     break;
                 }
@@ -249,118 +253,134 @@ impl ValidatorBodies {
     }
 }
 
-/// Expand only heritage edges against already flattened contracts. Property
+/// Expands only heritage edges, against already flattened contracts. Property
 /// types stay nominal so recursive fields remain validator back-edges.
-fn inherited_fields(
-    iface: &crate::TypedInterfaceDecl,
-    local: &BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    imported: &BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    package: &str,
-    limits: &TypeLimits,
-) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
-    let mut fields = BTreeMap::new();
-    let mut budget = limits.budget();
-    for base in &iface.extends {
-        let Some(inherited) = base_fields(base, local, imported, package, limits, &mut budget, 1)?
-        else {
-            return Ok(None);
-        };
-        fields.extend(inherited);
-    }
-    // Keep method markers until all overrides have been applied. A derived
-    // property can replace an inherited method (and vice versa).
-    for member in &iface.members {
-        budget.charge(1)?;
-        if let TypedInterfaceMember::Property { ty, .. } = member {
-            budget.charge_copy(ty, 2)?;
-        }
-        let (name, field) = match member {
-            // A signature is no field of the shape.
-            TypedInterfaceMember::CallSignature { .. }
-            | TypedInterfaceMember::ConstructSignature { .. } => continue,
-            TypedInterfaceMember::Method { name, .. } => (name, inherited_method()),
-            TypedInterfaceMember::Property {
-                name,
-                ty,
-                optional,
-                readonly,
-                ..
-            } => (
-                name,
-                ObjectField {
-                    ty: ty.clone(),
-                    optional: *optional,
-                    readonly: *readonly,
-                    method: false,
-                },
-            ),
-        };
-        fields.insert(name.name.clone(), field);
-    }
-    crate::type_size::check(&Type::Object {
-        fields: fields.clone(),
-        index: None,
-        more_indexes: Vec::new(),
-    })?;
-    Ok(Some(fields))
+struct Heritage<'a> {
+    local: &'a BTreeMap<String, InterfaceFields>,
+    imported: &'a BTreeMap<MangledName, InterfaceFields>,
+    aliases: &'a AliasBodies,
+    package: &'a str,
+    limits: &'a TypeLimits,
 }
 
-/// Local references use cached contracts; recursion here follows only the
-/// finite type structure of an intersection, never the inheritance graph.
-#[allow(clippy::too_many_arguments)]
-fn base_fields(
-    ty: &Type,
-    local: &BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    imported: &BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    package: &str,
-    limits: &TypeLimits,
-    budget: &mut crate::type_size::TypeBudget<'_>,
-    depth: u32,
-) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
-    budget.charge_copy(ty, depth)?;
-    match ty.peel() {
-        // Call signatures have no data fields for structural validation.
-        Type::Function { .. } => Ok(Some(BTreeMap::new())),
-        Type::Object { fields, .. } => Ok(Some(fields.clone())),
-        Type::InterfaceRef {
-            package: owner,
-            mangled,
-            name,
-            args,
-        } => {
-            let contract = imported.get(mangled).or_else(|| {
-                (owner.as_str() == package)
-                    .then(|| local.get(name))
-                    .flatten()
-            });
-            let Some((generics, fields)) = contract else {
+impl Heritage<'_> {
+    /// `None` while a base is not flattened yet, and for a base that never is:
+    /// an alias without a body, or a type an interface can't extend.
+    fn inherited_fields(
+        &self,
+        iface: &crate::TypedInterfaceDecl,
+    ) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+        let mut fields = BTreeMap::new();
+        let mut budget = self.limits.budget();
+        for base in &iface.extends {
+            let Some(inherited) = self.base_fields(base, &mut budget, 1)? else {
                 return Ok(None);
             };
-            let body = TypeParamSubstitution::instantiation(generics, args).apply(
-                &Type::Object {
-                    fields: fields.clone(),
-                    index: None,
-                    more_indexes: Vec::new(),
-                },
-                limits,
-            )?;
-            base_fields(&body, local, imported, package, limits, budget, depth + 1)
+            fields.extend(inherited);
         }
-        Type::Intersection(bases) => {
-            let mut fields = BTreeMap::new();
-            for base in bases {
-                let Some(other) =
-                    base_fields(base, local, imported, package, limits, budget, depth + 1)?
-                else {
+        // Keep method markers until all overrides have been applied. A derived
+        // property can replace an inherited method (and vice versa).
+        for member in &iface.members {
+            budget.charge(1)?;
+            if let TypedInterfaceMember::Property { ty, .. } = member {
+                budget.charge_copy(ty, 2)?;
+            }
+            let (name, field) = match member {
+                // A signature is no field of the shape.
+                TypedInterfaceMember::CallSignature { .. }
+                | TypedInterfaceMember::ConstructSignature { .. } => continue,
+                TypedInterfaceMember::Method { name, .. } => (name, inherited_method()),
+                TypedInterfaceMember::Property {
+                    name,
+                    ty,
+                    optional,
+                    readonly,
+                    ..
+                } => (
+                    name,
+                    ObjectField {
+                        ty: ty.clone(),
+                        optional: *optional,
+                        readonly: *readonly,
+                        method: false,
+                    },
+                ),
+            };
+            fields.insert(name.name.clone(), field);
+        }
+        crate::type_size::check(&Type::Object {
+            fields: fields.clone(),
+            index: None,
+            more_indexes: Vec::new(),
+        })?;
+        Ok(Some(fields))
+    }
+
+    /// References to interfaces use cached contracts, so recursion here follows
+    /// alias bodies and intersections, never the inheritance graph.
+    fn base_fields(
+        &self,
+        ty: &Type,
+        budget: &mut crate::type_size::TypeBudget<'_>,
+        depth: u32,
+    ) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+        budget.charge_copy(ty, depth)?;
+        match ty.peel() {
+            // Call signatures have no data fields for structural validation.
+            Type::Function { .. } => Ok(Some(BTreeMap::new())),
+            Type::Object { fields, .. } => Ok(Some(fields.clone())),
+            Type::ClassRef { .. } | Type::Array(_) | Type::Tuple(_) | Type::Uint8Array => Ok(Some(
+                BTreeMap::from([(BUILT_IN_OR_CLASS_BASE.to_owned(), inherited_method())]),
+            )),
+            Type::AliasRef { .. } => {
+                let Some(body) = self.aliases.resolve(ty, self.limits)? else {
                     return Ok(None);
                 };
-                intersect_fields(&mut fields, other, budget, depth + 1)?;
+                self.base_fields(&body, budget, depth + 1)
             }
-            Ok(Some(fields))
+            Type::InterfaceRef {
+                package: owner,
+                mangled,
+                name,
+                args,
+            } => {
+                let contract = self.imported.get(mangled).or_else(|| {
+                    (owner.as_str() == self.package)
+                        .then(|| self.local.get(name))
+                        .flatten()
+                });
+                let Some((generics, fields)) = contract else {
+                    return Ok(None);
+                };
+                let body = TypeParamSubstitution::instantiation(generics, args).apply(
+                    &Type::Object {
+                        fields: fields.clone(),
+                        index: None,
+                        more_indexes: Vec::new(),
+                    },
+                    self.limits,
+                )?;
+                self.base_fields(&body, budget, depth + 1)
+            }
+            Type::Intersection(bases) => {
+                let mut fields = BTreeMap::new();
+                for base in bases {
+                    let Some(other) = self.base_fields(base, budget, depth + 1)? else {
+                        return Ok(None);
+                    };
+                    intersect_fields(&mut fields, other, budget, depth + 1)?;
+                }
+                Ok(Some(fields))
+            }
+            _ => Ok(None),
         }
-        _ => Ok(None),
     }
 }
+
+/// The method marker of an interface that extends a class or an array. A value
+/// of it is no plain object, whatever members the interface declares over the
+/// base's. The `\0` keeps it apart from the names those members have.
+const BUILT_IN_OR_CLASS_BASE: &str = "\0base";
 
 fn intersect_fields(
     fields: &mut BTreeMap<String, ObjectField>,

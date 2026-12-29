@@ -1675,8 +1675,27 @@ export function readTextFile(repository: RepositoryRef, path: string, options: F
         sha: file.sha,
         size: file.size,
         htmlUrl: file.htmlUrl,
-        text: new TextDecoder().decode(file.bytes),
+        text: strictUtf8(path, file.bytes),
     };
+}
+
+const COMPARED_BYTES: number = 65536;
+
+// `TextDecoder` replaces invalid bytes with U+FFFD, which a caller could write back over the file.
+function strictUtf8(path: string, bytes: Uint8Array): string {
+    const text = new TextDecoder().decode(bytes);
+    if (!text.includes("\uFFFD")) return text;
+    // The file may hold a real U+FFFD: valid UTF-8 encodes back to the same bytes, after the byte
+    // order mark `TextDecoder` drops. Comparing in parts keeps a large file within the memory limit.
+    const encoded = new TextEncoder().encode(text);
+    const start = bytes.length - encoded.length;
+    let isSame = start === 0 || start === 3;
+    for (let at = 0; isSame && at < encoded.length; at += COMPARED_BYTES) {
+        const part = encoded.slice(at, at + COMPARED_BYTES).toBase64();
+        isSame = part === bytes.slice(start + at, start + at + COMPARED_BYTES).toBase64();
+    }
+    if (isSame) return text;
+    throw new TypeError(`${path} is not valid UTF-8; read it with readFile`);
 }
 
 /** List direct entries in a repository directory.

@@ -74,11 +74,25 @@ pub const PROTOCOL_MARKER: i32 = -3;
 /// growth. Matches no property lookup.
 pub const SPARE_SLOT_MARKER: i32 = -4;
 
-// The values of a marked name's privacy flag ([`Privacy`]), which the runtime
-// reads too.
+// The values of a marked name's privacy flag ([`Privacy`], and [`PROMISED`]),
+// which the runtime reads too.
 pub const PUBLIC: i32 = 0;
 pub const PRIVATE: i32 = 1;
 pub const INTERNAL: i32 = 2;
+/// A public property that a spread's type promises and its copy lacks, such as
+/// one the operand has as a class getter: JavaScript copies no prototype
+/// member. The slot stays absent: a write adds the property after the others, as
+/// in JavaScript. Reading it where the type has no `undefined` throws
+/// `MissingValueError`. It is no presence flag, so every reader of those sees
+/// an absent slot.
+pub const PROMISED: i32 = 3;
+
+/// The `ObjectConstructor` helper that reads a property, `undefined` when the
+/// object has none.
+pub const GET_FIELD: &str = "#getField";
+/// The `ObjectConstructor` helper that reads a property as [`GET_FIELD`] does,
+/// but throws `MissingValueError` for a [`PROMISED`] one.
+pub const GET_REQUIRED_FIELD: &str = "#getRequiredField";
 
 pub fn declare_optional_name_type(
     types: &mut wasm_encoder::TypeSection,
@@ -283,13 +297,15 @@ pub(crate) fn emit_name_flag(
     emit_marked_name_field(emitter, ctx, 3, 1)
 }
 
-/// Push whether the name on the stack is a built-in class's internal slot.
-pub(crate) fn emit_name_is_internal(
+/// Push whether the name on the stack has the privacy flag `privacy`
+/// ([`INTERNAL`], [`PROMISED`]).
+pub(crate) fn emit_name_has_privacy(
     emitter: &mut super::function_emitter::FunctionEmitter,
     ctx: &super::CodegenCtx,
+    privacy: i32,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     emit_marked_name_field(emitter, ctx, 4, PUBLIC)?;
-    emitter.instruction(Instruction::I32Const(INTERNAL));
+    emitter.instruction(Instruction::I32Const(privacy));
     emitter.instruction(Instruction::I32Eq);
     Ok(())
 }

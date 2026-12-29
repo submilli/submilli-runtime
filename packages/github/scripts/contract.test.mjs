@@ -311,3 +311,27 @@ for (const [method, capability, suffix, key] of [
         }
     });
 }
+
+test('readTextFile refuses invalid UTF-8 instead of returning replacement characters', () => {
+    // Node 24 has these only behind `--js-base-64`.
+    Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, 'base64'));
+    Uint8Array.prototype.toBase64 ??= function () { return Buffer.from(this).toString('base64'); };
+    const read = (bytes) => {
+        host.reset();
+        host.response(() => ({ data: { type: 'file', path: 'a.txt', sha: 'sha', size: bytes.length, encoding: 'base64', content: Buffer.from(bytes).toString('base64') } }));
+        return github.readTextFile(repo, 'a.txt', options()).text;
+    };
+    const real = [0xef, 0xbf, 0xbd];
+    const mark = [0xef, 0xbb, 0xbf];
+    assert.equal(read([0x68, 0x69]), 'hi');
+    assert.equal(read([...mark, 0x68, 0x69]), 'hi');
+    assert.equal(read([0x68, ...real]), 'h\uFFFD');
+    assert.equal(read([...mark, ...real]), '\uFFFD');
+    const long = Array(70000).fill(0x68);
+    assert.equal(read([...long, ...real]).length, 70001);
+    for (const bytes of [[0x68, 0xff], [0xe2, 0x82], [...real, 0x80], [...mark, 0xff],
+        // Three invalid bytes become the three bytes of one U+FFFD.
+        [0xf0, 0x9f, 0x98], [...mark, 0xf0, 0x9f, 0x98], [...long, 0xf0, 0x9f, 0x98]]) {
+        assert.throws(() => read(bytes), /a\.txt is not valid UTF-8; read it with readFile/);
+    }
+});

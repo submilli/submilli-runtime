@@ -19,4 +19,26 @@ function main(): void {
   assert(dec.decode(eacute) === "é", "é round-trips");
   assert(dec.decode(euro) === "€", "€ round-trips");
   assert(dec.decode(grin) === "😀", "😀 round-trips");
+
+  // Expected units are Node 24's: one U+FFFD for each maximal invalid subpart.
+  assert(units([0x68, 0xff, 0x69, 0xe2, 0x82]) === "68 fffd 69 fffd", "stray and truncated");
+  assert(units([0x80]) === "fffd", "lone continuation byte");
+  assert(units([0xc0, 0xaf]) === "fffd fffd", "overlong two-byte form");
+  assert(units([0xe0, 0x80, 0xaf]) === "fffd fffd fffd", "overlong three-byte form");
+  assert(units([0xed, 0xa0, 0x80]) === "fffd fffd fffd", "encoded surrogate");
+  assert(units([0xf4, 0x90, 0x80, 0x80]) === "fffd fffd fffd fffd", "past U+10FFFF");
+  assert(units([0xf0, 0x9f, 0x98]) === "fffd", "truncated four-byte form");
+  assert(units([0xf0, 0x9f, 0x41]) === "fffd 41", "resumes at the next valid byte");
+  assert(units([0xef, 0xbf, 0xbd]) === "fffd", "a real U+FFFD");
+  assert(units([]) === "", "empty");
+
+  assert(units([0xef, 0xbb, 0xbf, 0x61]) === "61", "a leading byte order mark is dropped");
+  assert(units([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]) === "feff", "only the first one");
+  assert(units([0x61, 0xef, 0xbb, 0xbf]) === "61 feff", "only at the start");
+  assert(units([0xef, 0xbb]) === "fffd", "a truncated mark is invalid");
+}
+
+function units(bytes: number[]): string {
+  const text = new TextDecoder().decode(new Uint8Array(bytes));
+  return text.split("").map((unit) => unit.charCodeAt(0).toString(16)).join(" ");
 }

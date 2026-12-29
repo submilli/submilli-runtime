@@ -205,6 +205,7 @@ for (const word of words) {
 | Return types | Declared on functions and methods; arrow functions infer them |
 | `items[i]` | An out-of-range read is missing, as a record key is: checked where you read it (`items[i] ?? d`) it is `undefined`, and otherwise it throws `MissingValueError`. An out-of-range write throws `RangeError`. `items.at(i)` returns `undefined`. `push` appends |
 | `text[i]` | Reads one UTF-16 code unit as a string. Out of range it is missing, as `items[i]` is. `text.charAt(i)` returns `""` |
+| `{ ...value }` | When `value` holds a class instance, copies the instance's own fields, not its getters, as in JavaScript. TypeScript's type may still promise a getter's property. Unless that type includes `undefined`, any read of it from the copy throws `MissingValueError`, even `copy.x ?? d`: test `"x" in copy` first, or set it after the spread |
 | `let x: T;` | Needs an initializer unless `T` includes `undefined` |
 | Runtime APIs | The standard library and Submilli Packages, in place of Node.js APIs, browser globals, and npm |
 | Dates and times | `Temporal`, in place of `Date` |

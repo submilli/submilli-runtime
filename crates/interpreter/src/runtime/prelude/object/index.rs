@@ -4,8 +4,8 @@
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Rooted, StructRef, Val};
 
 use super::{
-    field_array, field_is_internal, field_is_present, field_is_private, is_accessor_slot,
-    is_method_slot, is_protocol_slot,
+    field_array, field_is_internal, field_is_present, field_is_private, field_is_promised,
+    is_accessor_slot, is_method_slot, is_protocol_slot,
 };
 use crate::runtime::host::fatal_host_error;
 use crate::runtime::prelude::vtable::{fnv_hash_units, read_string_units, string_hash};
@@ -34,6 +34,7 @@ enum ProbeMode {
     DataOrPrototype,
     Accessor,
     OwnData,
+    WritableData,
 }
 
 pub(super) fn lookup(
@@ -60,6 +61,17 @@ pub(super) fn lookup_own_data(
     public_only: bool,
 ) -> wasmtime::Result<Option<(u32, bool)>> {
     probe_slot(caller, object, key, ProbeMode::OwnData, public_only)
+}
+
+/// [`lookup_own_data`] for a write, which fills an absent slot but not a
+/// promised one.
+pub(super) fn lookup_writable_data(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Rooted<StructRef>,
+    key: &[u16],
+    public_only: bool,
+) -> wasmtime::Result<Option<(u32, bool)>> {
+    probe_slot(caller, object, key, ProbeMode::WritableData, public_only)
 }
 
 fn probe_slot(
@@ -97,7 +109,9 @@ fn probe_slot(
                 ProbeMode::DataOrPrototype => fallback_prototype
                     .map(|slot| (slot, true))
                     .or_else(|| fallback_absent.map(|slot| (slot, false))),
-                ProbeMode::OwnData => fallback_absent.map(|slot| (slot, false)),
+                ProbeMode::OwnData | ProbeMode::WritableData => {
+                    fallback_absent.map(|slot| (slot, false))
+                }
                 ProbeMode::Accessor => None,
             });
         }
@@ -106,7 +120,7 @@ fn probe_slot(
         let kind_matches = match mode {
             ProbeMode::Accessor => is_accessor_slot(caller, &name)?,
             ProbeMode::DataOrPrototype => !is_accessor_slot(caller, &name)?,
-            ProbeMode::OwnData => {
+            ProbeMode::OwnData | ProbeMode::WritableData => {
                 !is_accessor_slot(caller, &name)?
                     && !is_method_slot(caller, &name)?
                     && !is_protocol_slot(caller, &name)?
@@ -136,7 +150,10 @@ fn probe_slot(
                     if field_is_present(caller, &name, &value)? {
                         return Ok(Some((slot, true)));
                     }
-                    if fallback_absent.is_none() {
+                    if fallback_absent.is_none()
+                        && !(matches!(mode, ProbeMode::WritableData)
+                            && field_is_promised(caller, &name)?)
+                    {
                         fallback_absent = Some(slot);
                     }
                 }

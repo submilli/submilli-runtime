@@ -17,10 +17,14 @@ use wasmtime::{
 
 pub(super) type Parameters = Vec<crate::codegen::call_arguments::CallParam>;
 
+/// The parsed metadata of every function the run called dynamically. A program
+/// has a fixed number of metadata texts, but wraps each closure it creates, and
+/// each instance's methods, in a new struct. Wrappers of one text share its parse.
 #[derive(Default)]
 pub(crate) struct ParameterCache {
     next: i64,
     entries: HashMap<i64, Arc<CachedParameters>>,
+    ids: HashMap<String, i64>,
 }
 
 pub(crate) struct CachedParameters {
@@ -141,14 +145,7 @@ pub(crate) fn metadata(
         return Err(host::fatal_host_error("Invalid call metadata cache ID"));
     };
     if id != 0 {
-        return caller
-            .data()
-            .parameter_cache
-            .entries
-            .get(&id)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| host::fatal_host_error("Missing cached call metadata"));
+        return cached_parameters(caller, id).map(Some);
     }
     let encoded = object.field(&mut *caller, 1)?;
     let string = super::iterator::as_struct(caller, &encoded, "call parameters")
@@ -171,6 +168,10 @@ pub(crate) fn metadata(
         bytes,
     };
     let encoded = host::read_string_arg(caller, &encoded, "call parameters")?;
+    if let Some(&id) = caller.data().parameter_cache.ids.get(&encoded) {
+        object.set_field(&mut *caller, 2, Val::I64(id))?;
+        return cached_parameters(caller, id).map(Some);
+    }
     fuel::charge(&mut *caller, fuel::PARSE, units)?;
     let parameters: Parameters = serde_json::from_str(&encoded).map_err(host::fatal_host_error)?;
     let cached = Arc::new(CachedParameters {
@@ -186,11 +187,26 @@ pub(crate) fn metadata(
         .entries
         .try_reserve(1)
         .map_err(host::fatal_host_error)?;
+    cache.ids.try_reserve(1).map_err(host::fatal_host_error)?;
     object.set_field(&mut *caller, 2, Val::I64(id))?;
     let cache = &mut caller.data_mut().parameter_cache;
     cache.next = id;
     cache.entries.insert(id, Arc::clone(&cached));
+    cache.ids.insert(encoded, id);
     Ok(Some(cached))
+}
+
+fn cached_parameters(
+    caller: &Caller<'_, StoreData>,
+    id: i64,
+) -> wasmtime::Result<Arc<CachedParameters>> {
+    caller
+        .data()
+        .parameter_cache
+        .entries
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| host::fatal_host_error("Missing cached call metadata"))
 }
 
 pub(super) fn bind(
@@ -351,6 +367,57 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(result[0], Val::AnyRef(None)));
+    }
+
+    /// Each instance of a class wraps its methods anew, with the class's one
+    /// metadata text.
+    #[tokio::test]
+    async fn wrappers_with_one_metadata_text_share_its_parse() {
+        let config = RuntimeConfig::default();
+        let engine = config.engine().unwrap();
+        let mut store = config
+            .store_async(&engine, StoreData::with_vfs("test-run".into(), Vfs::none()))
+            .unwrap();
+        let mut linker = Linker::new(&engine);
+        install_runtime_async(&mut linker, &mut store)
+            .await
+            .unwrap();
+        let probe = Func::new(
+            &mut store,
+            FuncType::new(&engine, [], []),
+            |mut caller, _, _| {
+                let parameters = |default: &str| {
+                    vec![crate::codegen::call_arguments::CallParam {
+                        default: Some(DefaultValue::String(default.into())),
+                        rest: false,
+                        accepts_undefined: false,
+                    }]
+                };
+                let wrap = |caller: &mut Caller<'_, StoreData>, default: &str| {
+                    with_metadata(caller, Val::null_any_ref(), &parameters(default))
+                };
+                let attached = caller.data().tenant_limits.host_attached_counter();
+                let first = wrap(&mut caller, "a")?;
+                let parsed = metadata(&mut caller, &first)?.unwrap();
+                let charged = attached.load(Ordering::Relaxed);
+                for _ in 0..100 {
+                    let next = wrap(&mut caller, "a")?;
+                    for _ in 0..2 {
+                        let shared = metadata(&mut caller, &next)?.unwrap();
+                        assert!(Arc::ptr_eq(&parsed, &shared));
+                    }
+                }
+                assert_eq!(caller.data().parameter_cache.entries.len(), 1);
+                assert_eq!(attached.load(Ordering::Relaxed), charged);
+
+                let other = wrap(&mut caller, "b")?;
+                let other = metadata(&mut caller, &other)?.unwrap();
+                assert!(!Arc::ptr_eq(&parsed, &other));
+                assert_eq!(caller.data().parameter_cache.entries.len(), 2);
+                Ok(())
+            },
+        );
+        probe.call_async(&mut store, &[], &mut []).await.unwrap();
     }
 
     #[tokio::test]

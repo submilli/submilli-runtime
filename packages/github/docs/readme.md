@@ -52,7 +52,7 @@ internally; never pass tokens as function arguments.
 - `readFile` returns bytes.
 <!-- submilli:endif -->
 <!-- submilli:if capability="github.com/contents.readTextFile" -->
-- `readTextFile` requires valid UTF-8.
+- `readTextFile` requires valid UTF-8 and drops a leading byte order mark.
 <!-- submilli:endif -->
 <!-- submilli:if any="github.com/contents.readFile github.com/contents.readTextFile" -->
 - File reads are capped at 10 MiB.

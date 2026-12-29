@@ -62,21 +62,34 @@ impl IndexAccess {
     }
 }
 
+/// The message for a read of a property that a spread's type has and the copy
+/// lacks.
+pub(crate) fn missing_property_message(key: &str) -> String {
+    let key = quoted_key(key);
+    format!(
+        "property {key} is missing: this object is a spread's copy, and a spread copies only own enumerable properties, so no getter of a class; set {key} after the spread"
+    )
+}
+
 /// The message for a read of `key` that `receiver` (a source label, possibly
 /// empty) has no entry for.
 pub(crate) fn missing_key_message(key: &str, receiver: &str) -> String {
-    // A long key is cut, so the message stays readable.
-    let key = if key.chars().count() > 64 {
-        format!("{:?}…", key.chars().take(64).collect::<String>())
-    } else {
-        format!("{key:?}")
-    };
+    let key = quoted_key(key);
     if receiver.is_empty() {
         format!("key {key} is missing; use `?? …` at the read, or check with `in` first")
     } else {
         format!(
             "key {key} is missing from `{receiver}`; use `{receiver}[key] ?? …` or check `key in {receiver}` first"
         )
+    }
+}
+
+/// `key` in quotes. A long key is cut, so the message stays readable.
+fn quoted_key(key: &str) -> String {
+    if key.chars().count() > 64 {
+        format!("{:?}…", key.chars().take(64).collect::<String>())
+    } else {
+        format!("{key:?}")
     }
 }
 

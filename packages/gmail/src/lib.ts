@@ -1172,7 +1172,13 @@ function decodeEncodedWord(encoded: string, isBase64: boolean): string | null {
     if (!isBase64 && !VALID_Q_ENCODING.test(encoded)) return null;
     try {
         if (isBase64) {
-            return new TextDecoder().decode(Uint8Array.fromBase64(encoded));
+            const bytes = Uint8Array.fromBase64(encoded);
+            const text = new TextDecoder().decode(bytes);
+            // `TextDecoder` replaces invalid bytes, so only valid UTF-8 encodes back to the
+            // same bytes, apart from the byte order mark it drops, "77u/" in base64.
+            const source = bytes.toBase64();
+            const decoded = new TextEncoder().encode(text).toBase64();
+            return source === decoded || source === "77u/" + decoded ? text : null;
         }
         // Escape literal `%` before converting Q-encoding `=` escapes so `decodeComponent` keeps `%` intact.
         return decodeComponent(encoded.replaceAll("%", "%25").replaceAll("_", " ").replaceAll("=", "%"));

@@ -679,9 +679,14 @@ pub(crate) fn field_is_internal(
     Ok(name_privacy(caller, name)? == crate::codegen::field_names::INTERNAL)
 }
 
-/// A field name's privacy flag (`codegen::field_names::Privacy`). Only marked
-/// names carry one; an unmarked name, as most host-created names are, is a
-/// public data property.
+/// A property a spread's type promises and its copy lacks.
+fn field_is_promised(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<bool> {
+    Ok(name_privacy(caller, name)? == crate::codegen::field_names::PROMISED)
+}
+
+/// A field name's privacy flag (`codegen::field_names::Privacy`), or
+/// `field_names::PROMISED`. Only marked names carry one; an unmarked name, as
+/// most host-created names are, is a public data property.
 fn name_privacy(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<i32> {
     let name = as_struct(caller, name, "field name")?;
     if name.ty(&*caller)?.fields().count() < 5 {
@@ -695,6 +700,11 @@ fn name_privacy(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Res
 
 /// Copy present own fields while preserving UTF-16 names and boxed values.
 /// Each call snapshots its source before the next literal member is evaluated.
+///
+/// JavaScript copies no accessor of a class, and neither does this. A literal's
+/// type may still promise the accessor's property, so no operand's method fills
+/// it, and the copy keeps it as a promised slot. The last merge of a literal
+/// without computed keys has a `shape`, and keeps only the names in it.
 fn spread(
     caller: &mut Caller<'_, StoreData>,
     target: &Val,
@@ -710,6 +720,8 @@ fn spread(
     let mut method_entries: Vec<MethodEntry> = Vec::new();
     let mut method_index: std::collections::HashMap<Vec<u16>, usize> =
         std::collections::HashMap::new();
+    // The properties the operands' types promise, that a copy doesn't get.
+    let mut promised: std::collections::BTreeSet<Vec<u16>> = std::collections::BTreeSet::new();
     let mut has_integer = false;
     if let Some((mask_names, _)) = shape_arrays(caller, mask)? {
         let mask_len = mask_names.len(&mut *caller)?;
@@ -747,6 +759,15 @@ fn spread(
                     value,
                 )?;
             }
+            // `length` isn't enumerable, so the copy lacks it too.
+            let length: Vec<u16> = "length".encode_utf16().collect();
+            if !(source_index == 1 && omitted.contains(&length)) {
+                host_memory.grow(
+                    &caller.data().tenant_limits,
+                    spread_key_map_bytes(length.len())?,
+                )?;
+                promised.insert(length);
+            }
             continue;
         }
         let Some((names, values)) = shape_arrays(caller, object)? else {
@@ -764,10 +785,19 @@ fn spread(
             }
             let name = names.get(&mut *caller, index)?;
             let value = values.get(&mut *caller, index)?;
-            if !field_is_present(caller, &name, &value)?
-                || is_accessor_slot(caller, &name)?
-                || field_is_internal(caller, &name)?
-            {
+            if field_is_internal(caller, &name)? {
+                continue;
+            }
+            if is_accessor_slot(caller, &name)? || !field_is_present(caller, &name, &value)? {
+                if let Some(units) = promised_property(caller, &name)?
+                    && !(source_index == 1 && omitted.contains(&units))
+                {
+                    host_memory.grow(
+                        &caller.data().tenant_limits,
+                        spread_key_map_bytes(units.len())?,
+                    )?;
+                    promised.insert(units);
+                }
                 continue;
             }
             let units = read_string_units(caller, &name, FIELD_NAME)?;
@@ -840,6 +870,7 @@ fn spread(
     let out_bound = own_entries
         .len()
         .checked_add(method_entries.len())
+        .and_then(|n| n.checked_add(promised.len()))
         .and_then(|n| n.checked_add(shape_count))
         .ok_or_else(|| crate::runtime::host::fatal_host_error("spread output count overflow"))?;
     let out_bytes = out_bound
@@ -858,8 +889,9 @@ fn spread(
         names_vec.push(entry.name);
         values_vec.push(entry.value);
     }
+    method_index.retain(|units, _| !promised.contains(units));
     for entry in method_entries {
-        if !own_index.contains_key(&entry.units) {
+        if !own_index.contains_key(&entry.units) && method_index.contains_key(&entry.units) {
             names_vec.push(entry.name);
             values_vec.push(entry.value);
         }
@@ -877,6 +909,17 @@ fn spread(
                 names_vec.push(copy_field_name(caller, name, false)?);
                 values_vec.push(super::undefined::value(caller)?);
                 own_index.insert(units, names_vec.len() - 1);
+            }
+        }
+    } else {
+        // No shape names these, so they stay for a later merge or read.
+        for units in promised {
+            if !own_index.contains_key(&units) {
+                let name =
+                    crate::runtime::host::write_submilli_string_struct_units(caller, &units)?;
+                let name = Val::AnyRef(Some(name.to_anyref()));
+                names_vec.push(promised_field_name(caller, &name)?);
+                values_vec.push(super::undefined::value(caller)?);
             }
         }
     }
@@ -902,6 +945,30 @@ fn spread(
         ],
     )?;
     Ok(Val::AnyRef(Some(object.to_anyref())))
+}
+
+/// The property that an operand's accessor slot or absent slot `name` stands
+/// for, when the operand's type may promise it: not a private accessor's, nor
+/// an optional field's.
+fn promised_property(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+) -> wasmtime::Result<Option<Vec<u16>>> {
+    let is_accessor = is_accessor_slot(caller, name)?;
+    let is_promised = if is_accessor {
+        !field_is_private(caller, name)?
+    } else {
+        field_is_promised(caller, name)?
+    };
+    if !is_promised {
+        return Ok(None);
+    }
+    let units = read_string_units(caller, name, FIELD_NAME)?;
+    Ok(if is_accessor {
+        dynamic::accessor_property(&units).map(<[u16]>::to_vec)
+    } else {
+        Some(units)
+    })
 }
 
 struct OwnEntry {
@@ -1046,9 +1113,10 @@ fn copy_field_name(
         return if present {
             Ok(name)
         } else {
-            // A required source field may have been deleted through an alias.
-            // The destination's static layout must not recreate that property.
-            optional_field_name(caller, &name, false)
+            // A required source field may be a class's getter, or deleted
+            // through an alias. The destination's static layout must not
+            // recreate that property, and its type still promises it.
+            promised_field_name(caller, &name)
         };
     }
     let ty = if present {
@@ -1369,6 +1437,21 @@ pub(crate) fn optional_field_name(
     name: &Val,
     present: bool,
 ) -> wasmtime::Result<Val> {
+    marked_field_name(caller, name, present, crate::codegen::field_names::PUBLIC)
+}
+
+/// The name of an absent property that the object's type promises.
+fn promised_field_name(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<Val> {
+    marked_field_name(caller, name, false, crate::codegen::field_names::PROMISED)
+}
+
+/// `name`'s text with its presence flag and the privacy flag `privacy`.
+fn marked_field_name(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+    present: bool,
+    privacy: i32,
+) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let ty = optional_field_name_type(caller.engine(), &intr)?;
     let name = as_struct(caller, name, "optional field name")?;
@@ -1377,7 +1460,7 @@ pub(crate) fn optional_field_name(
         name.field(&mut *caller, 1)?,
         name.field(&mut *caller, 2)?,
         Val::I32(i32::from(present)),
-        Val::I32(0),
+        Val::I32(privacy),
     ];
     let pre = StructRefPre::new(&mut *caller, ty);
     Ok(Val::AnyRef(Some(

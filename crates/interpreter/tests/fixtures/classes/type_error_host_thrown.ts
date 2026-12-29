@@ -1,6 +1,6 @@
 // Host- and codegen-thrown TypeErrors: a runtime-checked cast mismatch
-// (including JSON.parse<T> shapes) and a fatal TextDecoder.decode both land
-// in a `catch (e: TypeError)` arm.
+// (including JSON.parse<T> shapes) and a host function's own TypeError both
+// land in a `catch (e: TypeError)` arm.
 function main(): void {
   // JSON.parse returns unknown; the `as` validator throws TypeError on mismatch.
   let cast = "";
@@ -25,16 +25,16 @@ function main(): void {
   }
   assert(viaBase === "TypeError", "TypeError caught as Error keeps its name");
 
-  // Invalid UTF-8 input makes TextDecoder.decode throw a TypeError.
-  const bad = new Uint8Array([255]);
-  let decoded = "";
+  // `Object.keys(undefined)` throws a TypeError in the host.
+  const nothing: unknown = undefined;
+  let host = "";
   try {
-    decoded = new TextDecoder().decode(bad);
-    assert(false, "invalid UTF-8 should have thrown");
+    Object.keys(nothing);
+    assert(false, "Object.keys(undefined) should have thrown");
   } catch (e: TypeError) {
-    decoded = e.name;
+    host = e.name;
   }
-  assert(decoded === "TypeError", "fatal decode is TypeError");
+  assert(host === "TypeError", "the host's error is a TypeError");
 
   // A RangeError does not enter the TypeError arm.
   let arm = "";

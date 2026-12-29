@@ -12,7 +12,7 @@ use wasmtime::{FuncType, HeapType, Linker, RefType, Store, Val, ValType};
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::host::{
-    read_string_arg, read_uint8_array_arg, register_host_fn, write_submilli_string_struct,
+    read_string_arg, read_uint8_array_arg, register_host_fn, write_submilli_string_struct_units,
     write_submilli_uint8array_struct,
 };
 use crate::runtime::host_class::{self, HostClass, HostClassSpec, SlotDecl};
@@ -66,7 +66,7 @@ impl Codec {
                 "/** Construct a new `TextEncoder` instance. v1 takes no options (UTF-8 only). */"
             }
             Self::Decoder => {
-                "/** Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; throws on invalid bytes). */"
+                "/** Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; invalid bytes decode as U+FFFD). */"
             }
         }
     }
@@ -88,7 +88,7 @@ impl Codec {
                 method(
                     vec![crate::Param::new("bytes", Type::Uint8Array)],
                     Type::String,
-                    "/**\n * Decode `bytes` as UTF-8 into a UTF-16 string. Throws a catchable `TypeError` on invalid UTF-8.\n * @param bytes The bytes to decode.\n */",
+                    "/**\n * Decode `bytes` as UTF-8 into a UTF-16 string. Each invalid sequence becomes U+FFFD, and a leading byte order mark is dropped.\n * @param bytes The bytes to decode.\n */",
                 ),
                 "/** Decodes UTF-8 byte arrays into UTF-16 strings. Mirrors the WHATWG Encoding Standard `TextDecoder`. UTF-8 only in v1: `new TextDecoder()` takes no `encoding` or options. */",
             ),
@@ -149,13 +149,9 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         |caller, params, results| {
             let bytes = read_uint8_array_arg(caller, abi_arg(params, 1)?, "TextDecoder#decode")?;
             fuel::charge(&mut *caller, fuel::SCAN, bytes.len() as u64)?;
-            let s = std::str::from_utf8(&bytes).map_err(|e| {
-                crate::runtime::host::type_error(format!(
-                    "TextDecoder.decode: invalid UTF-8 at byte {}: {e}",
-                    e.valid_up_to(),
-                ))
-            })?;
-            let st = write_submilli_string_struct(caller, s)?;
+            let units =
+                super::decode_utf8(&bytes).map_err(crate::runtime::host::fatal_host_error)?;
+            let st = write_submilli_string_struct_units(caller, &units)?;
             *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
             Ok(())
         },
