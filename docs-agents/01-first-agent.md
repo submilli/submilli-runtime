@@ -13,7 +13,7 @@ You will build `billing-helper`, a chat agent that totals invoice charges and su
 
 ## Get access and sign in
 
-You need a hosted workspace. If your team doesn’t have one, [request a workspace](https://submilli.ai/contact/). The free-to-try plan includes 100 trillion CPU operations and requires a credit card up front. To start free without an account, self-host open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0) instead.
+You need a hosted workspace. If your team doesn’t have one, [request a workspace](https://submilli.ai/contact/). The free-to-try plan includes 100 trillion CPU operations. To start free without an account, self-host open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0) instead.
 
 1. Open the workspace link in your invitation. It looks like `https://agents.submilli.ai/w/<workspace>/`.
 2. Select **Sign in with Google** or **Sign in with Microsoft** if your workspace offers it.

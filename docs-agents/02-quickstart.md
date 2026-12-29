@@ -19,7 +19,7 @@ You need three things:
 - Access to **Submilli assistant** in `system-assistant`.
 - The [Space admin role](/docs/agents/reference/resources/#roles) in a [Space](/docs/agents/reference/concepts/#spaces-and-declarative-yaml) that has a model.
 
-New to Submilli? The free-to-try plan includes 100 trillion CPU operations and requires a credit card up front. To start free without an account, self-host open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0). For a company-wide rollout, see [Enterprise onboarding](#enterprise-onboarding-5000month-minimum).
+New to Submilli? The free-to-try plan includes 100 trillion CPU operations. To start free without an account, self-host open-source [Submilli Runtime](/docs/runtime/) (Apache-2.0). For a company-wide rollout, see [Enterprise onboarding](#enterprise-onboarding-5000month-minimum).
 
 ## Sign in to your workspace
 
