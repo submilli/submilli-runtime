@@ -3,9 +3,9 @@
 // expect-error: Property 'w' in type 'BadSetter' is not assignable to the same property in base type 'Base'.
 // expect-error: Property 'w' in type 'BothBad' is not assignable to the same property in base type 'Base'.
 // expect-help: accessor `set w` is not compatible with the inherited accessor
+// expect-help: accessor `get w` is not compatible with the inherited accessor
 // expect-error: Property 'g' in type 'BadGenericGetter' is not assignable to the same property in base type 'GenericBase'.
 // expect-help: accessor `get g` is not compatible with the inherited accessor
-// expect-help: accessor `get w` is not compatible with the inherited accessor
 // An accessor redeclaring an inherited one shares its vtable slot, whose
 // signature the base declarer fixed. A getter must stay covariant in its return
 // and a setter contravariant in its parameter, exactly as a method override is —

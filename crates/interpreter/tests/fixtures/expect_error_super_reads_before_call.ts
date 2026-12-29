@@ -1,8 +1,8 @@
 // expect-error-count: 7
 
 // expect-error: 'super' must be called before accessing 'this' in the constructor of a derived class.
-// expect-error: the arguments of `super(...)` can't read `this` or a `super` member
 // expect-help: `super(...)` must be called before accessing `this` or a `super` member
+// expect-error: the arguments of `super(...)` can't read `this` or a `super` member
 // expect-error: 'super' must be called before accessing a property of 'super' in the constructor of a derived class.
 // expect-help: a `catch` or `finally` around `super(...)` can't read `this` or a `super` member
 // Until `super(...)` returns the parent's fields aren't set, so neither its

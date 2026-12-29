@@ -3,8 +3,8 @@
 // expect-error: Type '(arg0: unknown) => void' is not assignable to type 'number'.
 // expect-help: this value is an assertion function (`asserts arg0 is string`), and the rendering above is lossy
 // expect-help: Only a direct call of the assertion narrows.
-// expect-help: this value is an assertion function (`asserts arg0`)
 // expect-error: Type '(arg0: string | null) => void' is not assignable to type 'number'.
+// expect-help: this value is an assertion function (`asserts arg0`)
 
 function assertIsString(x: unknown): asserts x is string {
   if (typeof x !== "string") throw new Error("not a string");

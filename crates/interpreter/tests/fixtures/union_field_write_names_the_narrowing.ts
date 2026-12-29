@@ -7,33 +7,33 @@
 // narrowed; a discriminated union names a literal whose own member is writable
 // (here `Circle.shared` is readonly, so the guard must name `"square"`),
 // since a bare `…` lets a reader pick a branch that then rejects the write.
-// expect-help: `if (x instanceof A) { x.f = … }`
-// expect-help: `if (p instanceof Priv) { p.hidden = … }`
-// expect-help: `if (d.kind === "square") { d.shared = … }`
 //
 // A mixed class/interface union leads with `instanceof` — it narrows there too,
 // and a guard that picks the wrong member fails its test where a cast traps. The
 // cast follows as the alternative, named against the interface member because
 // `as` rejects a class target.
-// expect-help: `if (mixed instanceof Klass) { mixed.shared = … }`, or write through a checked cast — `(mixed as Iface).shared = …`
 //
 // Members that disagree about the field's type get no cast: it would compile and
 // then reject the value, trading this error for a mismatch. And a member `as`
 // itself rejects is never named — that legality question is asked of `as`.
-// expect-help: narrow `split` to one member first
-// expect-help: write through a checked cast — `(withMethod as Plain).f = …`
 //
 // A member `as` accepts only as a *proven upcast* is still offered: a method-
 // bearing interface is an illegal runtime-check target, but casting to it from a
 // source already assignable to it emits no check, so it compiles.
-// expect-help: write through a checked cast — `(up as Shape).size = …`
 // expect-error: cannot assign to `f` through `A | B`: a union receiver has no single field layout to write
+// expect-help: `if (x instanceof A) { x.f = … }`
 // expect-error: cannot assign to `hidden` through `Priv | Priv2`: a union receiver has no single field layout to write
+// expect-help: `if (p instanceof Priv) { p.hidden = … }`
 // expect-error: cannot assign to `shared` through `Circle | Square`: a union receiver has no single field layout to write
+// expect-help: `if (d.kind === "square") { d.shared = … }`
 // expect-error: cannot assign to `shared` through `Iface | Klass`: a union receiver has no single field layout to write
+// expect-help: `if (mixed instanceof Klass) { mixed.shared = … }`, or write through a checked cast — `(mixed as Iface).shared = …`
 // expect-error: cannot assign to `v` through `NumF | StrF`: a union receiver has no single field layout to write
+// expect-help: narrow `split` to one member first
 // expect-error: cannot assign to `f` through `HasMethod | Plain`: a union receiver has no single field layout to write
+// expect-help: write through a checked cast — `(withMethod as Plain).f = …`
 // expect-error: cannot assign to `size` through `Big | Shape`: a union receiver has no single field layout to write
+// expect-help: write through a checked cast — `(up as Shape).size = …`
 
 class A { f: number = 1; }
 class B { f: number = 2; }
