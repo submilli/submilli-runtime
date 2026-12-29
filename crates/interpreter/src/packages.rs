@@ -1115,6 +1115,15 @@ fn builtin_package_declaration() -> PackageDeclaration {
         *call = None;
         *construct = None;
     }
+    // The predicate of `assert` is also declared for front ends. The checker
+    // does not narrow by `assert`, so agents and editors see it return `void`.
+    if let Some(crate::ValueSymbol {
+        kind: ValueKind::Function { type_predicate, .. },
+        ..
+    }) = defs.values.get_mut("assert")
+    {
+        *type_predicate = None;
+    }
     let prelude_decl = crate::runtime::prelude::package_declaration();
     for (name, namespace) in prelude_decl.namespaces {
         defs.namespaces.entry(name).or_insert(namespace);
