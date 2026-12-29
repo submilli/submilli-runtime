@@ -60,7 +60,7 @@ provides:
     limit:
       type: number
 - name: slack.com/bot/listMessages
-  description: Return one cursor page of messages from a conversation the bot can read. Timestamp bounds are Slack timestamps represented as strings.
+  description: Return one cursor page of messages from a conversation the bot can read. Callers pass Slack timestamps as strings. Permission rules compare them as numbers of seconds.
   fields:
     channelId:
       type: string

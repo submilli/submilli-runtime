@@ -54,6 +54,7 @@ function pageSizeIsCapped(): void {
     }
     allowed(() => { listMembers(CHANNEL, { limit: 200 }); });
     denied("slack.com/bot/listMembers", () => { listMembers(CHANNEL, { limit: 201 }); });
+    denied("slack.com/bot/listMembers", () => { listMembers(CHANNEL); });
     denied("slack.com/bot/listMembers", () => { listMembers(CHANNEL, { limit: 200, cursor: "bmV4dA==" }); });
     denied("slack.com/bot/listMembers", () => { listMembers("C0OTHER0000", { limit: 10 }); });
     allowed(() => { listUsers({ limit: 200 }); });
@@ -70,8 +71,11 @@ function cursorIsGated(): void {
     allowed(() => { getThread(CHANNEL, IN_WINDOW, { limit: 50, cursor: "" }); });
     denied(thread, () => { getThread(CHANNEL, IN_WINDOW, { limit: 50, cursor: "bmV4dF90czoxNzUwMDAwMDAx" }); });
     denied(thread, () => { getThread(CHANNEL, IN_WINDOW, { limit: 51 }); });
+    denied(thread, () => { getThread(CHANNEL, IN_WINDOW); });
     denied(thread, () => { getThread(CHANNEL, "1600000000.000100", { limit: 50 }); });
     allowed(() => { listConversations({ limit: 100 }); });
+    denied("slack.com/bot/listConversations", () => { listConversations({ limit: 101 }); });
+    denied("slack.com/bot/listConversations", () => { listConversations(); });
     denied("slack.com/bot/listConversations", () => { listConversations({ limit: 100, cursor: "dGVhbTpDMDYxRkE1UEI=" }); });
 }
 

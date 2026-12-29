@@ -370,7 +370,7 @@ export function getMessage(ref: MessageRef): SlackMessage | null {
 
 /**
  * Return one cursor page of messages from a conversation the bot can read.
- * Timestamp bounds are Slack timestamps represented as strings.
+ * Callers pass Slack timestamps as strings. Permission rules compare them as numbers of seconds.
  * @param channelId Conversation whose history should be read.
  * @param options Optional page size, cursor, and timestamp bounds; omit it for Slack's defaults.
   * @returns One page of messages and a `nextCursor` that is empty on the last page.

@@ -35,7 +35,7 @@ files, chat, reactions, direct-message, and group-direct-message scopes.
 
 ## Read limits
 
-Reads report how much they read, so a rule can cap and scope them:
+Permission rules can limit each read using these request fields.
 
 | Operation | Fields |
 | --- | --- |
@@ -67,21 +67,26 @@ Reads report how much they read, so a rule can cap and scope them:
   search modifiers such as `in:#general`, so a pattern on it limits the text,
   not the topic.
 
-On a `null` field, `== null` holds and every other comparison fails. A cap
-such as `limit <= 50` therefore also denies a call that omits `limit`, so the
-caller must ask for an explicit page size. Under `not`, a failed comparison
-holds, so pair a negative condition with a positive one. Rules that test only
-`channelId` or `path`, or no field, keep their outcomes, and
-`tests/policy/existing-rules.ts` checks that.
+An omitted `limit` is `null`. It matches `limit == null` and fails
+`limit <= 50`. It also matches `not (limit > 50)`, so use the positive
+comparison to require an explicit page size. For the same reason, pair
+`not (contentTypes contains "files")` with `contentTypes contains "messages"`
+to require an explicit choice.
 
-A rule sees one call at a time. It can bound each page and each time window,
-but not the total read across pages or calls.
+The first matching rule decides. Use `default: deny` and replace any broader
+grants for the same operations, including generated grants. Otherwise another
+rule can still allow a request with a missing or excessive `limit`.
 
-These rules let `main` read one channel in pages of at most 50 messages, from
-1 January 2026 on, and search with queries that begin with the word `atlas`,
-at most 20 results a page, asking for messages and never for files:
+Rules that check only `channelId` or `path`, or have no filter, keep their outcomes
+for valid inputs. See `tests/policy/existing-rules.ts`. A rule limits one
+request at a time. It cannot cap the total across pages or calls.
+
+Here `main` can read one channel from 1 January 2026 onward, requesting at
+most 50 messages per page. Searches must start with the word `atlas`, request
+at most 20 results per page and include messages while excluding files.
 
 ```yaml
+default: deny
 permissions:
   main:
     - capability: slack.com/user/listMessages

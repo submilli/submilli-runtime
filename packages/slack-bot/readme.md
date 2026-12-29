@@ -35,7 +35,7 @@ writes.
 
 ## Read limits
 
-Reads report how much they read, so a rule can cap and scope them:
+Permission rules can limit each read using these request fields.
 
 | Operation | Fields |
 | --- | --- |
@@ -60,20 +60,24 @@ Reads report how much they read, so a rule can cap and scope them:
   the thread there and returns the whole thread, so it does not bound which
   replies come back.
 
-On a `null` field, `== null` holds and every other comparison fails. A cap
-such as `limit <= 50` therefore also denies a call that omits `limit`, so the
-caller must ask for an explicit page size. Under `not`, a failed comparison
-holds, so pair a negative condition with a positive one. Rules that test only
-`channelId`, or no field, keep their outcomes, and
-`tests/policy/existing-rules.ts` checks that.
+An omitted `limit` is `null`. It matches `limit == null` and fails
+`limit <= 50`. It also matches `not (limit > 50)`, so use the positive
+comparison to require an explicit page size.
 
-A rule sees one call at a time. It can bound each page and each time window,
-but not the total read across pages or calls.
+The first matching rule decides. Use `default: deny` and replace any broader
+grants for the same operations, including generated grants. Otherwise another
+rule can still allow a request with a missing or excessive `limit`.
 
-These rules let `main` read one channel in pages of at most 50 messages, from
-1 January 2026 on, and read only the first page of a thread:
+Rules that check only `channelId`, or have no filter, keep their outcomes
+for valid inputs. See `tests/policy/existing-rules.ts`. A rule limits one
+request at a time. It cannot cap the total across pages or calls.
+
+Here `main` can request up to 50 messages per page in one channel. History
+requests must start on or after 1 January 2026. Thread requests are limited
+to the first page.
 
 ```yaml
+default: deny
 permissions:
   main:
     - capability: slack.com/bot/listMessages

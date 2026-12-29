@@ -65,8 +65,11 @@ function cursorIsGated(): void {
     allowed(() => { getThread(CHANNEL, IN_WINDOW, { limit: 50, cursor: "" }); });
     denied(thread, () => { getThread(CHANNEL, IN_WINDOW, { limit: 50, cursor: "bmV4dF90czoxNzUwMDAwMDAx" }); });
     denied(thread, () => { getThread(CHANNEL, IN_WINDOW, { limit: 51 }); });
+    denied(thread, () => { getThread(CHANNEL, IN_WINDOW); });
     denied(thread, () => { getThread(CHANNEL, "1600000000.000100", { limit: 50 }); });
     allowed(() => { listChannels({ limit: 100 }); });
+    denied("slack.com/user/listChannels", () => { listChannels({ limit: 101 }); });
+    denied("slack.com/user/listChannels", () => { listChannels(); });
     denied("slack.com/user/listChannels", () => { listChannels({ limit: 100, cursor: "dGVhbTpDMDYxRkE1UEI=" }); });
 }
 
@@ -103,7 +106,9 @@ function searchIsScoped(): void {
     allowed(() => { search("atlas launch notes", scoped()); });
     denied(capability, () => { search("salary bands", scoped()); });
     denied(capability, () => { const o = scoped(); o.limit = 11; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.limit = undefined; search("atlas launch notes", o); });
     denied(capability, () => { const o = scoped(); o.after = 1600000000; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.after = undefined; search("atlas launch notes", o); });
     denied(capability, () => { const o = scoped(); o.contentTypes = ["messages", "files"]; search("atlas launch notes", o); });
     denied(capability, () => { const o = scoped(); o.cursor = "bmV4dA=="; search("atlas launch notes", o); });
     allowed(() => { const o = scoped(); o.before = 1750000000; search("atlas launch notes", o); });
