@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::alias_bodies::AliasBodies;
 use crate::codegen::dependency_usage::DependencyType;
 use crate::type_size::{TypeLimits, TypeTooLarge};
 use crate::typechecker::type_param_substitution::TypeParamSubstitution;
@@ -29,16 +30,18 @@ use crate::{
 /// typed declaration nodes do not retain their mangled identities.
 pub struct ValidatorBodies {
     class_fields: BTreeMap<Type, Type>,
-    imported_aliases: BTreeMap<MangledName, (Vec<String>, Type)>,
-    local_aliases: BTreeMap<String, (Vec<String>, Type)>,
+    aliases: AliasBodies,
     /// Interface identity → (generics, property field map). Method-bearing
     /// interfaces are omitted — they can't be constructed as plain objects, so
     /// the typechecker rejects them as JSON/cast targets before codegen.
-    imported_interfaces: BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    local_interfaces: BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
+    imported_interfaces: BTreeMap<MangledName, InterfaceFields>,
+    local_interfaces: BTreeMap<String, InterfaceFields>,
     /// Codegen's allowance for expanding generic declarations.
     limits: TypeLimits,
 }
+
+/// An interface's type parameters and the fields it declares or inherits.
+type InterfaceFields = (Vec<String>, BTreeMap<String, ObjectField>);
 
 impl ValidatorBodies {
     pub fn collect<'a>(
@@ -46,16 +49,12 @@ impl ValidatorBodies {
         dependency_types: impl IntoIterator<Item = &'a DependencyType<'a>>,
     ) -> Result<Self, TypeTooLarge> {
         let limits = TypeLimits::default();
-        let mut imported_aliases = BTreeMap::new();
+        let mut aliases = AliasBodies::local(ta);
         let mut imported_interfaces = BTreeMap::new();
         for dependency_type in dependency_types {
             let sym = dependency_type.symbol;
             match &sym.kind {
-                TypeKind::Alias { generics, ty, .. } => {
-                    imported_aliases
-                        .entry(sym.mangled_name.clone())
-                        .or_insert_with(|| (generics.to_vec(), ty.clone()));
-                }
+                TypeKind::Alias { .. } => aliases.import(sym),
                 TypeKind::Interface {
                     generics,
                     methods,
@@ -88,17 +87,6 @@ impl ValidatorBodies {
                 _ => {}
             }
         }
-        let local_aliases = ta
-            .types
-            .iter()
-            .filter_map(|decl| match decl {
-                TypedTypeDecl::Alias(alias) => Some((
-                    alias.name.name.clone(),
-                    (alias.generics.to_vec(), alias.ty.clone()),
-                )),
-                _ => None,
-            })
-            .collect();
         let mut pending: BTreeMap<_, _> = ta
             .types
             .iter()
@@ -116,13 +104,14 @@ impl ValidatorBodies {
                 if !limits.spend_work(1) {
                     return Err(TypeTooLarge::Work);
                 }
-                if let Some(fields) = inherited_fields(
-                    iface,
-                    &local_interfaces,
-                    &imported_interfaces,
-                    &ta.package_name,
-                    &limits,
-                )? {
+                let heritage = Heritage {
+                    local: &local_interfaces,
+                    imported: &imported_interfaces,
+                    aliases: &aliases,
+                    package: &ta.package_name,
+                    limits: &limits,
+                };
+                if let Some(fields) = heritage.inherited_fields(iface)? {
                     ready = Some((name.clone(), iface.generics.to_vec(), fields));
                     break;
                 }
@@ -139,8 +128,7 @@ impl ValidatorBodies {
         imported_interfaces.retain(|_, (_, fields)| !fields.values().any(|field| field.method));
         Ok(Self {
             class_fields: ta.runtime_class_fields.clone(),
-            imported_aliases,
-            local_aliases,
+            aliases,
             imported_interfaces,
             local_interfaces,
             limits,
@@ -153,50 +141,25 @@ impl ValidatorBodies {
     /// `Type::Unknown`.
     pub fn register_imported_aliases(&mut self, dependencies: &[&crate::PackageDeclaration]) {
         for package in dependencies {
-            for symbol in package.types.values().chain(package.runtime_types.values()) {
-                self.insert_imported_alias(symbol);
-            }
-            self.register_namespace_aliases(&package.namespaces);
+            self.aliases.import_package(package);
         }
     }
 
-    fn register_namespace_aliases(
-        &mut self,
-        namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
-    ) {
-        for namespace in namespaces.values() {
-            for symbol in namespace.types.values() {
-                self.insert_imported_alias(symbol);
-            }
-            self.register_namespace_aliases(&namespace.namespaces);
-        }
-    }
-
-    fn insert_imported_alias(&mut self, symbol: &crate::TypeSymbol) {
-        if let TypeKind::Alias { generics, ty, .. } = &symbol.kind {
-            self.imported_aliases
-                .entry(symbol.mangled_name.clone())
-                .or_insert_with(|| (generics.to_vec(), ty.clone()));
-        }
+    /// The body a bare alias reference stands for; see [`AliasBodies::resolve`].
+    pub(crate) fn resolve_alias(&self, ty: &Type) -> Result<Option<Type>, TypeTooLarge> {
+        self.aliases.resolve(ty, &self.limits)
     }
 
     /// One helper per generic declaration, with its arguments supplied as predicates.
     pub fn generic_key(&self, ty: &Type) -> Option<Type> {
         let generics = match ty.peel() {
-            Type::AliasRef { mangled, name, .. } => {
-                &self
-                    .imported_aliases
-                    .get(mangled)
-                    .or_else(|| self.local_aliases.get(name))?
-                    .0
-            }
-            Type::InterfaceRef { mangled, name, .. } => {
-                &self
-                    .imported_interfaces
-                    .get(mangled)
-                    .or_else(|| self.local_interfaces.get(name))?
-                    .0
-            }
+            Type::AliasRef { mangled, name, .. } => self.aliases.generics(mangled, name)?,
+            Type::InterfaceRef { mangled, name, .. } => self
+                .imported_interfaces
+                .get(mangled)
+                .or_else(|| self.local_interfaces.get(name))?
+                .0
+                .as_slice(),
             _ => return None,
         };
         if generics.is_empty() {
@@ -242,27 +205,10 @@ impl ValidatorBodies {
                 .get(ty.peel())
                 .cloned()
                 .unwrap_or_else(|| ty.peel().clone()),
-            Type::AliasRef {
-                mangled,
-                name,
-                args,
-                ..
-            } => {
-                let Some((generics, body)) = self
-                    .imported_aliases
-                    .get(mangled)
-                    .or_else(|| self.local_aliases.get(name))
-                else {
-                    return Ok(ty.peel().clone());
-                };
-                let expanded = if generics.is_empty() {
-                    body.clone()
-                } else {
-                    TypeParamSubstitution::instantiation(generics, args)
-                        .apply(body, &self.limits)?
-                };
-                expanded.peel().clone()
-            }
+            Type::AliasRef { .. } => self
+                .aliases
+                .body(ty, &self.limits)?
+                .unwrap_or_else(|| ty.peel().clone()),
             Type::InterfaceRef {
                 mangled,
                 name,
@@ -307,118 +253,134 @@ impl ValidatorBodies {
     }
 }
 
-/// Expand only heritage edges against already flattened contracts. Property
+/// Expands only heritage edges, against already flattened contracts. Property
 /// types stay nominal so recursive fields remain validator back-edges.
-fn inherited_fields(
-    iface: &crate::TypedInterfaceDecl,
-    local: &BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    imported: &BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    package: &str,
-    limits: &TypeLimits,
-) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
-    let mut fields = BTreeMap::new();
-    let mut budget = limits.budget();
-    for base in &iface.extends {
-        let Some(inherited) = base_fields(base, local, imported, package, limits, &mut budget, 1)?
-        else {
-            return Ok(None);
-        };
-        fields.extend(inherited);
-    }
-    // Keep method markers until all overrides have been applied. A derived
-    // property can replace an inherited method (and vice versa).
-    for member in &iface.members {
-        budget.charge(1)?;
-        if let TypedInterfaceMember::Property { ty, .. } = member {
-            budget.charge_copy(ty, 2)?;
-        }
-        let (name, field) = match member {
-            // A signature is no field of the shape.
-            TypedInterfaceMember::CallSignature { .. }
-            | TypedInterfaceMember::ConstructSignature { .. } => continue,
-            TypedInterfaceMember::Method { name, .. } => (name, inherited_method()),
-            TypedInterfaceMember::Property {
-                name,
-                ty,
-                optional,
-                readonly,
-                ..
-            } => (
-                name,
-                ObjectField {
-                    ty: ty.clone(),
-                    optional: *optional,
-                    readonly: *readonly,
-                    method: false,
-                },
-            ),
-        };
-        fields.insert(name.name.clone(), field);
-    }
-    crate::type_size::check(&Type::Object {
-        fields: fields.clone(),
-        index: None,
-        more_indexes: Vec::new(),
-    })?;
-    Ok(Some(fields))
+struct Heritage<'a> {
+    local: &'a BTreeMap<String, InterfaceFields>,
+    imported: &'a BTreeMap<MangledName, InterfaceFields>,
+    aliases: &'a AliasBodies,
+    package: &'a str,
+    limits: &'a TypeLimits,
 }
 
-/// Local references use cached contracts; recursion here follows only the
-/// finite type structure of an intersection, never the inheritance graph.
-#[allow(clippy::too_many_arguments)]
-fn base_fields(
-    ty: &Type,
-    local: &BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    imported: &BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
-    package: &str,
-    limits: &TypeLimits,
-    budget: &mut crate::type_size::TypeBudget<'_>,
-    depth: u32,
-) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
-    budget.charge_copy(ty, depth)?;
-    match ty.peel() {
-        // Call signatures have no data fields for structural validation.
-        Type::Function { .. } => Ok(Some(BTreeMap::new())),
-        Type::Object { fields, .. } => Ok(Some(fields.clone())),
-        Type::InterfaceRef {
-            package: owner,
-            mangled,
-            name,
-            args,
-        } => {
-            let contract = imported.get(mangled).or_else(|| {
-                (owner.as_str() == package)
-                    .then(|| local.get(name))
-                    .flatten()
-            });
-            let Some((generics, fields)) = contract else {
+impl Heritage<'_> {
+    /// `None` while a base is not flattened yet, and for a base that never is:
+    /// an alias without a body, or a type an interface can't extend.
+    fn inherited_fields(
+        &self,
+        iface: &crate::TypedInterfaceDecl,
+    ) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+        let mut fields = BTreeMap::new();
+        let mut budget = self.limits.budget();
+        for base in &iface.extends {
+            let Some(inherited) = self.base_fields(base, &mut budget, 1)? else {
                 return Ok(None);
             };
-            let body = TypeParamSubstitution::instantiation(generics, args).apply(
-                &Type::Object {
-                    fields: fields.clone(),
-                    index: None,
-                    more_indexes: Vec::new(),
-                },
-                limits,
-            )?;
-            base_fields(&body, local, imported, package, limits, budget, depth + 1)
+            fields.extend(inherited);
         }
-        Type::Intersection(bases) => {
-            let mut fields = BTreeMap::new();
-            for base in bases {
-                let Some(other) =
-                    base_fields(base, local, imported, package, limits, budget, depth + 1)?
-                else {
+        // Keep method markers until all overrides have been applied. A derived
+        // property can replace an inherited method (and vice versa).
+        for member in &iface.members {
+            budget.charge(1)?;
+            if let TypedInterfaceMember::Property { ty, .. } = member {
+                budget.charge_copy(ty, 2)?;
+            }
+            let (name, field) = match member {
+                // A signature is no field of the shape.
+                TypedInterfaceMember::CallSignature { .. }
+                | TypedInterfaceMember::ConstructSignature { .. } => continue,
+                TypedInterfaceMember::Method { name, .. } => (name, inherited_method()),
+                TypedInterfaceMember::Property {
+                    name,
+                    ty,
+                    optional,
+                    readonly,
+                    ..
+                } => (
+                    name,
+                    ObjectField {
+                        ty: ty.clone(),
+                        optional: *optional,
+                        readonly: *readonly,
+                        method: false,
+                    },
+                ),
+            };
+            fields.insert(name.name.clone(), field);
+        }
+        crate::type_size::check(&Type::Object {
+            fields: fields.clone(),
+            index: None,
+            more_indexes: Vec::new(),
+        })?;
+        Ok(Some(fields))
+    }
+
+    /// References to interfaces use cached contracts, so recursion here follows
+    /// alias bodies and intersections, never the inheritance graph.
+    fn base_fields(
+        &self,
+        ty: &Type,
+        budget: &mut crate::type_size::TypeBudget<'_>,
+        depth: u32,
+    ) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+        budget.charge_copy(ty, depth)?;
+        match ty.peel() {
+            // Call signatures have no data fields for structural validation.
+            Type::Function { .. } => Ok(Some(BTreeMap::new())),
+            Type::Object { fields, .. } => Ok(Some(fields.clone())),
+            Type::ClassRef { .. } | Type::Array(_) | Type::Tuple(_) | Type::Uint8Array => Ok(Some(
+                BTreeMap::from([(BUILT_IN_OR_CLASS_BASE.to_owned(), inherited_method())]),
+            )),
+            Type::AliasRef { .. } => {
+                let Some(body) = self.aliases.resolve(ty, self.limits)? else {
                     return Ok(None);
                 };
-                intersect_fields(&mut fields, other, budget, depth + 1)?;
+                self.base_fields(&body, budget, depth + 1)
             }
-            Ok(Some(fields))
+            Type::InterfaceRef {
+                package: owner,
+                mangled,
+                name,
+                args,
+            } => {
+                let contract = self.imported.get(mangled).or_else(|| {
+                    (owner.as_str() == self.package)
+                        .then(|| self.local.get(name))
+                        .flatten()
+                });
+                let Some((generics, fields)) = contract else {
+                    return Ok(None);
+                };
+                let body = TypeParamSubstitution::instantiation(generics, args).apply(
+                    &Type::Object {
+                        fields: fields.clone(),
+                        index: None,
+                        more_indexes: Vec::new(),
+                    },
+                    self.limits,
+                )?;
+                self.base_fields(&body, budget, depth + 1)
+            }
+            Type::Intersection(bases) => {
+                let mut fields = BTreeMap::new();
+                for base in bases {
+                    let Some(other) = self.base_fields(base, budget, depth + 1)? else {
+                        return Ok(None);
+                    };
+                    intersect_fields(&mut fields, other, budget, depth + 1)?;
+                }
+                Ok(Some(fields))
+            }
+            _ => Ok(None),
         }
-        _ => Ok(None),
     }
 }
+
+/// The method marker of an interface that extends a class or an array. A value
+/// of it is no plain object, whatever members the interface declares over the
+/// base's. The `\0` keeps it apart from the names those members have.
+const BUILT_IN_OR_CLASS_BASE: &str = "\0base";
 
 fn intersect_fields(
     fields: &mut BTreeMap<String, ObjectField>,
@@ -511,6 +473,9 @@ pub struct ValidatorPlan {
 pub struct RecursiveValidators {
     pub plans: Vec<ValidatorPlan>,
     pub extra_shapes: Vec<Shape>,
+    /// The property names of the shapes no value can have, which their tests
+    /// still read.
+    pub extra_field_names: Vec<String>,
     pub descriptor_types: BTreeSet<Type>,
 }
 
@@ -521,6 +486,7 @@ pub fn discover<'a>(
 ) -> Result<RecursiveValidators, crate::compiler_error::CompilerFailure> {
     let mut discovery = Discovery::new(bodies);
     discovery.scan_expressions(ta)?;
+    discovery.scan_type_arguments(ta)?;
     discovery.scan_runtime_tests(ta)?;
     discovery.scan_local_class_fields(ta)?;
     discovery.scan_dependency_class_fields(dependency_types)?;
@@ -567,11 +533,66 @@ impl<'a> Discovery<'a> {
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         for i in ta.expr_ids().map_err(crate::codegen::arena_failure)? {
             let expr = ta.try_expr(i).map_err(crate::codegen::arena_failure)?;
-            if let TypedExprKind::Cast {
-                check: Some(shape), ..
-            } = &expr.kind
-            {
-                self.walk(shape)?;
+            match &expr.kind {
+                TypedExprKind::Cast {
+                    check: Some(shape), ..
+                } => {
+                    self.walk(shape)?;
+                }
+                TypedExprKind::MethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                }
+                | TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                } => {
+                    let receiver_ty = ta
+                        .source_type(*receiver)
+                        .map_err(crate::codegen::arena_failure)?;
+                    let authored_ret = ta.source_type(i).map_err(crate::codegen::arena_failure)?;
+                    if let Some(checked) =
+                        crate::codegen::function_emitter::expr::predicate_return_check_shape(
+                            iface,
+                            member.key(),
+                            receiver_ty,
+                            authored_ret,
+                        )
+                    {
+                        self.walk(&checked)?;
+                    }
+                }
+                TypedExprKind::OptionalChain { base, parts } => {
+                    let source_types = ta.runtime_chain_types.get(&i);
+                    let mut receiver_ty = match source_types.and_then(|types| types.first()) {
+                        Some(ty) => ty,
+                        None => ta
+                            .source_type(*base)
+                            .map_err(crate::codegen::arena_failure)?,
+                    };
+                    for (index, part) in parts.iter().enumerate() {
+                        let authored_ret = source_types
+                            .and_then(|types| types.get(index + 1))
+                            .unwrap_or_else(|| part.result_ty());
+                        if let crate::TypedChainPart::MethodCall { iface, member, .. } = part
+                            && let Some(checked) =
+                                crate::codegen::function_emitter::expr::predicate_return_check_shape(
+                                    iface,
+                                    member.key(),
+                                    receiver_ty,
+                                    authored_ret,
+                                )
+                        {
+                            self.walk(&checked)?;
+                        }
+                        receiver_ty = authored_ret;
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(argument) = &ta.finalizer_argument {
@@ -583,6 +604,30 @@ impl<'a> Discovery<'a> {
                     self.walk(&check.check)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Walks the type arguments `runtime_descriptors::allocate` makes
+    /// descriptors for, which must stay the same ones: a descriptor's predicate
+    /// tests its whole type, even where nothing else in the module does.
+    fn scan_type_arguments(
+        &mut self,
+        ta: &TypedAst,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        for ty in super::runtime_descriptors::passed_type_arguments(ta)?
+            .into_iter()
+            .flatten()
+        {
+            self.walk(ty)?;
+        }
+        for context in ta.runtime_class_contexts.values().flatten() {
+            for ty in &context.args {
+                self.walk(ty)?;
+            }
+        }
+        for ty in &super::runtime_descriptors::main_type_arguments(ta) {
+            self.walk(ty)?;
         }
         Ok(())
     }
@@ -722,11 +767,30 @@ impl<'a> Discovery<'a> {
                 }
             }
         }
+        // No value has a property of type `<error>`, so a shape with one needs no
+        // type, equality or hashing. A type argument can still name it: the arena
+        // keeps calls that inference tried and discarded, and `Required` gives a
+        // property that can only be `undefined` that type.
+        let (impossible, extra_shapes): (Vec<Shape>, Vec<Shape>) =
+            self.shapes.into_iter().partition(has_error_property);
         Ok(RecursiveValidators {
             descriptor_types,
             plans,
-            extra_shapes: self.shapes.into_iter().collect(),
+            extra_shapes,
+            extra_field_names: impossible.iter().flat_map(property_names).collect(),
         })
+    }
+}
+
+fn has_error_property(shape: &Shape) -> bool {
+    matches!(shape, Shape::Object { fields, .. }
+        if fields.values().any(|field| matches!(field.ty.peel(), Type::Error)))
+}
+
+fn property_names(shape: &Shape) -> Vec<String> {
+    match shape {
+        Shape::Object { fields, .. } => fields.keys().cloned().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -823,6 +887,9 @@ struct Traversal<'a, 'b> {
     plain_objects: &'b mut BTreeSet<Type>,
     active_declarations: BTreeSet<MangledName>,
     seen_instantiations: BTreeSet<Type>,
+    /// References whose arguments were walked. The body of one may refer to
+    /// its arguments, so walking them each time is exponential in the nesting.
+    walked_arguments: BTreeSet<Type>,
 }
 
 impl<'a, 'b> Traversal<'a, 'b> {
@@ -841,6 +908,7 @@ impl<'a, 'b> Traversal<'a, 'b> {
             plain_objects,
             active_declarations: BTreeSet::new(),
             seen_instantiations: BTreeSet::new(),
+            walked_arguments: BTreeSet::new(),
         }
     }
 
@@ -896,29 +964,47 @@ impl<'a, 'b> Traversal<'a, 'b> {
                 }
                 references | self.walk(ret)?
             }
-            Type::AliasRef { mangled, .. } => {
+            Type::AliasRef { mangled, args, .. } => {
                 if expanded(self.bodies, peeled)? != *peeled {
                     self.walk_alias(peeled, mangled)?;
                 }
+                self.walk_arguments(peeled, args)?;
                 true
             }
             Type::ClassRef { mangled, args, .. } => {
+                // Arguments first: a class has no generic validator, so a
+                // `Box<number>` met first inside `Box<Box<number>>` is rejected.
+                self.walk_arguments(peeled, args)?;
                 if expanded(self.bodies, peeled)? != *peeled {
-                    for arg in args {
-                        self.walk(arg)?;
-                    }
                     self.walk_interface(peeled, mangled)?;
                 }
                 true
             }
-            Type::InterfaceRef { mangled, .. } => {
+            Type::InterfaceRef { mangled, args, .. } => {
                 if expanded(self.bodies, peeled)? != *peeled {
                     self.walk_interface(peeled, mangled)?;
                 }
+                self.walk_arguments(peeled, args)?;
                 true
             }
             _ => false,
         })
+    }
+
+    /// Walks the arguments of the reference `ty`. Each has a descriptor of its
+    /// own (`collect_descriptor_arguments`), even one the declaration's body
+    /// doesn't use.
+    fn walk_arguments(
+        &mut self,
+        ty: &Type,
+        args: &[Type],
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        if self.walked_arguments.insert(ty.clone()) {
+            for arg in args {
+                self.walk(arg)?;
+            }
+        }
+        Ok(())
     }
 
     fn walk_alias(

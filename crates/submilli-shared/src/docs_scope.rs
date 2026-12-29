@@ -269,8 +269,11 @@ impl DocsScope {
             .any(|capability| availability.capability(capability).is_available());
         // Git is shown wherever a blueprint configures it: reading a
         // repository's status and history needs no grant.
+        // CSV stays visible even when `fs.read` is denied because `parseRows`,
+        // `parseRecords`, and `stringify` are pure compute.
         let stdlib = Stdlib::core().view_where(availability, |name, usable| match name {
             "submilli:code" => code_usable,
+            "submilli:csv" => true,
             "submilli:git" => availability.git,
             _ => usable,
         });
@@ -394,6 +397,38 @@ mod tests {
         assert!(!scope.allows("submilli:git"));
         assert!(!scope.allows("@tools"));
         assert!(scope.allows("submilli:url"));
+        assert!(scope.allows("submilli:csv"));
+    }
+
+    #[test]
+    fn csv_stays_visible_without_fs_read_but_hides_file_readers() {
+        let denied = DocsScope::for_blueprint(&blueprint("name: t\ndefault: deny\n"), &[]);
+        assert!(denied.allows("submilli:csv"));
+        let csv_denied = declarations(&denied, "submilli:csv");
+        assert!(csv_denied.contains("function parseRows("), "{csv_denied}");
+        assert!(
+            csv_denied.contains("function parseRecords("),
+            "{csv_denied}"
+        );
+        assert!(csv_denied.contains("function stringify("), "{csv_denied}");
+        assert!(!csv_denied.contains("function readRows("), "{csv_denied}");
+        assert!(
+            !csv_denied.contains("function readRecords("),
+            "{csv_denied}"
+        );
+
+        let allowed = DocsScope::for_blueprint(
+            &blueprint(
+                "name: t\ndefault: deny\npermissions:\n  main:\n    - capability: fs.read\n      action: allow\n",
+            ),
+            &[],
+        );
+        let csv_allowed = declarations(&allowed, "submilli:csv");
+        assert!(csv_allowed.contains("function readRows("), "{csv_allowed}");
+        assert!(
+            csv_allowed.contains("function readRecords("),
+            "{csv_allowed}"
+        );
     }
 
     #[test]

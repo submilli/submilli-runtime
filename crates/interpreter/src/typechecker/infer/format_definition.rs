@@ -856,6 +856,8 @@ mod tests {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         }
     }
 
@@ -947,6 +949,8 @@ mod tests {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         };
         let ns = ns_with(
             "Array",
@@ -1008,6 +1012,8 @@ mod tests {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         };
         let ns = ns_with(
             "Map",
@@ -1176,6 +1182,7 @@ mod tests {
                 mangled_name,
                 declaration_span: Span::at(crate::FileId(0)),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -1223,6 +1230,7 @@ mod tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let mut static_fields = BTreeMap::new();
         static_fields.insert("MAX".to_string(), field(true, Visibility::Public));
@@ -1236,6 +1244,7 @@ mod tests {
             mangled_name: mangled.clone(),
             declaration_span: Span::at(crate::FileId(0)),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),

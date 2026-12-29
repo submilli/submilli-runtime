@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: reference
 title: "Permissions"
 description: "How a call is decided, callers, actions, the refusals no rule changes, the capabilities and their fields, the errors when a Blueprint is read, and the denials at run time."
 slug: reference/permissions
@@ -223,7 +225,7 @@ read checks the requested alias name and grants no access to its target name.
 
 | Capability | Fields | Operation | Example filter |
 | --- | --- | --- | --- |
-| `fs.read` | `path: string`, `length: number`, `chunkSize: number`, `recursive: boolean` | Read files and code workspace content (including search and ignore rules) | `path glob "*.csv"` |
+| `fs.read` | `path: string`, `length: number`, `chunkSize: number`, `recursive: boolean` | Read files, CSV tables, and code workspace content (including search and ignore rules) | `path glob "*.csv"` |
 | `fs.write` | `path: string`, `length: number`, `max_bytes: number`, `diff: string` | Create, write, append, or apply code edits to files | `path glob "/out/*"` |
 | `fs.stat` | `path: string`, `recursive: boolean` | Inspect metadata (including code workspace discovery) | `path glob "/data/*"` |
 | `fs.list` | `path: string`, `recursive: boolean` | List directory entries (including code search, glob and tree) | `path glob "/data/*"` |

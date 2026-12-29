@@ -48,6 +48,14 @@ pub(super) fn allocate(
     len: usize,
 ) -> wasmtime::Result<Rooted<ArrayRef>> {
     let len = u32::try_from(len).map_err(|_| range_error("Invalid string length"))?;
+    if let Some(pre) = caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| std::sync::Arc::clone(&abi.code_units_pre))
+    {
+        return ArrayRef::new(&mut *caller, &pre, &Val::I32(0), len);
+    }
     let pre = ArrayRefPre::new(&mut *caller, payload_ty.clone());
     ArrayRef::new(&mut *caller, &pre, &Val::I32(0), len)
 }

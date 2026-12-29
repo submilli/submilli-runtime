@@ -149,38 +149,9 @@ pub fn allocate(
         targets.insert(Type::Never);
         passes_type_arguments = true;
     }
-    for index in ta.expr_ids().map_err(crate::codegen::arena_failure)? {
-        match &ta
-            .try_expr(index)
-            .map_err(crate::codegen::arena_failure)?
-            .kind
-        {
-            TypedExprKind::OptionalChain { parts, .. } => {
-                for part in parts {
-                    if let crate::TypedChainPart::MethodCall { type_args, .. } = part
-                        && !type_args.is_empty()
-                    {
-                        passes_type_arguments = true;
-                        targets.extend(type_args.iter().cloned());
-                    }
-                }
-            }
-            TypedExprKind::GenericCall { type_args, .. } => {
-                passes_type_arguments = true;
-                targets.extend(type_args.iter().cloned());
-            }
-            TypedExprKind::GenericMethodCall { type_args, .. }
-            | TypedExprKind::SuperMethodCall { type_args, .. }
-            | TypedExprKind::CallClosure { type_args, .. }
-            | TypedExprKind::InstantiateFunction { type_args, .. }
-                if !type_args.is_empty() =>
-            {
-                passes_type_arguments = true;
-                targets.extend(type_args.iter().cloned());
-            }
-            _ => {}
-        }
-    }
+    let passed = passed_type_arguments(ta)?;
+    passes_type_arguments |= !passed.is_empty();
+    targets.extend(passed.into_iter().flatten().cloned());
     for contexts in ta.runtime_class_contexts.values() {
         for context in contexts {
             targets.extend(context.args.iter().cloned());
@@ -221,6 +192,41 @@ pub fn allocate(
         }
     }
     Ok(descriptors)
+}
+
+/// The type arguments each generic call or instantiation of `ta` passes.
+pub fn passed_type_arguments(
+    ta: &TypedAst,
+) -> Result<Vec<&[Type]>, crate::compiler_error::CompilerFailure> {
+    let mut passed = Vec::new();
+    for index in ta.expr_ids().map_err(crate::codegen::arena_failure)? {
+        match &ta
+            .try_expr(index)
+            .map_err(crate::codegen::arena_failure)?
+            .kind
+        {
+            TypedExprKind::OptionalChain { parts, .. } => {
+                for part in parts {
+                    if let crate::TypedChainPart::MethodCall { type_args, .. } = part
+                        && !type_args.is_empty()
+                    {
+                        passed.push(type_args.as_slice());
+                    }
+                }
+            }
+            TypedExprKind::GenericCall { type_args, .. } => passed.push(type_args),
+            TypedExprKind::GenericMethodCall { type_args, .. }
+            | TypedExprKind::SuperMethodCall { type_args, .. }
+            | TypedExprKind::CallClosure { type_args, .. }
+            | TypedExprKind::InstantiateFunction { type_args, .. }
+                if !type_args.is_empty() =>
+            {
+                passed.push(type_args);
+            }
+            _ => {}
+        }
+    }
+    Ok(passed)
 }
 
 /// [`entry_type_arguments`] of `ta`'s `main`, if it has one.
@@ -645,7 +651,11 @@ fn contains_unresolved_operator(ta: &TypedAst, ty: &Type) -> bool {
         if !visited.insert(ty) {
             continue;
         }
-        if ty.is_type_operator() || ty.is_utility_application() {
+        // Other intersections reach the structural test as an erased operator,
+        // which it admits; one with a callable member it tests in full.
+        let is_hybrid = matches!(ty, Type::Intersection(members)
+            if members.iter().any(|member| super::cast_check::has_call_signature(ta, member)));
+        if !is_hybrid && (ty.is_type_operator() || ty.is_utility_application()) {
             return true;
         }
         // Do not infer structural requirements from callable signatures or

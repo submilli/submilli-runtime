@@ -59,6 +59,8 @@ pub(crate) fn insert_temporal_plain_type(
                 doc: doc("/** The ISO 8601 string form. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
             },
         ),
         (
@@ -73,6 +75,8 @@ pub(crate) fn insert_temporal_plain_type(
                 doc: doc("/** Returns the ISO string form used by JSON.stringify. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
             },
         ),
         (
@@ -87,6 +91,8 @@ pub(crate) fn insert_temporal_plain_type(
                 doc: doc("/** `true` if `this` and `other` denote the same value. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
             },
         ),
     ]);
@@ -153,6 +159,8 @@ pub(crate) fn insert_temporal_plain_type(
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         },
     )]);
     if has_compare {
@@ -173,6 +181,8 @@ pub(crate) fn insert_temporal_plain_type(
                 ),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
             },
         );
     }
@@ -219,6 +229,7 @@ pub fn prelude_package_declaration() -> PackageDeclaration {
     super::string::declare_types(&mut defs);
     super::number::declare_types(&mut defs);
     super::bigint::declare_types(&mut defs);
+    super::date::declare_types(&mut defs);
     super::boolean::declare_types(&mut defs);
     super::array::declare_types(&mut defs);
     super::object::declare_types(&mut defs);
@@ -303,6 +314,8 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -334,6 +347,8 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                 ]),
@@ -529,6 +544,7 @@ mod tests {
                 "BooleanConstructor",
                 "Capitalize",
                 "Console",
+                "DateConstructor",
                 "Error",
                 "ErrorOptions",
                 "Exclude",
@@ -691,6 +707,7 @@ mod tests {
                 "Array",
                 "BigInt",
                 "Boolean",
+                "Date",
                 "Infinity",
                 "JSON",
                 "NaN",
@@ -876,5 +893,201 @@ mod tests {
             panic!("merged BigIntConstructor");
         };
         assert!(methods.contains_key("fromString"));
+    }
+
+    #[test]
+    fn prelude_declares_typescript_signatures_for_predicate_overloads_from_flat_assign_and_intersection()
+     {
+        let defs = prelude_package_declaration();
+
+        // Array#filter, #find, #findLast, #every: predicate overload + plain predicate fallback.
+        let TypeKind::Interface { methods, .. } = &defs.types["Array"].kind else {
+            panic!("Array is an interface");
+        };
+        let t = Type::TypeVar("T".into());
+        let s = Type::TypeVar("S".into());
+        for (name, narrow_ret, plain_ret, has_this_predicate) in [
+            (
+                "filter",
+                Type::Array(Box::new(s.clone())),
+                Type::Array(Box::new(t.clone())),
+                false,
+            ),
+            (
+                "find",
+                Type::union(vec![s.clone(), Type::Undefined]),
+                Type::union(vec![t.clone(), Type::Undefined]),
+                false,
+            ),
+            (
+                "findLast",
+                Type::union(vec![s.clone(), Type::Undefined]),
+                Type::union(vec![t.clone(), Type::Undefined]),
+                false,
+            ),
+            ("every", Type::Boolean, Type::Boolean, true),
+        ] {
+            let sig = &methods[name];
+            assert_eq!(sig.generics.names, vec!["S"]);
+            assert_eq!(sig.generics.constraints.get("S"), Some(&t));
+            assert_eq!(sig.ret, narrow_ret, "Array#{name} primary return");
+            match &sig.params[0].ty {
+                Type::Function { predicate, ret, .. } => {
+                    assert_eq!(ret.as_ref(), &Type::Boolean);
+                    let pred = predicate
+                        .as_deref()
+                        .unwrap_or_else(|| panic!("Array#{name} callback predicate"));
+                    assert_eq!(pred.kind, crate::PredicateKind::Guard);
+                    assert_eq!(pred.subject, crate::PredicateSubject::Parameter);
+                    assert_eq!(pred.parameter_index, 0);
+                    assert_eq!(pred.asserted_type, s);
+                }
+                other => panic!("Array#{name} expected function param, got {other:?}"),
+            }
+            if has_this_predicate {
+                let pred = sig
+                    .predicate
+                    .as_ref()
+                    .expect("Array#every method this-predicate");
+                assert_eq!(pred.kind, crate::PredicateKind::Guard);
+                assert_eq!(pred.subject, crate::PredicateSubject::This);
+                assert_eq!(pred.asserted_type, Type::Array(Box::new(s.clone())));
+            } else {
+                assert!(sig.predicate.is_none());
+            }
+            assert_eq!(sig.overloads.len(), 1, "Array#{name} overload count");
+            let fallback = &sig.overloads[0];
+            assert!(fallback.generics.is_empty());
+            assert_eq!(fallback.ret, plain_ret);
+            assert!(fallback.predicate.is_none());
+            assert!(matches!(
+                &fallback.params[0].ty,
+                Type::Function {
+                    predicate: None,
+                    ..
+                }
+            ));
+        }
+
+        // Array#flat: <A, D extends number = 1>.
+        let flat = &methods["flat"];
+        assert_eq!(flat.generics.names, vec!["A", "D"]);
+        assert_eq!(flat.generics.constraints.get("D"), Some(&Type::Number));
+        assert_eq!(
+            flat.generics.defaults.get("D"),
+            Some(&Type::NumberLiteral(crate::types::LiteralF64(1.0)))
+        );
+
+        // ArrayConstructor: `new <T>(arrayLength: number): T[]`, then
+        // `new <T>(...items: T[]): T[]`, and the same two without `new`.
+        let TypeKind::Interface {
+            methods,
+            call: Some(call),
+            construct: Some(construct),
+            ..
+        } = &defs.types["ArrayConstructor"].kind
+        else {
+            panic!("ArrayConstructor is an interface with call and construct signatures");
+        };
+        let t_array = Type::Array(Box::new(t.clone()));
+        for member in [construct, call] {
+            let signatures = member.signatures().collect::<Vec<_>>();
+            assert_eq!(
+                signatures
+                    .iter()
+                    .map(|signature| signature.params.as_slice())
+                    .collect::<Vec<_>>(),
+                [
+                    &[Param::new("arrayLength", Type::Number)][..],
+                    &[Param::rest("items", t_array.clone())][..],
+                ]
+            );
+            for signature in &signatures {
+                assert_eq!(signature.generics.names, vec!["T"]);
+                assert_eq!(signature.ret, t_array);
+            }
+        }
+
+        // ArrayConstructor#from and #isArray.
+        let from = &methods["from"];
+        assert_eq!(from.generics.names, vec!["T"]);
+        assert_eq!(from.ret, Type::Array(Box::new(t.clone())));
+        assert_eq!(from.overloads.len(), 2);
+        assert_eq!(from.overloads[0].generics.names, vec!["T", "U"]);
+        assert_eq!(
+            from.overloads[0].ret,
+            Type::Array(Box::new(Type::TypeVar("U".into())))
+        );
+        assert_eq!(from.overloads[1].generics.names, vec!["T", "U"]);
+        assert_eq!(
+            from.overloads[1].ret,
+            Type::Array(Box::new(Type::union(vec![
+                t.clone(),
+                Type::TypeVar("U".into()),
+            ])))
+        );
+
+        let is_array = &methods["isArray"];
+        assert!(is_array.generics.is_empty());
+        assert_eq!(is_array.params, vec![Param::new("value", Type::Unknown)]);
+        assert_eq!(is_array.ret, Type::Boolean);
+        assert_eq!(
+            is_array.predicate,
+            Some(crate::TypePredicate {
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::Parameter,
+                parameter_index: 0,
+                asserted_type: Type::Array(Box::new(Type::Unknown)),
+            })
+        );
+
+        // Set#intersection: returns Set<T & U>.
+        let TypeKind::Class { methods, .. } = &defs.types["Set"].kind else {
+            panic!("Set is a class");
+        };
+        let intersection = &methods["intersection"];
+        assert_eq!(intersection.generics.names, vec!["U"]);
+        assert_eq!(
+            intersection.ret,
+            Type::prelude_class(
+                "Set",
+                vec![Type::intersection(vec![
+                    t.clone(),
+                    Type::TypeVar("U".into())
+                ])],
+            )
+        );
+
+        // ObjectConstructor#assign: TypeScript's four overloads.
+        let TypeKind::Interface { methods, .. } = &defs.types["ObjectConstructor"].kind else {
+            panic!("ObjectConstructor is an interface");
+        };
+        let assign = &methods["assign"];
+        let u = Type::TypeVar("U".into());
+        let v = Type::TypeVar("V".into());
+        let w = Type::TypeVar("W".into());
+        assert_eq!(assign.generics.names, vec!["T", "U"]);
+        assert_eq!(
+            assign.generics.constraints.get("T"),
+            Some(&Type::empty_object())
+        );
+        assert_eq!(assign.ret, Type::intersection(vec![t.clone(), u.clone()]));
+        assert_eq!(assign.overloads.len(), 3);
+        assert_eq!(assign.overloads[0].generics.names, vec!["T", "U", "V"]);
+        assert_eq!(
+            assign.overloads[0].ret,
+            Type::intersection(vec![t.clone(), u.clone(), v.clone()])
+        );
+        assert_eq!(assign.overloads[1].generics.names, vec!["T", "U", "V", "W"]);
+        assert_eq!(
+            assign.overloads[1].ret,
+            Type::intersection(vec![t, u, v, w])
+        );
+        let variadic = &assign.overloads[2];
+        assert!(variadic.generics.is_empty());
+        assert_eq!(variadic.params.len(), 2);
+        assert_eq!(variadic.params[0].ty, Type::NonPrimitive);
+        assert!(variadic.params[1].rest);
+        assert_eq!(variadic.ret, Type::Unknown);
     }
 }

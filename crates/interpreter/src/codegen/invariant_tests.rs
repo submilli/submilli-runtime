@@ -25,6 +25,7 @@ pub(super) fn with_context_and_strings<T>(
     let validator_bodies =
         super::recursive_validators::ValidatorBodies::collect(ta, []).expect("validator bodies");
     let type_info = crate::TypeInfoTable::default();
+    let held_values = super::bounds::HeldValues::default();
     action(&CodegenCtx {
         ta,
         strings: &strings,
@@ -35,6 +36,7 @@ pub(super) fn with_context_and_strings<T>(
         file: FileId(0),
         validator_bodies: &validator_bodies,
         type_info: &type_info,
+        held_values: &held_values,
         package_string_global_idx: None,
         arities: None,
         failure: std::cell::Cell::new(None),

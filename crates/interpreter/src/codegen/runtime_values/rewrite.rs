@@ -1,5 +1,5 @@
 use super::{Flow, Place};
-use crate::{BinOp, ExprId, Ident, StmtId, Type, TypedAst, TypedExprKind, TypedStmtKind};
+use crate::{ExprId, Ident, StmtId, Type, TypedAst, TypedExprKind, TypedStmtKind};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn rewrite(
@@ -174,9 +174,8 @@ fn rewrite_expressions(
         if flow.expr_is_wide(id) {
             ast.runtime_source_types.insert(
                 id,
-                ast.try_expr(id)
+                ast.source_type(id)
                     .map_err(crate::codegen::arena_failure)?
-                    .ty
                     .clone(),
             );
             ast.try_expr_mut(id)
@@ -378,13 +377,11 @@ fn rewrite_operation(
         }
 
         TypedExprKind::OptionalChain { base, parts } => {
-            let mut source_types = vec![
-                ast.source_type(base)
-                    .map_err(crate::codegen::arena_failure)?
-                    .clone(),
-            ];
-            source_types.extend(parts.iter().map(|part| part.result_ty().clone()));
-            ast.runtime_chain_types.insert(id, source_types);
+            // `alias_receivers` recorded the chains that read through an alias.
+            if !ast.runtime_chain_types.contains_key(&id) {
+                let source_types = super::chain_source_types(ast, base, &parts)?;
+                ast.runtime_chain_types.insert(id, source_types);
+            }
             if let TypedExprKind::OptionalChain { parts, .. } = &mut ast
                 .try_expr_mut(id)
                 .map_err(crate::codegen::arena_failure)?
@@ -433,26 +430,13 @@ fn rewrite_operation(
             }
         }
         TypedExprKind::Binary { op, lhs, rhs }
-            if flow.expr_is_wide(lhs) || flow.expr_is_wide(rhs) =>
+            if flow.expr_is_wide(lhs) || flow.expr_is_wide(rhs) || flow.expr_is_wide(id) =>
         {
-            let helper = match op {
-                BinOp::Add => "add",
-                BinOp::Sub => "sub",
-                BinOp::Mul => "mul",
-                BinOp::Div => "div",
-                BinOp::Rem => "rem",
-                BinOp::Pow => "pow",
-                BinOp::BitAnd => "bitand",
-                BinOp::BitOr => "bitor",
-                BinOp::BitXor => "bitxor",
-                BinOp::Shl => "shl",
-                BinOp::Shr => "shr",
-                BinOp::UnsignedShr => "ushr",
-                BinOp::Lt => "lt",
-                BinOp::Gt => "gt",
-                BinOp::Le => "le",
-                BinOp::Ge => "ge",
-                _ => return Ok(()),
+            let Some(helper) = crate::codegen::arithmetic::arithmetic_name(op)
+                .or_else(|| op.bitwise_name())
+                .or_else(|| crate::codegen::comparison::relational_name(op))
+            else {
+                return Ok(());
             };
             ast.try_expr_mut(id)
                 .map_err(crate::codegen::arena_failure)?
@@ -641,9 +625,50 @@ fn rewrite_member_call(
         .map_err(crate::codegen::arena_failure)?
         .ty
         .clone();
-    ast.try_expr_mut(id)
+    let receiver_ty = ast
+        .source_type(method.receiver)
         .map_err(crate::codegen::arena_failure)?
-        .kind = if matches!(target_ty, Type::Unknown | Type::Void) {
+        .clone();
+    let authored_ret = ast
+        .source_type(id)
+        .map_err(crate::codegen::arena_failure)?
+        .clone();
+    let predicate_check = crate::codegen::function_emitter::expr::predicate_return_check_shape(
+        method.iface,
+        crate::MemberKey::Named(method.name),
+        &receiver_ty,
+        &authored_ret,
+    );
+    let rewritten = if let Some(checked) = predicate_check {
+        let value = ast
+            .try_push_expr(crate::TypedExpr {
+                kind,
+                ty: Type::Unknown,
+                span,
+            })
+            .map_err(crate::codegen::arena_failure)?;
+        let checked_cast = TypedExprKind::Cast {
+            value,
+            target_ty: authored_ret.clone(),
+            check: Some(Box::new(checked)),
+        };
+        if matches!(target_ty, Type::Unknown | Type::Void) {
+            let checked_id = ast
+                .try_push_expr(crate::TypedExpr {
+                    kind: checked_cast,
+                    ty: authored_ret,
+                    span,
+                })
+                .map_err(crate::codegen::arena_failure)?;
+            TypedExprKind::Cast {
+                value: checked_id,
+                target_ty,
+                check: None,
+            }
+        } else {
+            checked_cast
+        }
+    } else if matches!(target_ty, Type::Unknown | Type::Void) {
         kind
     } else {
         let value = ast
@@ -659,6 +684,9 @@ fn rewrite_member_call(
             check: None,
         }
     };
+    ast.try_expr_mut(id)
+        .map_err(crate::codegen::arena_failure)?
+        .kind = rewritten;
     Ok(())
 }
 

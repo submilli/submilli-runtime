@@ -308,6 +308,8 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         doc: crate::runtime::prelude::declaration::doc(doc),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
+        reads_this: false,
     }
 }
 
@@ -461,6 +463,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         ),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
+        reads_this: false,
     };
     defs.types.insert(
         "Map".to_string(),
@@ -469,6 +473,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Map"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: crate::GenericParameters {
                     names: vec!["K".to_string(), "V".to_string()],
                     constraints: Box::new(BTreeMap::new()),
@@ -490,6 +495,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             abstract_property: false,
                             doc: None,
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -504,6 +510,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             abstract_property: false,
                             doc: doc("/** The number of entries currently in the map. */"),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),

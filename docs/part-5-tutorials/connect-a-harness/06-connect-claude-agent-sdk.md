@@ -1,4 +1,5 @@
 ---
+product: runtime
 title: "Connect Claude Agent SDK"
 description: "Give a Claude Agent SDK agent Submilli's MCP tools and run its TypeScript programs under a registered Blueprint."
 slug: tutorials/connect-claude-agent-sdk

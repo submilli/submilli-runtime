@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: reference
 title: "Built-ins"
 description: "The globals every Submilli program has without an import: types, error classes, namespaces, and global functions, with each one's members."
 slug: reference/built-ins
@@ -39,9 +41,9 @@ Namespaces: JSON, Math, Temporal
 | `Uint8Array` | Type | Byte arrays, with hex and base64 conversion |
 | `TextEncoder`, `TextDecoder` | Type | UTF-8 encoding and decoding |
 | `Error` | Error class | The base error class. `throw` takes `Error` and its subclasses |
-| `TypeError` | Error class | Failed runtime type checks: a failed `as` cast, `x!` on `null` or `undefined`, invalid UTF-8, an invalid URL |
+| `TypeError` | Error class | Failed runtime type checks: a failed `as` cast, `x!` on `null` or `undefined`, an invalid URL |
 | `RangeError` | Error class | Out-of-range values: an array index written past the end, bigint division by zero, invalid Temporal values, and argument-size caps |
-| `MissingValueError` | Error class | A read that finds no value and no check: an array or string index out of range, a key a record doesn't have, or a regex group that didn't take part ([Language](/docs/reference/language#recordstring-v-for-runtime-keys)). `JSON.stringify` of a value with no JSON text throws it too ([Language](/docs/reference/language#json-and-stored-values)) |
+| `MissingValueError` | Error class | A read that finds no value and no check: an array or string index out of range, a key a record doesn't have, or a regex group that didn't take part ([Language](/docs/reference/language#recordstring-v-for-runtime-keys)). `JSON.stringify` of a value with no JSON text ([Language](/docs/reference/language#json-and-stored-values)) and a read of a class getter's property from a spread's copy ([Language](/docs/reference/language#other-differences)) throw it too |
 | `SyntaxError` | Error class | Text that fails to parse: `JSON.parse`, `BigInt()`, `Uint8Array.fromHex`, `new RegExp()` |
 | `URIError` | Error class | A malformed `%` escape in `decodeURI`, or a lone surrogate in `encodeURI` |
 | `ReferenceError` | Error class | Reading or writing a module variable, static field, or parameter before its declaration or initialization has run |
@@ -196,11 +198,15 @@ A homogeneous array of `T`.
 | `concat(...items: (readonly T[] \| T)[]): T[]` | Returns a new array containing this array's elements followed by each of `items`, in order. |
 | `copyWithin(target: number, start?: number, end?: number): T[]` | Copies the slots `[start, end)` to `target`, in place (overlap-safe), and returns the array. |
 | `entries(): Iterator<[number, T]>` | Returns a live `Iterator<[number, T]>` of index/element pairs. |
+| `every<S extends T>(predicate: (arg0: T, arg1: number, arg2: T[]) => boolean): this is S[]` | Returns `true` if `predicate` returned a truthy value for every element. |
 | `every(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean` | Returns `true` if `predicate` returned a truthy value for every element. |
 | `fill(value: T, start?: number, end?: number): T[]` | Sets every slot in `[start, end)` to `value`, in place, and returns the array. |
+| `filter<S extends T>(predicate: (arg0: T, arg1: number, arg2: T[]) => boolean): S[]` | Returns a new array of the elements for which `predicate` returned a truthy value. |
 | `filter(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): T[]` | Returns a new array of the elements for which `predicate` returned a truthy value. |
+| `find<S extends T>(callback: (arg0: T, arg1: number, arg2: T[]) => boolean): S \| undefined` | Returns the first element for which `callback` returns a truthy value, or `undefined` if none match. |
 | `find(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T \| undefined` | Returns the first element for which `callback` returns a truthy value, or `undefined` if none match. |
 | `findIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number` | Returns the index of the first element for which `callback` returns a truthy value, or `-1` if none match. |
+| `findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: T[]) => boolean): S \| undefined` | Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. |
 | `findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T \| undefined` | Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. |
 | `findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number` | Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. |
 | `flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[]` | Flattens nested arrays up to `depth` levels into a new array (default `1`). |
@@ -241,8 +247,10 @@ Constructor object for `Array`.
 
 | Member | Description |
 | --- | --- |
-| `from<T, U>(src: { readonly length: number } \| readonly T[] \| Iterable<T> \| Iterator<T>, mapFn?: (arg0: T, arg1: number) => U): U[]` | Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array. |
-| `isArray<T>(value: T): value is T & unknown[]` | Returns `true` when `value` is an array. |
+| `from<T>(src: { readonly length: number } \| readonly T[] \| Iterable<T> \| Iterator<T>, mapFn?: undefined): T[]` | Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array. |
+| `from<T, U>(src: { readonly length: number } \| readonly T[] \| Iterable<T> \| Iterator<T>, mapFn: (arg0: T, arg1: number) => U): U[]` | Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array. |
+| `from<T, U>(src: { readonly length: number } \| readonly T[] \| Iterable<T> \| Iterator<T>, mapFn: ((arg0: T, arg1: number) => U) \| undefined): (T \| U)[]` | Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array. |
+| `isArray(value: unknown): value is unknown[]` | Returns `true` when `value` is an array. |
 | `of<T>(...items: T[]): T[]` | Builds an array from its arguments — `Array.of(1, 2, 3)` is `[1, 2, 3]`. |
 
 ## `BigInt`
@@ -475,7 +483,10 @@ Constructor object for `Object` — the enumeration statics (`keys`/`values`/`en
 
 | Member | Description |
 | --- | --- |
-| `assign<T>(target: T, ...sources: unknown[]): T` | Copies own enumerable values from sources to the original target, in source order. |
+| `assign<T extends {}, U>(target: T, source: U): T & U` | Copies own enumerable values from sources to the original target, in source order. |
+| `assign<T extends {}, U, V>(target: T, source1: U, source2: V): T & U & V` | Copies own enumerable values from sources to the original target, in source order. |
+| `assign<T extends {}, U, V, W>(target: T, source1: U, source2: V, source3: W): T & U & V & W` | Copies own enumerable values from sources to the original target, in source order. |
+| `assign(target: object, ...sources: unknown[]): unknown` | Copies own enumerable values from sources to the original target, in source order. |
 | `entries(obj: unknown): [string, unknown][]` | Returns `[name, value]` pairs in canonical sorted key order. |
 | `fromEntries<T>(entries: readonly (readonly [number \| string, T])[] \| Iterable<readonly [number \| string, T]> \| Iterator<readonly [number \| string, T]>): { [key: string]: T }` | Creates a string-keyed object from entry pairs. |
 | `groupBy<K, T>(items: readonly T[] \| Iterable<T> \| Iterator<T>, keySelector: (arg0: T, arg1: number) => K): { [key: string]: T[] }` | Groups iterable elements by the callback's property key. |
@@ -611,7 +622,7 @@ Compiled regular expression.
 | `readonly ignoreCase: boolean` | `true` if the regex was constructed with the `i` flag (case-insensitive matching). |
 | `lastIndex: number` | Where the next `g` or `y` match starts; matching advances it, and a failed match resets it to 0. |
 | `readonly multiline: boolean` | `true` if the regex was constructed with the `m` flag (`^` / `$` match line boundaries). |
-| `readonly source: string` | The original JS-source pattern (without the leading/trailing `/`). |
+| `readonly source: string` | The pattern as a regex literal writes it between its `/`s: a `/` or a line break in it is escaped, and an empty pattern is `(?:)`. |
 | `readonly sticky: boolean` | `true` if the regex was constructed with the `y` flag (sticky / anchored at `lastIndex`). |
 | `readonly unicode: boolean` | `true` if the regex was constructed with the `u` flag. |
 | `constructor(source: string \| RegExp, flags?: string)` |  |
@@ -667,7 +678,7 @@ A hash-backed unique-value collection.
 | `entries(): Iterator<[T, T]>` | Returns a lazy `Iterator<[T, T]>` of `[value, value]` pairs (the element repeats, mirroring `Map#entries`). |
 | `forEach(callback: (arg0: T, arg1: T, arg2: Set<T>) => void): void` | Calls `callback(value, value, set)` once for each element in insertion order, including elements the callback adds. |
 | `has(value: T): boolean` | Returns `true` when `value` is present. |
-| `intersection<U>(other: ReadonlySet<U>): Set<T>` | Returns a new set with the elements present in both this set and `other`. |
+| `intersection<U>(other: ReadonlySet<U>): Set<T & U>` | Returns a new set with the elements present in both this set and `other`. |
 | `isDisjointFrom<U>(other: ReadonlySet<U>): boolean` | Returns `true` when this set and `other` share no elements. |
 | `isSubsetOf<U>(other: ReadonlySet<U>): boolean` | Returns `true` when every element of this set is in `other`. |
 | `isSupersetOf<U>(other: ReadonlySet<U>): boolean` | Returns `true` when every element of `other` is in this set. |
@@ -867,9 +878,9 @@ Constructor object for `Uint8Array`.
 | Member | Description |
 | --- | --- |
 | `readonly BYTES_PER_ELEMENT: number` | The size in bytes of each element: always `1`. |
-| `new (values?: number \| number[]): Uint8Array` | Build a new `Uint8Array`. |
+| `new (values?: number \| readonly number[]): Uint8Array` | Build a new `Uint8Array`. |
 | `alloc(n: number): Uint8Array` | Allocate a zero-filled `Uint8Array` of length `n`. |
-| `fromArray(values: number[]): Uint8Array` | Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`. |
+| `fromArray(values: readonly number[]): Uint8Array` | Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`. |
 | `fromBase64(s: string, options?: Base64Options): Uint8Array` | Decode `s` as base64; `options.alphabet` picks standard vs URL-safe. |
 | `fromBytes(other: Uint8Array): Uint8Array` | Returns a deep copy of `other`. |
 | `fromHex(s: string): Uint8Array` | Decode `s` as a hex string. |

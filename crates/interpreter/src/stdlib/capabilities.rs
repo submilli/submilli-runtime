@@ -154,7 +154,7 @@ const FS: &[Capability] = &[
     Capability {
         name: "fs.read",
         main_denial: None,
-        summary: "Read files and code workspace content (including search and ignore rules)",
+        summary: "Read files, CSV tables, and code workspace content (including search and ignore rules)",
         filter_fields: &[
             PATH,
             field(

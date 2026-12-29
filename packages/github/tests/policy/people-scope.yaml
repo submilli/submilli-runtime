@@ -14,6 +14,12 @@ permissions:
     - capability: github.com/forks.list
       filter: owner == "allowed-org" and repo == "repo"
       action: allow
+    - capability: github.com/traffic.views
+      filter: owner == "allowed-org" and repo == "repo"
+      action: allow
+    - capability: github.com/traffic.clones
+      filter: owner == "allowed-org" and repo == "repo"
+      action: allow
     - capability: github.com/users.get
       filter: login glob "octocat*" or login == "dependabot[bot]"
       action: allow

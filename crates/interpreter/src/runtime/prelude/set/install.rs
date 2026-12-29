@@ -326,6 +326,8 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         doc: crate::runtime::prelude::declaration::doc(doc),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
+        reads_this: false,
     }
 }
 
@@ -466,7 +468,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         (
             "intersection".to_string(),
             algebra(
-                set(t()),
+                set(Type::intersection(vec![t(), u()])),
                 "/**\n * Returns a new set with the elements present in both this set and `other`.\n * Neither input is modified.\n */",
             ),
         ),
@@ -524,6 +526,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Set"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: crate::GenericParameters {
                     names: vec!["T".to_string()],
                     constraints: Box::new(BTreeMap::new()),
@@ -542,6 +545,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             abstract_property: false,
                             doc: None,
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -556,6 +560,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             abstract_property: false,
                             doc: doc("/** The number of elements currently in the set. */"),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),

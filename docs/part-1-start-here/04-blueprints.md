@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: explanation
 title: "Blueprints"
 description: "The Blueprint in full: default deny, rules per caller, the variable the application binds, secrets, files, and models, and what no rule can grant."
 slug: blueprints
@@ -18,15 +20,14 @@ runs the agent's programs inside. What the plan doesn't include, the
 environment doesn't have.
 
 The plan is written once, by you (or your coding assistant, with our skill),
-outside the model, and the runtime reads it on every call. In the quickstart you wrote one with a single rule and
-watched the environment refuse one call. This chapter is the plan in full:
+outside the model, and the runtime reads it on every permission-gated call. This chapter is the plan in full:
 what it says, how a call is decided against it, and where its power stops.
 
 
 
 ## What the plan says
 
-A Blueprint has six parts:
+The main parts of a Blueprint are:
 
 1. **Packages.** The Submilli Packages the program may import. They are like
    npm packages, but written for Submilli, so every operation in them can
@@ -75,7 +76,7 @@ Package operation, fails with a permission error. Each rule you add widens that.
 
 A rule has three fields. `capability` is the name the Package or the standard
 library gave the operation. `filter` is optional and tests the fields the
-operation reports. `action` is `allow` or `deny`.
+operation reports. `action` is `allow`, `deny`, `ask-human`, or `ask-admin`. The last two pause the call until a person decides, where the connection supports it.
 
 ```yaml
 permissions:
@@ -103,7 +104,7 @@ apart, and the Blueprint gives each a separate list of rules. `main` holds
 the rules for the generated code, and each Package has a list under its name. Permissions are per
 caller, not per program.
 
-A Package declares its **capabilities**. It *provides* operations a
+A Package declares its **Capabilities**. It *provides* operations a
 program can be granted, such as `pied-piper.example/credits.apply`. It *requires*
 what its own code needs to do its job, such as an HTTP request to the
 billing host and the secret that authenticates it.

@@ -15,6 +15,7 @@ pub(crate) mod checked_call;
 pub mod code;
 pub mod cost;
 pub mod crypto;
+pub mod csv;
 pub(crate) mod dot_segments;
 pub mod embedding;
 pub mod fs;
@@ -45,8 +46,8 @@ pub mod ws;
 
 use wasmtime::Linker;
 
-use crate::PackageDeclaration;
 use crate::runtime::StoreData;
+use crate::{PackageDeclaration, Type};
 
 /// A standard-library package that exists only when the embedder provides it.
 ///
@@ -214,6 +215,13 @@ pub(crate) fn unavailable_import(module: &str) -> Option<(String, Vec<String>)> 
     ))
 }
 
+/// `readonly element[]`: how a host package declares an array it only reads. A
+/// mutable array is invariant, so a caller's `string[]` is no
+/// `(string | Prompt)[]`, but it is a `readonly (string | Prompt)[]`.
+pub(crate) fn read_only_array(element: Type) -> Type {
+    Type::Readonly(Box::new(Type::Array(Box::new(element))))
+}
+
 /// The core packages: what [`Stdlib::core`] offers.
 pub fn stdlib_package_declarations() -> Vec<PackageDeclaration> {
     Stdlib::core().package_declarations()
@@ -229,6 +237,7 @@ fn core_package_declarations() -> Vec<PackageDeclaration> {
         code::package_declaration(),
         cost::package_declaration(),
         crypto::package_declaration(),
+        csv::package_declaration(),
         embedding::package_declaration(),
         fs::package_declaration(),
         git::package_declaration(),
@@ -249,6 +258,7 @@ fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Resu
     code::install(linker)?;
     cost::install(linker)?;
     crypto::install(linker)?;
+    csv::install(linker)?;
     embedding::install(linker)?;
     fs::install(linker)?;
     git::install(linker)?;
@@ -269,6 +279,7 @@ fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Resu
 pub(crate) fn host_views() -> impl Iterator<Item = &'static abi::HostView> {
     [
         embedding::HOST_VIEWS,
+        fs::HOST_VIEWS,
         http::HOST_VIEWS,
         skills::HOST_VIEWS,
         url::HOST_VIEWS,
@@ -292,6 +303,108 @@ mod optional_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mutable array is invariant, so a parameter declared as one refuses a
+    /// caller's array of a narrower element, and a `readonly` array.
+    #[test]
+    fn host_functions_take_read_only_arrays() {
+        fn takes_mutable_array(ty: &Type) -> bool {
+            match ty {
+                Type::Array(_) => true,
+                Type::Readonly(array) => {
+                    matches!(array.as_ref(), Type::Array(element) if takes_mutable_array(element))
+                }
+                Type::Union(members) => members.iter().any(takes_mutable_array),
+                Type::Object { fields, .. } => {
+                    fields.values().any(|field| takes_mutable_array(&field.ty))
+                }
+                _ => false,
+            }
+        }
+
+        let all = Stdlib::core()
+            .with(OptionalPackage::Agents)
+            .with(OptionalPackage::Skills);
+        let mut functions = Vec::new();
+        for defs in all.package_declarations() {
+            for value in defs.values.values() {
+                if let crate::ValueKind::Function {
+                    params, overloads, ..
+                } = &value.kind
+                {
+                    functions.push((value.mangled_name.clone(), params.clone()));
+                    for overload in overloads {
+                        functions.push((value.mangled_name.clone(), overload.params.clone()));
+                    }
+                }
+            }
+            for symbol in defs.types.values() {
+                let (crate::TypeKind::Interface { methods, .. }
+                | crate::TypeKind::Class { methods, .. }) = &symbol.kind
+                else {
+                    continue;
+                };
+                for (name, method) in methods {
+                    for signature in method.signatures() {
+                        let mangled = crate::mangle::extend(&symbol.mangled_name, name);
+                        functions.push((mangled, signature.params));
+                    }
+                }
+            }
+        }
+        assert!(functions.len() > 50, "{} functions", functions.len());
+        for (function, params) in functions {
+            for param in params.iter().filter(|param| !param.rest) {
+                assert!(
+                    !takes_mutable_array(&param.ty),
+                    "{function} takes `{}: {}`",
+                    param.name,
+                    param.ty
+                );
+            }
+        }
+    }
+
+    /// The option objects a program passes hold arrays the host only reads too.
+    #[test]
+    fn a_program_can_pass_its_read_only_arrays_to_host_functions() {
+        let source = r#"
+            import llm, { Prompt } from "submilli:llm";
+            import embedding from "submilli:embedding";
+            import csv from "submilli:csv";
+            import http from "submilli:http";
+            import ws from "submilli:ws";
+            import code from "submilli:code";
+            import { ask, Question, Choice, DismissParamValue } from "submilli:human";
+
+            const names: readonly string[] = ["a", "b"];
+            const rows: readonly (readonly string[])[] = [names];
+            const choices: readonly Choice[] = [{ value: "a", label: "A" }];
+            const question: Question = { text: "Which?", answer: "choice", choices };
+            const questions: readonly Question[] = [question];
+            const prompt: Prompt = { prompt: "Read", files: names };
+            const prompts: readonly (string | Prompt)[] = ["Hi", prompt];
+
+            function main(): void {
+                llm.texts("m", names);
+                llm.texts("m", prompts);
+                llm.batch<string>("m", prompts);
+                llm.text("m", "p", names);
+                embedding.embed("m", names, "query");
+                csv.stringify(rows);
+                csv.parseRecords("a,b", { columns: names });
+                http.post("https://example.com", names);
+                ws.exchange("wss://example.com", names, { subprotocols: names });
+                code.search("x", { include: names, exclude: names });
+                ask(questions);
+                const bytes: readonly number[] = [1, 2];
+                Uint8Array.fromArray(bytes);
+                new Uint8Array(bytes);
+                const dismissed: DismissParamValue = names;
+            }
+        "#;
+        crate::compile::typecheck(source, crate::FileId(0)).expect("read-only arrays are accepted");
+    }
 
     /// Runtime-generic hosts declare their descriptor ABI independently of
     /// additional compile-time schema policies.
@@ -320,11 +433,11 @@ mod tests {
         );
     }
 
-    /// Every `Direct` interface with properties is a host-backed value whose
-    /// getters and `JSON.stringify` both read its view, so each needs one
-    /// listing exactly its declared properties.
+    /// Every `Direct` interface is a host-backed value whose getters,
+    /// `JSON.stringify` and string all read its view, so each needs one listing
+    /// exactly its declared properties, and its `toString` when it declares one.
     #[test]
-    fn every_host_backed_interface_has_a_view_of_its_properties() {
+    fn every_host_backed_interface_has_a_view_of_its_members() {
         let mut declared = std::collections::BTreeMap::new();
         let all = Stdlib::core()
             .with(OptionalPackage::Agents)
@@ -333,16 +446,16 @@ mod tests {
             for (name, symbol) in &defs.types {
                 if let crate::TypeKind::Interface {
                     properties,
+                    methods,
                     dispatch: crate::Dispatch::Direct,
                     ..
                 } = &symbol.kind
-                    && !properties.is_empty()
                 {
                     let names: std::collections::BTreeSet<String> =
                         properties.keys().cloned().collect();
                     declared.insert(
                         (defs.package_name.clone(), name.as_str().to_string()),
-                        names,
+                        (names, methods.contains_key("toString")),
                     );
                 }
             }
@@ -360,28 +473,30 @@ mod tests {
                 "{} repeats a property",
                 view.interface
             );
-            viewed.insert((view.module.to_string(), view.interface.to_string()), names);
+            viewed.insert(
+                (view.module.to_string(), view.interface.to_string()),
+                (names, view.own_to_string.is_some()),
+            );
         }
         assert_eq!(viewed, declared);
     }
 
-    /// Host-backed values are told apart by their backing struct, so two
-    /// interfaces whose layouts canonicalize to one type must show the same
-    /// properties.
+    /// Host-backed values are told apart by their backing struct, so no two
+    /// interfaces' layouts may canonicalize to one type: a value would print
+    /// the other interface's name.
     #[test]
-    fn views_sharing_a_backing_struct_show_the_same_properties() {
+    fn every_view_has_a_backing_struct_of_its_own() {
         let engine = crate::RuntimeConfig::default().engine().unwrap();
         let mut seen: Vec<(wasmtime::StructType, &abi::HostView)> = Vec::new();
         for view in host_views() {
             let backing = (view.backing)(&engine).unwrap();
             for (other, earlier) in &seen {
-                if *other == backing {
-                    assert_eq!(
-                        earlier.properties, view.properties,
-                        "{} and {} share a layout",
-                        earlier.interface, view.interface
-                    );
-                }
+                assert!(
+                    *other != backing,
+                    "{} and {} share a layout",
+                    earlier.interface,
+                    view.interface
+                );
             }
             seen.push((backing, view));
         }

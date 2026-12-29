@@ -282,6 +282,11 @@ This repository uses separate release paths depending on what changed:
   `.github/workflows/chart-release.yml`): publishes the Helm chart while
   keeping its runtime `appVersion` unchanged.
 
+- **CLI distribution** (`.github/workflows/cli-distribution.yml`, see
+  [distribution/README.md](distribution/README.md)): runs after a successful
+  runtime release and publishes the `submilli` npm launcher and the
+  `submilli/homebrew-tap` formula from the release's executables.
+
 Any PR that changes the `submilli-front-end` contract must note in its
 description that a `front-end-release` must precede the next runtime release.
 

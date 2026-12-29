@@ -2,4 +2,4 @@
 import { introduction } from '../lib/videos';
 import VideoPlayer from './VideoPlayer.astro';
 ---
-<VideoPlayer film={introduction} />
+{introduction && <VideoPlayer film={introduction} />}

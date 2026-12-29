@@ -8,7 +8,7 @@ use super::fuel::WorkBudget;
 use super::vfs::{Access, Placement, VfsMode};
 use super::{OpenFileGuard, QuotaCharge, QuotaExceeded, Vfs};
 use std::fs::File;
-use std::io::{BufWriter, Read, Seek, SeekFrom};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -232,9 +232,22 @@ impl DirectoryReader {
     }
 }
 
+/// Process-local file handle backing a [`ReaderHandle`]. Line readers retain a
+/// persistent [`BufReader`] across sequential calls so reads do not re-read 8 KiB
+/// from the OS per line.
+pub(crate) enum ReaderFile {
+    Unbuffered(File),
+    Buffered {
+        reader: BufReader<File>,
+        /// Logical byte offset at the start of `reader`'s unread buffer, or `None`
+        /// after an error so the next read re-anchors with an explicit seek.
+        offset: Option<u64>,
+    },
+}
+
 /// An open reader's process-local file, cursor and disk-quota hold.
 pub(crate) struct ReaderHandle {
-    pub(crate) file: Option<File>,
+    pub(crate) file: Option<ReaderFile>,
     pub(crate) position: ReadPosition,
     pub(crate) held: Option<OpenFileGuard>,
 }

@@ -3044,6 +3044,198 @@ fn a_value_made_only_from_primitives_is_the_bodys_own() {
 }
 
 #[test]
+fn an_element_a_loop_takes_may_be_the_callers_object() {
+    for body in [
+        "for (const e of [input.settings]) e.id = \"x\";",
+        "for (const e of Array.from([input.settings])) e.id = \"x\";",
+        "for (const e of Array.of(input.settings)) e.id = \"x\";",
+        "for (const e of [SCRATCH]) e.id = \"x\";",
+        "const all: Ctx[] = [];\n\
+         all.push(input.settings);\n\
+         for (const e of all) e.id = \"x\";",
+        "const all = [input.settings];\n\
+         for (const e of all.slice()) e.id = \"x\";",
+        "const byId = new Map<string, Ctx>();\n\
+         byId.set(\"a\", input.settings);\n\
+         for (const [_key, e] of byId) e.id = \"x\";",
+        "const byId = new Map<string, Ctx>([[\"a\", SCRATCH]]);\n\
+         for (const e of byId.values()) e.id = \"x\";",
+        "const all = new Set<Ctx>([input.settings]);\n\
+         for (const e of all) e.id = \"x\";",
+        "const all = new Set<Ctx>(input.byId.values());\n\
+         for (const e of all) e.id = \"x\";",
+        "for (const group of [[input.settings]]) {\n\
+         for (const e of group) e.id = \"x\";\n\
+         }",
+        "for (const e of [input.settings]) { const same = e; same.id = \"x\"; }",
+        "let last: Ctx = { id: \"\" };\n\
+         for (const e of [SCRATCH]) last = e;\n\
+         last.id = \"x\";",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(
+            examined_because(&body),
+            Some(
+                "`run` changes a value the body does not own before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{body}"
+        );
+    }
+    for body in [
+        "for (const e of [{ id: input.id }]) e.id = \"x\";",
+        "const all: Ctx[] = [];\n\
+         all.push({ id: input.id });\n\
+         for (const e of all) e.id = \"x\";",
+        "for (const e of [input.settings]) send(e.id);",
+        "const own: Record<string, Ctx> = { a: { id: \"\" } };\n\
+         for (const key of Object.keys({ a: input.settings })) own[key].id = \"x\";",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(examined_because(&body), None, "{body}");
+    }
+}
+
+#[test]
+fn a_method_may_change_the_callers_object_a_loop_takes() {
+    for change in ["list.push(\"x\")", "list.sort().push(\"x\")"] {
+        assert_eq!(
+            examined_because(&format!(
+                "for (const list of input.lists.slice()) {change};\n\
+                 check(\"x/run\", {{ id: input.id }});"
+            )),
+            Some(
+                "`run` changes the receiver of `push` before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn what_is_passed_with_an_element_a_loop_takes_reaches_the_check() {
+    for head in [
+        "for (const e of [SCRATCH])",
+        "for (const e of [input.settings].slice())",
+        "const byId = new Map<string, Ctx>([[\"a\", { id: \"\" }]]);\n\
+         for (const e of byId.values())",
+    ] {
+        let body = format!(
+            "{head} {{\n\
+             fill(e, input.other);\n\
+             check(\"x/run\", {{ id: e.id }});\n\
+             }}"
+        );
+        let messages = probe(&body);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("`input.other` is read inside a loop")),
+            "{body}: {messages:?}"
+        );
+    }
+}
+
+/// A new value stays the body's own when a method changes it and returns it,
+/// but an object the method put inside it is still the caller's or a global's.
+#[test]
+fn a_new_value_a_method_changed_and_returned_is_the_bodys_own() {
+    for body in [
+        "const flags = Array.from({ length: input.items.length }, () => 1).fill(0);\n\
+         flags[0] = 1;",
+        "const ids = input.channelIds.slice().sort(byName).reverse();\n\
+         ids[0] = \"x\";",
+        "input.channelIds.slice()?.fill(\"\").sort(byName);",
+        "const ids = input.channelIds.slice();\n\
+         ids.sort(byName).reverse().fill(\"\");",
+        "const bytes = new Uint8Array(input.items.length).fill(1);\n\
+         bytes[0] = 2;",
+        "const names = new Map<string, string>().set(input.id, input.kind);\n\
+         names.set(\"x\", \"y\");",
+        "const names = new Set<string>().add(input.id);\n\
+         names.add(\"x\");",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(examined_because(&body), None, "{body}");
+    }
+    for body in [
+        "const held = Array.from({ length: 2 }, () => toBody(\"\", \"\")).fill(input.settings);\n\
+         held[0].id = \"x\";",
+        "const held = Array.from({ length: 2 }, () => toBody(\"\", \"\")).fill(SCRATCH);\n\
+         held[0].id = \"x\";",
+        // Through a local that holds one.
+        "const all = [input.settings];\n\
+         const held = all.slice().reverse();\n\
+         held[0].id = \"x\";",
+        "const all = [input.settings];\n\
+         const held = all.slice();\n\
+         held[0].id = \"x\";",
+        "const all = [SCRATCH];\n\
+         const held = [...all];\n\
+         held[0].id = \"x\";",
+        "const all = [input.settings];\n\
+         const held = new Map<string, Ctx[]>().set(\"a\", all);\n\
+         const group = held.get(\"a\");\n\
+         if (group !== undefined) group[0].id = \"x\";",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(
+            examined_because(&body),
+            Some(
+                "`run` changes a value the body does not own before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{body}"
+        );
+    }
+    // One read back by a method, which the walk doesn't follow by key.
+    for body in [
+        "const held = new Map<string, string[]>().set(\"a\", input.channelIds);\n\
+         held.get(\"a\")?.push(\"z\");",
+        "const held = new Map<string, string[]>();\n\
+         held.set(\"a\", input.channelIds);\n\
+         held.get(\"a\")?.push(\"z\");",
+        "const held = [[\"\"]].fill(input.channelIds);\n\
+         held.at(0)?.push(\"z\");",
+        "const held = [[\"\"]].fill(input.channelIds);\n\
+         held.pop()?.push(\"z\");",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(
+            examined_because(&body),
+            Some(
+                "`run` changes the receiver of `push` before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{body}"
+        );
+    }
+    for (receiver, method, argument) in [
+        ("input.channelIds", "sort", "byName"),
+        ("box()", "fill", "\"\""),
+    ] {
+        let body = format!(
+            "const ids = {receiver}.{method}({argument});\n\
+             ids[0] = \"x\";\n\
+             check(\"x/run\", {{ id: input.id }});"
+        );
+        assert_eq!(
+            examined_because(&body),
+            Some(format!(
+                "`run` changes the receiver of `{method}` before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+            )),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn callable_interface_calls_are_treated_as_function_values_without_leaking_at_call() {
     let called = findings(&[(
         "lib",

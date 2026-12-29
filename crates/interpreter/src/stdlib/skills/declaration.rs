@@ -66,6 +66,8 @@ fn skill_methods() -> BTreeMap<String, MethodSig> {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         },
     )])
 }

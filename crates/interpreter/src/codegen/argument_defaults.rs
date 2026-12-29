@@ -41,13 +41,42 @@ pub(super) fn emit_argument(
     emitter.instruction(Instruction::LocalGet(saved));
     // The value is known not to be `undefined` here, so a primitive slot
     // takes the defined part's representation.
-    let present = crate::typechecker::infer::narrowing::strip_undefined(source);
+    // An `unknown` converts as it does for a parameter without a default.
+    let present = if source == &Type::Unknown {
+        Type::Unknown
+    } else {
+        crate::typechecker::infer::narrowing::strip_undefined(source)
+    };
     if present != *source {
         cast::emit_cast_to(emitter, ctx, &present)?;
     }
     cast::emit_coerce_to_wasm_slot_with_rest(emitter, ctx, &present, slot, target_is_rest)?;
     emitter.emit_end();
     Ok(())
+}
+
+/// Materialize an omitted trailing parameter's default value directly into its
+/// Wasm slot, honoring defaults that distinguish omission from explicit
+/// `undefined` (`OmittedNumber` and `OmittedString`).
+pub(super) fn emit_omitted_default(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    slot: ValType,
+    target_is_rest: bool,
+    value: &DefaultValue,
+) -> Result<(), CompilerFailure> {
+    let ty = match value {
+        DefaultValue::OmittedNumber { omitted, .. } => {
+            emitter.instruction(Instruction::F64Const((*omitted).into()));
+            Type::Number
+        }
+        DefaultValue::OmittedString(text) => {
+            emit_inline_string_literal(emitter, ctx, text)?;
+            Type::String
+        }
+        other => emit_default(emitter, ctx, other)?,
+    };
+    cast::emit_coerce_to_wasm_slot_with_rest(emitter, ctx, &ty, slot, target_is_rest)
 }
 
 fn emit_default(

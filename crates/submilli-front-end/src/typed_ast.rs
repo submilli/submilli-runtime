@@ -127,6 +127,19 @@ pub enum TypedExprKind {
     ClassValue {
         class: MangledName,
     },
+    /// Whether a private static field (`static #s = 1`) is defined yet: `true`
+    /// once its initializer has run, `false` before. `mangled` is its global,
+    /// as in [`TypedExprKind::GlobalRef`]. A `boolean` that evaluates nothing
+    /// and never throws. It is the second half of a private static's brand
+    /// check; see [`TypedClassDecl`].
+    ///
+    /// The field's initialization is an [`TypedStmtKind::AssignGlobal`] of its
+    /// own in [`TypedAst::top_level_statements`], not nested in another
+    /// statement, of an `Undefined` value when the source has no initializer.
+    /// Codegen takes a field with no such statement as defined from the start.
+    PrivateStaticDefined {
+        mangled: MangledName,
+    },
     /// Evaluate `effect`, discard its value, then yield `result`.
     ///
     /// The `void` operator lowers to this with an undefined result. It also
@@ -1235,7 +1248,11 @@ pub struct TypedAst {
     /// Every read that may find no value and reaches a check or a place
     /// that holds `undefined`, with its written type: the type tsc reports,
     /// before the typechecker widened it with `undefined` (unchanged where it
-    /// already held `undefined`). Tools show the written type (see
+    /// already held `undefined`). A [`TypedExprKind::Undefined`] that initializes
+    /// a binding of `maybe_missing_locals` may be listed too, with the written
+    /// type `undefined`: the binding is then missing, as after a read that
+    /// found no value. A front end writes one where it lowers `vs[i]?.v` to a
+    /// branch of its own. Tools show the written type (see
     /// [`TypedAst::written_type`]); codegen takes a read listed here as a
     /// check of a maybe-missing local, and as a value that may clear a
     /// present flag. A use not listed tests the value, except a use of a
@@ -1520,11 +1537,19 @@ pub enum TypedTypeDecl {
 ///   (`this.#s`) reaches it only when `this` is the declaring class itself,
 ///   and JavaScript throws `TypeError` when the method is called on a
 ///   subclass: a front end tests `this === C` before the read, or refuses it.
+///   JavaScript defines a private static field when its initializer runs, so a
+///   read or write before that throws `TypeError`, where one of a public
+///   static throws `ReferenceError`. Codegen tells the two apart by the
+///   `private_name` flag of the class's `static_fields` entry, which the
+///   storage of a static auto-accessor sets too.
 /// - `#x in o` is JavaScript's brand check. For an instance member it is
 ///   [`TypedExprKind::InstanceOf`] of the declaring class, which an instance
 ///   of the class or a subclass passes. For a private static it is whether
 ///   `o` is the declaring class itself (`o === C`), which neither an instance
-///   nor a subclass is.
+///   nor a subclass is. A private static field must be defined as well:
+///   `o === C && d`, where `d` is [`TypedExprKind::PrivateStaticDefined`]. A
+///   private static method or accessor is defined before any initializer runs
+///   and needs no such test.
 /// - A package's declaration carries the flag on its [`crate::FieldSig`],
 ///   [`crate::AccessorSig`] and [`crate::MethodSig`], including a private
 ///   accessor's property field: a consumer needs the members to lay out a

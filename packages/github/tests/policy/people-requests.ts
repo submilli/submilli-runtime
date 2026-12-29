@@ -1,6 +1,6 @@
 // Run through `submilli run --blueprint people-requests.yaml`, not the allow-all build test runner.
 import {
-    getUser, listForks, listRepositoryEvents, listStargazers, listUserOrganizations, listUserSocialAccounts,
+    getTrafficClones, getTrafficViews, getUser, listForks, listRepositoryEvents, listStargazers, listUserOrganizations, listUserSocialAccounts,
 } from "@submilli/github";
 
 // The blueprint denies the package every request, so one that passes main's check stops
@@ -24,6 +24,8 @@ function main(): string {
     assertSent("events", () => { listRepositoryEvents("Allowed-Org", "Repo.js", { limit: 2 }); });
     assertSent("stargazers", () => { listStargazers("Allowed-Org", "Repo.js", { limit: 2 }); });
     assertSent("forks", () => { listForks("Allowed-Org", "Repo.js", { limit: 2 }); });
+    assertSent("traffic views", () => { getTrafficViews("Allowed-Org", "Repo.js", { per: "week" }); });
+    assertSent("traffic clones", () => { getTrafficClones("Allowed-Org", "Repo.js"); });
     assertSent("profile", () => { getUser("OctoCat"); });
     assertSent("organizations", () => { listUserOrganizations("OctoCat", { limit: 2 }); });
     assertSent("social accounts", () => { listUserSocialAccounts("OctoCat", { limit: 2 }); });

@@ -13,6 +13,10 @@
 //! can't hold, and its default would be a wrong value or a null reference. The
 //! message names the class, as Node's does for a class not yet initialized.
 //!
+//! A private static field is the exception: JavaScript has no `#s` on the class
+//! until its initializer runs, so using it earlier throws a `TypeError` there
+//! and here. Its flag also answers `PrivateStaticDefined`.
+//!
 //! A class is guarded the same way: constructing it, calling one of its
 //! static methods or testing `instanceof` against it before its declaration
 //! has run throws. Its flag is set where the declaration stands, before its
@@ -22,7 +26,7 @@
 //! function is guarded. Before that point nothing can reach a function body,
 //! so the binding is always initialized by the time any function uses it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wasm_encoder::{BlockType, ConstExpr, GlobalSection, GlobalType, Instruction, ValType};
 
@@ -36,10 +40,56 @@ use crate::{MangledName, StmtId, TypedAst, TypedExprKind, TypedStmtKind};
 #[derive(Clone, Debug, PartialEq)]
 pub struct InitGuard {
     pub global: MangledName,
-    /// The name the `ReferenceError` reports: the variable, or a static
-    /// field's class.
-    pub binding: String,
+    pub subject: GuardSubject,
     pub declared_by: StmtId,
+}
+
+/// What a guard protects, which decides the error an early use throws.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuardSubject {
+    /// A variable, a class, or a public static field, reported by its class's
+    /// name. An early use throws a `ReferenceError`.
+    Binding(String),
+    /// A private static field, by its name (`#s`). An early use throws a
+    /// `TypeError`.
+    PrivateStatic(String),
+}
+
+/// How a guarded global is used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+impl GuardSubject {
+    /// The error class an early use throws.
+    pub fn error_class(&self) -> &'static str {
+        match self {
+            Self::Binding(_) => "ReferenceError",
+            Self::PrivateStatic(_) => "TypeError",
+        }
+    }
+
+    /// Every message an early use can throw.
+    pub fn messages(&self) -> [String; 2] {
+        [Access::Read, Access::Write].map(|access| self.message(access))
+    }
+
+    /// The error's message, worded as Node words it.
+    pub fn message(&self, access: Access) -> String {
+        match (self, access) {
+            (Self::Binding(binding), _) => {
+                format!("Cannot access '{binding}' before initialization")
+            }
+            (Self::PrivateStatic(name), Access::Read) => format!(
+                "Cannot read private member {name} from an object whose class did not declare it"
+            ),
+            (Self::PrivateStatic(name), Access::Write) => format!(
+                "Cannot write private member {name} to an object whose class did not declare it"
+            ),
+        }
+    }
 }
 
 /// A class that can be used before its declaration has run.
@@ -61,7 +111,7 @@ pub struct InitFlag {
     /// The statement that initializes a global; `None` for a class, which no
     /// statement writes.
     pub declared_by: Option<StmtId>,
-    pub message: String,
+    pub subject: GuardSubject,
 }
 
 /// The module globals that need an initialization flag, in declaration order.
@@ -77,6 +127,7 @@ pub fn guarded_globals(ta: &TypedAst) -> Result<Vec<InitGuard>, CompilerFailure>
         .map(|g| &g.mangled_name)
         .filter(|mangled| !inherited_statics.contains(*mangled))
         .collect();
+    let private_statics = private_static_names(ta);
     let mut seen = BTreeSet::new();
     let mut code_may_have_run = false;
     let mut guards = Vec::new();
@@ -97,7 +148,10 @@ pub fn guarded_globals(ta: &TypedAst) -> Result<Vec<InitGuard>, CompilerFailure>
         }
         guards.push(InitGuard {
             global: mangled.clone(),
-            binding: reported_binding(&ident.name).to_string(),
+            subject: match private_statics.get(mangled) {
+                Some(name) => GuardSubject::PrivateStatic((*name).to_string()),
+                None => GuardSubject::Binding(reported_binding(&ident.name).to_string()),
+            },
             declared_by: stmt_id,
         });
     }
@@ -140,6 +194,16 @@ pub fn guarded_classes(ta: &TypedAst) -> Result<Vec<ClassGuard>, CompilerFailure
     Ok(guards)
 }
 
+/// What each flag protects, for the analysis pass, which interns the messages
+/// and notes the error classes the checks throw.
+pub fn guard_subjects(ta: &TypedAst) -> Result<Vec<GuardSubject>, CompilerFailure> {
+    let globals = guarded_globals(ta)?.into_iter().map(|guard| guard.subject);
+    let classes = guarded_classes(ta)?
+        .into_iter()
+        .map(|class| GuardSubject::Binding(class.name));
+    Ok(globals.chain(classes).collect())
+}
+
 fn inherited_static_global_names(ta: &TypedAst) -> BTreeSet<MangledName> {
     ta.types
         .iter()
@@ -150,6 +214,29 @@ fn inherited_static_global_names(ta: &TypedAst) -> BTreeSet<MangledName> {
             _ => None,
         })
         .flatten()
+        .collect()
+}
+
+/// The private static fields' names (`#s`), by their globals.
+fn private_static_names(ta: &TypedAst) -> BTreeMap<MangledName, &str> {
+    ta.types
+        .iter()
+        .filter_map(|decl| match decl {
+            crate::TypedTypeDecl::Class(class) => Some(class),
+            _ => None,
+        })
+        .flat_map(|class| {
+            class
+                .static_fields
+                .iter()
+                .filter(|(_, field)| field.private_name)
+                .map(|(name, _)| {
+                    (
+                        crate::mangle::static_member(&class.mangled_name, name),
+                        name.as_str(),
+                    )
+                })
+        })
         .collect()
 }
 
@@ -180,11 +267,6 @@ fn reported_binding(global_name: &str) -> &str {
         .map_or(global_name, |(class, _)| class)
 }
 
-/// The `ReferenceError` message for a binding, worded as Node words it.
-pub fn before_initialization_message(binding: &str) -> String {
-    format!("Cannot access '{binding}' before initialization")
-}
-
 /// Allocates one flag per guarded global and class, starting unset. Returns
 /// how many globals were added.
 pub fn allocate_flags(
@@ -201,7 +283,7 @@ pub fn allocate_flags(
             InitFlag {
                 flag_idx,
                 declared_by: Some(guard.declared_by),
-                message: before_initialization_message(&guard.binding),
+                subject: guard.subject.clone(),
             },
         );
     }
@@ -214,7 +296,7 @@ pub fn allocate_flags(
                 InitFlag {
                     flag_idx,
                     declared_by: None,
-                    message: before_initialization_message(&class.name),
+                    subject: GuardSubject::Binding(class.name.clone()),
                 },
             );
         }
@@ -240,17 +322,60 @@ fn allocate_flag(
     Ok(flag_idx)
 }
 
-/// Before an access to a guarded global, throw unless its binding is
-/// initialized.
+/// Before a read or other use of a guarded global, function or class, throw
+/// unless its binding is initialized.
 pub(crate) fn emit_check(emitter: &mut FunctionEmitter, ctx: &CodegenCtx, global: &MangledName) {
+    emit_access_check(emitter, ctx, global, Access::Read);
+}
+
+/// [`emit_check`] before a write to a guarded global.
+pub(crate) fn emit_write_check(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    global: &MangledName,
+) {
+    emit_access_check(emitter, ctx, global, Access::Write);
+}
+
+fn emit_access_check(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    global: &MangledName,
+    access: Access,
+) {
     let Some(flag) = ctx.symbols.init_guard(global) else {
         return;
     };
     emitter.instruction(Instruction::GlobalGet(flag.flag_idx));
     emitter.instruction(Instruction::I32Eqz);
     emitter.emit_if(BlockType::Empty);
-    crate::codegen::throw::emit_reference_error_throw(emitter, ctx, &flag.message);
+    crate::codegen::throw::emit_builtin_error_throw(
+        emitter,
+        ctx,
+        flag.subject.error_class(),
+        &flag.subject.message(access),
+    );
     emitter.emit_end();
+}
+
+/// Push whether a private static field is defined. One without a flag is
+/// initialized before any code can ask.
+pub(crate) fn emit_is_defined(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    global: &MangledName,
+) -> Result<(), CompilerFailure> {
+    // A name that is no global has no flag either, and would read as defined.
+    if ctx.symbols.global_idx(global).is_none() {
+        return Err(crate::codegen::internal_failure(
+            "a private static's global was not declared",
+        ));
+    }
+    emitter.instruction(match ctx.symbols.init_guard(global) {
+        Some(flag) => Instruction::GlobalGet(flag.flag_idx),
+        None => Instruction::I32Const(1),
+    });
+    Ok(())
 }
 
 /// Whether `stmt`, a write to `global`, is its declaration, which marks it

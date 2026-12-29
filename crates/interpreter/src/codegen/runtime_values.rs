@@ -8,6 +8,8 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::{ExprId, Ident, MangledName, StmtId, Type, TypedAst};
 
+#[path = "runtime_values/alias_receivers.rs"]
+mod alias_receivers;
 #[path = "runtime_values/declarations.rs"]
 mod declarations;
 #[path = "runtime_values/flow.rs"]
@@ -77,10 +79,28 @@ impl Flow {
     }
 }
 
+/// An entry of `runtime_chain_types`: the source type of the chain's base, then
+/// each part's result, so a part's receiver is at the part's own index.
+fn chain_source_types(
+    ast: &TypedAst,
+    base: ExprId,
+    parts: &[crate::TypedChainPart],
+) -> Result<Vec<Type>, crate::compiler_error::CompilerFailure> {
+    let base = ast
+        .source_type(base)
+        .map_err(crate::codegen::arena_failure)?;
+    Ok(std::iter::once(base)
+        .chain(parts.iter().map(crate::TypedChainPart::result_ty))
+        .cloned()
+        .collect())
+}
+
 pub(super) fn lower(
     ast: &TypedAst,
     dependencies: &[&crate::PackageDeclaration],
 ) -> Result<TypedAst, crate::compiler_error::CompilerFailure> {
+    let resolved = alias_receivers::resolve(ast, dependencies)?;
+    let ast = resolved.as_ref().unwrap_or(ast);
     let mut lowered = ast.clone();
     let locals = crate::typechecker::resolve_locals(&mut lowered)
         .map_err(|failure| failure.with_stage(crate::compiler_error::CompilerStage::Codegen))?;

@@ -81,7 +81,7 @@ pub fn package_declaration() -> PackageDeclaration {
                         "messages",
                         Type::union(vec![
                             message_type(),
-                            Type::Array(Box::new(message_type())),
+                            crate::stdlib::read_only_array(message_type()),
                         ]),
                     ),
                     Param::with_default(
@@ -190,7 +190,7 @@ fn insert_exchange_options_interface(defs: &mut PackageDeclaration) {
     insert_optional_property(
         &mut properties,
         "subprotocols",
-        Type::Array(Box::new(Type::String)),
+        crate::stdlib::read_only_array(Type::String),
         "/** WebSocket subprotocols (`Sec-WebSocket-Protocol`), in preference order. Max 16 unique RFC 9110 tokens (<= 256 bytes each). */",
     );
     insert_optional_property(

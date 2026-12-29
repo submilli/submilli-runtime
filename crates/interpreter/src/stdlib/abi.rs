@@ -109,7 +109,15 @@ pub(crate) struct HostView {
     pub(crate) interface: &'static str,
     pub(crate) backing: fn(&wasmtime::Engine) -> wasmtime::Result<StructType>,
     pub(crate) properties: HostProperties,
+    /// The `toString` the interface declares, which `String(value)` gives too.
+    /// `None` for one that declares none, whose string is its tag,
+    /// `[object <interface>]`.
+    pub(crate) own_to_string: Option<HostToString>,
 }
+
+/// The text of a host-backed value's own `toString`.
+pub(crate) type HostToString =
+    fn(&mut Caller<'_, StoreData>, &Rooted<StructRef>) -> wasmtime::Result<String>;
 
 /// Register a field-read getter per property of `view` under
 /// `<module>#<iface>#<prop>` — the dispatch keys codegen imports for a
@@ -179,14 +187,23 @@ pub(crate) fn install_field_getters_returning(
 }
 
 /// The properties a host-backed `value` exposes through its field getters and
-/// `JSON.stringify`: none for one no view describes, such as a `FileWriter`. Values are
-/// told apart by their backing struct, so interfaces whose layouts canonicalize
-/// to one type must list the same properties; a test over
-/// [`crate::stdlib::host_views`] checks that. The table is built once per store.
+/// `JSON.stringify`: none for one no view describes.
 pub(crate) fn host_properties(
     caller: &mut Caller<'_, StoreData>,
     value: &Rooted<StructRef>,
 ) -> wasmtime::Result<HostProperties> {
+    Ok(host_view(caller, value)?.map_or(&[], |view| view.properties))
+}
+
+/// The interface a host-backed `value` is, or `None` for one no view describes,
+/// such as an instance of the `submilli:git` `Repository` class. Values are told
+/// apart by their backing struct, so each interface needs a layout of its own; a
+/// test over [`crate::stdlib::host_views`] checks that. The table is built once
+/// per store.
+pub(crate) fn host_view(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Rooted<StructRef>,
+) -> wasmtime::Result<Option<&'static HostView>> {
     let ty = value.ty(&*caller)?;
     if caller.data().host_views.is_none() {
         let mut views = Vec::new();
@@ -196,7 +213,7 @@ pub(crate) fn host_properties(
             .map_err(fatal_host_error)?;
         for view in crate::stdlib::host_views() {
             crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::ELEM, 1)?;
-            views.push(((view.backing)(caller.engine())?, view.properties));
+            views.push(((view.backing)(caller.engine())?, view));
         }
         caller.data_mut().host_views = Some(views);
     }
@@ -206,7 +223,7 @@ pub(crate) fn host_properties(
         .iter()
         .flatten()
         .find(|(backing, _)| *backing == ty)
-        .map_or(&[], |&(_, properties)| properties))
+        .map(|&(_, view)| view))
 }
 
 /// The backing-struct receiver of a getter or method call.

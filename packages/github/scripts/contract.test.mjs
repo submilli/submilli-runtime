@@ -248,3 +248,90 @@ test('an unknown login throws, and a crafted login reaches neither the check nor
         }
     }
 });
+
+// GitHub's traffic payload already has the camelCase result's field names, so one fixture is both.
+const trafficPeriods = (key) => ({ count: 14, uniques: 6, [key]: [{ timestamp: '2026-12-07T00:00:00Z', count: 9, uniques: 4 }, { timestamp: '2026-12-14T00:00:00Z', count: 5, uniques: 3 }] });
+
+for (const [method, capability, suffix, key] of [
+    ['getTrafficViews', 'github.com/traffic.views', '/traffic/views', 'views'],
+    ['getTrafficClones', 'github.com/traffic.clones', '/traffic/clones', 'clones'],
+]) {
+    test(`${method} is one GET of the repository's traffic, checked with the lowercased identity`, () => {
+        const path = `/repos/victim-org/mixed-repo${suffix}`;
+        for (const per of ['week', 'day']) {
+            host.reset(); host.response(() => ({ data: trafficPeriods(key) }));
+            const traffic = github[method]('Victim-Org', 'Mixed-Repo', options({ per }));
+            assert.equal(host.requests.length, 1);
+            assert.equal(host.requests[0].method, 'get');
+            assert.deepEqual(host.checks, [{ capability, context: repositoryContext }]);
+            const url = new URL(host.requests[0].url);
+            assert.equal(url.host, 'api.github.com'); assert.equal(url.pathname, path);
+            assert.deepEqual(Object.fromEntries(url.searchParams), { per });
+            assert.equal(host.requests[0].headers.get('Accept'), 'application/vnd.github+json');
+            assert.equal(host.requests[0].headers.get('X-GitHub-Api-Version'), '2026-03-10');
+            assert.deepEqual(traffic, trafficPeriods(key));
+        }
+
+        host.reset(); host.response(() => ({ data: { count: 0, uniques: 0, [key]: [] } }));
+        assert.deepEqual(github[method]('octocat', 'repo'), { count: 0, uniques: 0, [key]: [] });
+        assert.equal(new URL(host.requests[0].url).search, '', 'an omitted per leaves GitHub its default');
+        host.reset(); host.response(() => ({ data: { count: null, [key]: [{ timestamp: null, count: null }] } }));
+        assert.deepEqual(github[method]('octocat', 'repo'), { count: 0, uniques: 0, [key]: [{ timestamp: '', count: 0, uniques: 0 }] });
+    });
+
+    test(`${method} names the GitHub permission on 403 and 404 and checks before any request`, () => {
+        for (const [status, code, message] of [[403, 'forbidden', 'Must have push access to repository'], [404, 'not_found', 'Not Found']]) {
+            host.reset(); host.response(() => ({ status, data: { message, documentation_url: 'https://docs.github.com/rest' }, headers: { 'x-github-request-id': 'request-1' } }));
+            assert.throws(() => github[method]('octocat', 'repo'), (e) => e instanceof github.GitHubError && e.code === code && e.status === status && e.requestId === 'request-1'
+                && e.documentationUrl === 'https://docs.github.com/rest' && e.message.startsWith(message + ' ') && e.message.includes('push access') && e.message.includes('Administration: read'));
+        }
+        host.reset(); host.response(() => ({ status: 403, data: '' }));
+        assert.throws(() => github[method]('octocat', 'repo'), (e) => e.code === 'forbidden' && e.message.startsWith('GitHub request failed: HTTP 403') && e.message.includes('Administration: read'));
+        host.reset(); host.response(() => ({ status: 403, data: { message: 'You have exceeded a secondary rate limit' }, headers: { 'retry-after': '60', 'x-ratelimit-remaining': '4999' } }));
+        assert.throws(() => github[method]('octocat', 'repo'), (e) => e.retryAfterSeconds === 60 && e.message === 'You have exceeded a secondary rate limit');
+        host.reset(); host.response(() => ({ status: 401, data: { message: 'Bad credentials' } }));
+        assert.throws(() => github[method]('octocat', 'repo'), (e) => e.code === 'unauthorized' && e.message === 'Bad credentials');
+        host.reset(); host.response(() => ({ status: 403, data: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-remaining': '0', 'retry-after': '5' } }));
+        assert.throws(() => github[method]('octocat', 'repo'), (e) => e.code === 'rate_limited' && e.retryAfterSeconds === 5 && e.message === 'API rate limit exceeded');
+        host.reset(); host.denial((cap) => cap === capability);
+        assert.throws(() => github[method]('octocat', 'repo'), /Capability denied/);
+        assert.equal(host.requests.length, 0);
+    });
+
+    test(`${method} refuses an invalid per or a crafted repository before the check`, () => {
+        for (const per of ['month', 'Day', '', 'day&per=week']) {
+            host.reset();
+            assert.throws(() => github[method]('octocat', 'repo', options({ per })), (e) => e instanceof github.GitHubError && e.code === 'invalid_input' && e.status === 0);
+            assert.equal(host.checks.length, 0); assert.equal(host.requests.length, 0);
+        }
+        for (const [owner, name] of [['octocat/../victim', 'repo'], ['octocat', 'repo/../../victim/private'], ['..', 'repo'], ['octocat', '..'], ['', 'repo'], ['octocat', 'repo?x=1']]) {
+            host.reset();
+            assert.throws(() => github[method](owner, name), (e) => e instanceof github.GitHubError && e.code === 'invalid_input');
+            assert.equal(host.checks.length, 0); assert.equal(host.requests.length, 0);
+        }
+    });
+}
+
+test('readTextFile refuses invalid UTF-8 instead of returning replacement characters', () => {
+    // Node 24 has these only behind `--js-base-64`.
+    Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, 'base64'));
+    Uint8Array.prototype.toBase64 ??= function () { return Buffer.from(this).toString('base64'); };
+    const read = (bytes) => {
+        host.reset();
+        host.response(() => ({ data: { type: 'file', path: 'a.txt', sha: 'sha', size: bytes.length, encoding: 'base64', content: Buffer.from(bytes).toString('base64') } }));
+        return github.readTextFile(repo, 'a.txt', options()).text;
+    };
+    const real = [0xef, 0xbf, 0xbd];
+    const mark = [0xef, 0xbb, 0xbf];
+    assert.equal(read([0x68, 0x69]), 'hi');
+    assert.equal(read([...mark, 0x68, 0x69]), 'hi');
+    assert.equal(read([0x68, ...real]), 'h\uFFFD');
+    assert.equal(read([...mark, ...real]), '\uFFFD');
+    const long = Array(70000).fill(0x68);
+    assert.equal(read([...long, ...real]).length, 70001);
+    for (const bytes of [[0x68, 0xff], [0xe2, 0x82], [...real, 0x80], [...mark, 0xff],
+        // Three invalid bytes become the three bytes of one U+FFFD.
+        [0xf0, 0x9f, 0x98], [...mark, 0xf0, 0x9f, 0x98], [...long, 0xf0, 0x9f, 0x98]]) {
+        assert.throws(() => read(bytes), /a\.txt is not valid UTF-8; read it with readFile/);
+    }
+});

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::lower_local_types::{display_type_name, is_local_type_name};
+use crate::lower_local_types::{MARKER, display_type_name, is_local_type_name};
+use crate::utility_names::Utility;
 use crate::{
     Diagnostic, ExportEntry, ExportKind, MangledName, ModulePath, Package, PackageDeclaration,
     Severity, Type, TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol,
@@ -433,10 +434,27 @@ fn collect_if_package_type(
     name: &str,
     out: &mut BTreeMap<MangledName, String>,
 ) {
-    if package.as_str() == package_name {
+    if package.as_str() == package_name && !is_utility_application_alias(name) {
         out.entry(mangled.clone())
             .or_insert_with(|| name.to_string());
     }
+}
+
+/// Whether `name` is the key of the alias a front end declares for a utility
+/// type applied inside its own argument's definition: `Partial%u1` for the
+/// `Partial<Node>` in `interface Node { kids: Partial<Node>[] }`. It is as public
+/// as the utility. A type declared in a block has a number after its marker,
+/// or `u` and a number where it is applied inside itself. A block type that is
+/// itself named `Partial` and applied inside itself has the same key, so it
+/// passes as public too.
+fn is_utility_application_alias(name: &str) -> bool {
+    let Some((utility, suffix)) = name.split_once(MARKER) else {
+        return false;
+    };
+    let is_application = suffix
+        .strip_prefix('u')
+        .is_some_and(|number| number.parse::<u32>().is_ok());
+    is_application && Utility::ALL.iter().any(|known| known.name() == utility)
 }
 
 #[cfg(test)]
@@ -446,6 +464,46 @@ mod tests {
         FileId, MethodSig, PackageDeclaration, PredicateKind, PredicateSubject, Span, TypeKind,
         TypePredicate, TypeSymbol, Visibility,
     };
+
+    /// The messages for an exported `count(n)` whose parameter type is a
+    /// reference to the package's alias `key`.
+    fn messages_for_alias(key: &str) -> Vec<String> {
+        let package = "@test/tree";
+        let (_, mut defs, _) = super::super::test_util::run_package(
+            package,
+            &[(
+                "lib",
+                "export function count(n: number): number { return n; }\n",
+            )],
+            &[],
+        );
+        let ValueKind::Function { params, .. } = &mut defs.values.get_mut("count").unwrap().kind
+        else {
+            panic!("`count` is a function");
+        };
+        params[0].ty = Type::alias_ref(
+            Package(package.into()),
+            key,
+            crate::mangle::package_symbol(package, key),
+            Vec::new(),
+        );
+        let mut diagnostics = Vec::new();
+        run(package, "package", &defs, &[], &mut diagnostics);
+        diagnostics.into_iter().map(|diag| diag.message).collect()
+    }
+
+    #[test]
+    fn a_utility_type_applied_inside_its_own_argument_is_public() {
+        assert_eq!(messages_for_alias("Partial%u1"), Vec::<String>::new());
+        // A type of a block, and one applied inside itself, stay private.
+        for key in ["Local%12", "Local%u1", "Partial%12"] {
+            let messages = messages_for_alias(key);
+            assert!(
+                matches!(messages.as_slice(), [message] if message.contains("uses private type")),
+                "{key}: {messages:?}"
+            );
+        }
+    }
 
     #[test]
     fn diagnoses_private_type_in_exported_class_this_predicate() {
@@ -463,6 +521,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
                 declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -482,6 +541,8 @@ mod tests {
                             }),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),

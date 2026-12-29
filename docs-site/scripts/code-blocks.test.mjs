@@ -87,3 +87,55 @@ test('setup source URL follows the viewed page without query, fragment, or other
     assert.equal(url.searchParams.get('prompt') ?? url.searchParams.get('q') ?? url.searchParams.get('text'), expected);
   }
 });
+
+test('wraps CLI help while preserving the original copy payload and explicit options', async () => {
+	const engine = new ExpressiveCode({ plugins: [codeBlocks()] });
+	const code = 'Usage: submilli server trust\n  add  Register a public key\n       for the server';
+	async function render(language, meta = '') {
+		const { renderedGroupAst } = await engine.render({ code, language, meta });
+		return toHtml(renderedGroupAst);
+	}
+	const help = await render('text');
+	const plain = await render('text', 'wrap=false');
+	assert.match(help, /<pre [^>]*class="cli-help"/);
+	assert.doesNotMatch(plain, /<pre [^>]*class="cli-help"/);
+	assert.doesNotMatch(await render('bash'), /<pre [^>]*class="cli-help"/);
+	const payload = (html) => html.match(/data-code="([^"]+)"/)[1];
+	assert.equal(payload(help), payload(plain));
+	assert.match(help, /class="cli-name">  add<\/span>/);
+	assert.match(help, /class="cli-description">  Register a public key\n       for the server<\/span>/);
+});
+
+test('standalone URL wraps at slashes and copies as one address', async () => {
+	const engine = new ExpressiveCode({ plugins: [codeBlocks()] });
+	const code = 'https://agents.submilli.ai/w/pied-piper/';
+	const { renderedGroupAst } = await engine.render({ code, language: 'text' });
+	const { selectAll } = await import('@expressive-code/core/hast');
+	const parts = selectAll('.url-segment', renderedGroupAst).map(node => node.children[0].value);
+	assert.equal(parts.join(''), code);
+	assert.equal(parts.at(-1), 'pied-piper/');
+	assert.ok(toHtml(renderedGroupAst).includes('data-code="' + code + '"'));
+});
+
+test('a Console prompt is visible, copyable verbatim and stays in the workspace', async () => {
+  const { selectAll } = await import('@expressive-code/core/hast');
+  const engine = new ExpressiveCode({ plugins: [codeBlocks()] });
+  const code = 'Create billing-helper.\nOnly allow host == "status.pied-piper.example".';
+  const { renderedGroupAst: block } = await engine.render({ code, language: 'text', meta: 'console="Submilli assistant"' });
+  assert.equal(selectAll('.agent-prompt-label', block)[0].children[0].value, 'Submilli assistant');
+  assert.equal(selectAll('.agent-prompt-readable', block).length, 1);
+  assert.equal(selectAll('[data-copy-prompt]', block).length, 1);
+  assert.equal(selectAll('textarea', block)[0].children[0].value, code);
+  assert.equal(selectAll('a, details', block).length, 0);
+});
+
+test('a summarized Console prompt discloses and copies the complete settings', async () => {
+  const { selectAll } = await import('@expressive-code/core/hast');
+  const engine = new ExpressiveCode({ plugins: [codeBlocks()] });
+  const code = 'Create the agent.\nUse {"default":"deny","main":[]}';
+  const { renderedGroupAst: block } = await engine.render({ code, language: 'text', meta: 'console="Assistant" summary="Review a draft agent."' });
+  assert.equal(selectAll('.console-prompt-summary', block)[0].children[0].value, 'Review a draft agent.');
+  assert.equal(selectAll('details .agent-prompt-readable', block)[0].children[0].value, code);
+  assert.equal(selectAll('textarea', block)[0].children[0].value, code);
+  assert.equal(selectAll('[data-copy-prompt]', block).length, 1);
+});

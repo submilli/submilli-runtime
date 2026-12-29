@@ -340,25 +340,9 @@ pub fn expand_alias_ref(
     ctx: &CodegenCtx<'_>,
     ty: &Type,
 ) -> Result<Option<Type>, crate::compiler_error::CompilerFailure> {
-    let peeled = ty.peel();
-    if !matches!(peeled, Type::AliasRef { .. }) {
-        return Ok(None);
-    }
-    let mut body = peeled.clone();
-    let mut seen = std::collections::BTreeSet::new();
-    while let Type::AliasRef { mangled, .. } = &body {
-        if !seen.insert(mangled.clone()) {
-            return Ok(None);
-        }
-        let expanded = ctx.validator_bodies.expand_one(&body).map_err(|exceeded| {
-            exceeded.into_failure(crate::compiler_error::CompilerStage::Codegen, None)
-        })?;
-        if expanded == body {
-            return Ok(None);
-        }
-        body = expanded;
-    }
-    Ok(Some(body))
+    ctx.validator_bodies.resolve_alias(ty).map_err(|exceeded| {
+        exceeded.into_failure(crate::compiler_error::CompilerStage::Codegen, None)
+    })
 }
 
 /// The type a value kept as a bare alias reference stands for where an operator

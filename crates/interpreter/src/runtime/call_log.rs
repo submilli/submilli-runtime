@@ -847,6 +847,7 @@ mod tests {
     fn gating_modules_outside_the_catalog_end_their_calls_too() {
         for module in [
             crate::stdlib::code::MODULE_NAME,
+            crate::stdlib::csv::MODULE_NAME,
             crate::stdlib::security::MODULE_NAME,
         ] {
             assert!(
@@ -882,6 +883,10 @@ mod tests {
             Some(crate::stdlib::code::MODULE_NAME),
         ),
         ("src/stdlib/cost.rs", Some(crate::stdlib::cost::MODULE_NAME)),
+        (
+            "src/stdlib/csv/mod.rs",
+            Some(crate::stdlib::csv::MODULE_NAME),
+        ),
         (
             "src/stdlib/embedding/mod.rs",
             Some(crate::stdlib::embedding::MODULE_NAME),

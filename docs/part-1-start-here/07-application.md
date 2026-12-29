@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: explanation
 title: "Your application"
 description: "How the application or agent framework connects: it opens a session under a Blueprint, binds the variables, and hands the agent its tools; what the agent gets back."
 slug: application
@@ -14,16 +16,10 @@ none of it. The harness keeps the model and the loop, and gains a tool
 that takes a program the model wrote and runs it under your
 Blueprint.
 
-The quickstart's application was that tool in miniature. Its forty lines
-sent a program to the server with a Blueprint's name and a customer id, and
-printed the result. A real harness does the same for a model instead of a
-file, and does it once per conversation.
-
 There are two ways to connect. Most harnesses speak MCP, the protocol agent
 frameworks use to call tools, and over MCP the server hands the harness its
 tools ready-made. A harness that doesn't, or an application that wants full
-control, builds the same tools on the server's HTTP API, as the quickstart's
-application did.
+control, builds the same tools on the server's HTTP API.
 
 ## Three decisions the model has no part in
 
@@ -36,7 +32,7 @@ The address names the Blueprint. The MCP endpoint is
 choose another, because the Blueprint isn't an argument of any tool.
 
 A header binds the variables. A Blueprint that requires a variable, such
-as the quickstart's `customerId`, gets it from the harness when it
+as `customerId`, gets it from the harness when it
 connects:
 
 ```text
@@ -67,9 +63,9 @@ Connected, the model gets Submilli as a set of tools. The ones that matter:
 The harness supplies no system prompt for Submilli. The instructions that
 teach a model the language arrive as the description of the execute tool,
 with this Blueprint's Packages and permissions already filled in. You supply
-the agent's brief: what it is for, and how to work. This is
-the brief the book's research agent runs with, from [Connect a
-harness](/docs/tutorials/connect-a-harness):
+the agent's brief: what it is for, and how to work. Here is an example brief
+for a research agent (also used in [Connect a
+harness](/docs/tutorials/connect-a-harness)):
 
 ```text title="prompt.txt"
 You are a research assistant. You answer questions by searching the web
@@ -112,8 +108,8 @@ The brief covers four things and says nothing about the language. It says
 what the agent is for, how to work in programs rather than one call at a
 time (including that a denial is final), what it may reach in the words the
 model will see in `docs`, and how to answer. The second part matters most
-on Submilli. A model told to fetch, filter, and join in one program does
-the work in a few runs instead of a few dozen.
+on Submilli. A model told to fetch, filter, and join in one program can
+finish in far fewer model turns.
 
 The execute tool answers with three fields the model reads, and an
 `execution_id` that names the run in the server's [audit
@@ -134,7 +130,7 @@ throws, or is denied, is also an ordinary answer, with `error` set and
   "result": null,
   "console": ["2 charges, 6150 cents"],
   "error": {
-    "kind": "runtime_error",
+    "kind": "permission_denied",
     "message": "error: PermissionDeniedError: permission denied: caller=main capability=pied-piper.example/charges.list: policy denied pied-piper.example/charges.list with customerId = \"hooli\" for main. …"
   }
 }

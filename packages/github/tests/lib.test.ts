@@ -9,6 +9,8 @@ import {
     createIssue,
     getBranch,
     getCommit,
+    getTrafficClones,
+    getTrafficViews,
     getTree,
     getUser,
     getViewer,
@@ -28,12 +30,16 @@ import {
     ApiEvent,
     ApiFork,
     ApiStargazer,
+    ApiTrafficClones,
+    ApiTrafficViews,
     ApiUserOrganization,
     ApiUserProfile,
     ApiUserSocialAccount,
     repositoryEventFrom,
     repositoryForkFrom,
     stargazerFrom,
+    trafficClonesFrom,
+    trafficViewsFrom,
     userOrganizationFrom,
     userProfileFrom,
     userSocialAccountFrom,
@@ -107,6 +113,8 @@ function main(): void {
         assertError("missing_token", () => listBranches(repository, undefined));
         assertError("missing_token", () => getCommit(repository, "main"));
         assertError("missing_token", () => readFile(repository, "README.md"));
+        assertError("missing_token", () => getTrafficViews("octocat", "Hello-World", { per: "week" }));
+        assertError("missing_token", () => getTrafficClones("octocat", "Hello-World", { per: "day" }));
     }
 
     label("a login is exactly one GitHub account name");
@@ -131,6 +139,14 @@ function main(): void {
         assertError("invalid_input", () => listRepositoryEvents("octocat", name));
         assertError("invalid_input", () => listStargazers("octocat", name));
         assertError("invalid_input", () => listForks("octocat", name));
+    }
+    for (const owner of ["", "a b", "allowed-org/x", "..", "allowed-org\r"]) {
+        assertError("invalid_input", () => getTrafficViews(owner, "repo"));
+        assertError("invalid_input", () => getTrafficClones(owner, "repo"));
+    }
+    for (const name of ["", "a b", "other/repo", "..", "%2E%2E"]) {
+        assertError("invalid_input", () => getTrafficViews("octocat", name));
+        assertError("invalid_input", () => getTrafficClones("octocat", name));
     }
     assertError("invalid_page_size", () => listRepositoryEvents("octocat", "repo", { limit: 0 }));
     assertError("invalid_page_token", () => listStargazers("octocat", "repo", { pageToken: "next" }));
@@ -207,6 +223,19 @@ function main(): void {
     const unlinked = stargazerFrom(stars[1]);
     assert(unlinked.login === "" && unlinked.accountType === "" && unlinked.starredAt === "2026-10-02T00:00:00Z", "a null user keeps the star");
     assert(stargazerFrom(stars[2]).starredAt === "", "a null time is empty");
+
+    label("traffic keeps totals and the per-period series, with null values as zero or empty");
+    const views = trafficViewsFrom(JSON.parse(`{ "count": 14, "uniques": 6, "views": [
+        { "timestamp": "2026-12-07T00:00:00Z", "count": 9, "uniques": 4 },
+        { "timestamp": null, "count": null, "uniques": null }
+    ] }`) as ApiTrafficViews);
+    assert(views.count === 14 && views.uniques === 6 && views.views.length === 2, "view totals are mapped");
+    assert(views.views[0].timestamp === "2026-12-07T00:00:00Z" && views.views[0].count === 9 && views.views[0].uniques === 4, "a view period is mapped");
+    assert(views.views[1].timestamp === "" && views.views[1].count === 0 && views.views[1].uniques === 0, "a null view period is empty");
+    const clones = trafficClonesFrom(JSON.parse(`{ "count": 3, "uniques": 2, "clones": [{ "timestamp": "2026-12-14T00:00:00Z", "count": 3, "uniques": 2 }] }`) as ApiTrafficClones);
+    assert(clones.count === 3 && clones.uniques === 2 && clones.clones[0].timestamp === "2026-12-14T00:00:00Z" && clones.clones[0].count === 3, "clones are mapped");
+    const noClones = trafficClonesFrom(JSON.parse(`{ "count": null, "clones": null }`) as ApiTrafficClones);
+    assert(noClones.count === 0 && noClones.uniques === 0 && noClones.clones.length === 0, "absent clone fields are zero and an empty series");
 
     label("forks, organizations and social accounts map their fields and null values");
     const forks = JSON.parse(`[

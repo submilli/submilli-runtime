@@ -392,17 +392,25 @@ pub(crate) fn set_length(
 ) -> wasmtime::Result<()> {
     // A frozen `length` is not writable, whatever the value.
     ArrayStorage::read(caller, receiver)?.ensure_writable(caller)?;
-    if !(value >= 0.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX)) {
-        return Err(crate::runtime::host::range_error("Invalid array length"));
-    }
+    let length = valid_length(value)?;
     let mut storage = ArrayStorage::read(caller, receiver)?;
-    if value > f64::from(storage.len) {
+    if length > storage.len {
         return Err(crate::runtime::host::range_error(format!(
             "Cannot grow an array by writing length {value}; its length is {}",
             storage.len
         )));
     }
-    storage.resize(caller, value as usize, Val::null_any_ref())
+    storage.resize(caller, length as usize, Val::null_any_ref())
+}
+
+/// `value` as an array length, which JavaScript requires to be an integer from
+/// 0 to 2^32 - 1; any other number throws `RangeError`.
+fn valid_length(value: f64) -> wasmtime::Result<u32> {
+    if value >= 0.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX) {
+        Ok(value as u32)
+    } else {
+        Err(crate::runtime::host::range_error("Invalid array length"))
+    }
 }
 
 /// `pop()`: the last element, removed in place; `undefined` when empty.
@@ -678,8 +686,10 @@ impl<'a> ElementCallback<'a> {
         value: Val,
         index: usize,
     ) -> wasmtime::Result<bool> {
-        let result = self.call(caller, None, value, index).await?;
-        super::value::truthy(caller, &result)
+        let mut scope = wasmtime::RootScope::new(caller);
+        let mut caller = scope.caller();
+        let result = self.call(&mut caller, None, value, index).await?;
+        super::value::truthy(&mut caller, &result)
     }
 }
 
@@ -914,8 +924,47 @@ fn entries(caller: &mut Caller<'_, StoreData>, array: &Val) -> wasmtime::Result<
 }
 
 // ---------------------------------------------------------------------------
-// `ArrayConstructor#from`
+// `ArrayConstructor` statics
 // ---------------------------------------------------------------------------
+
+/// `new Array(...args)`: an array of `args`, unless `args` is a single number,
+/// which JavaScript takes as a length. That makes holes, which an array here
+/// can't hold, so any length but 0 throws. A front end rejects such a call
+/// where the types show it; through a value's own construct signature
+/// (`new (...items: number[]) => number[]`) they don't.
+fn construct(caller: &mut Caller<'_, StoreData>, args: &[Val]) -> wasmtime::Result<Val> {
+    let number = intrinsic_types(&mut *caller)?.boxed_number.clone();
+    if let [length] = args
+        && super::collection::is_a(caller, length, &number)?
+    {
+        let length = crate::runtime::host::read_boxed_number(caller, length, "new Array")?;
+        if valid_length(length)? != 0 {
+            return Err(crate::runtime::host::type_error(format!(
+                "`new Array({length})` makes an array of holes, which arrays cannot have"
+            )));
+        }
+        return build_array(caller, &[]);
+    }
+    build_array(caller, args)
+}
+
+/// The `new Array(length)` of `new Array(length).fill(value)`: `length` slots
+/// holding `undefined`, where JavaScript leaves holes. The array's element type
+/// need not admit `undefined`, so a front end calls this only as the receiver
+/// of a `fill` that overwrites every slot. As a call of its own, it throws for
+/// an invalid length before the fill value is evaluated, as JavaScript does.
+fn with_length(caller: &mut Caller<'_, StoreData>, length: f64) -> wasmtime::Result<Val> {
+    let length = valid_length(length)?;
+    if i32::try_from(length).is_err() {
+        // A valid length, but more slots than any GC heap holds.
+        return Err(wasmtime::Error::msg(format!("array length {length}"))
+            .context(crate::runtime::limits::MemoryExhausted));
+    }
+    let missing = super::undefined::value(caller)?;
+    let array = write_submilli_array_struct(caller, &[])?;
+    ArrayStorage::from_struct(caller, array)?.resize(caller, length as usize, missing)?;
+    Ok(Val::AnyRef(Some(array.to_anyref())))
+}
 
 /// `ArrayConstructor#from(src, mapFn?) -> T[]`. Materializes any iterable
 /// (mirroring the Wasm `collect_iterable`): an `$Array` → its elements; a

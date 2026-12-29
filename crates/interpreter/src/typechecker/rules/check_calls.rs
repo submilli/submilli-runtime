@@ -318,6 +318,7 @@ impl Collector<'_> {
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
         };

@@ -125,6 +125,20 @@ pub(crate) fn emit_shape_cast_on_stack(
     target_ty: &Type,
     check_shape: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_shape_cast_on_stack_as(emitter, ctx, target_ty, target_ty, check_shape)
+}
+
+/// Like [`emit_shape_cast_on_stack`], but keeps the Wasm output coercion on
+/// `slot_ty` while reporting `diagnostic_ty` in the thrown `TypeError` (used
+/// when `runtime_values` widened `slot_ty` to `Type::Unknown` while the
+/// authored check target remained concrete).
+pub(crate) fn emit_shape_cast_on_stack_as(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    slot_ty: &Type,
+    diagnostic_ty: &Type,
+    check_shape: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let object_idx = ctx
         .symbols
         .intrinsic_type_indices()
@@ -138,15 +152,15 @@ pub(crate) fn emit_shape_cast_on_stack(
     emitter.instruction(Instruction::LocalSet(scratch));
     let previous_diagnostic = diagnostic::begin(emitter, ctx);
 
-    emit_structural_test(emitter, ctx, scratch, check_shape, target_ty)?;
+    emit_structural_test(emitter, ctx, scratch, check_shape, diagnostic_ty)?;
 
-    let target_val = ctx.symbols.value_type(target_ty)?;
+    let target_val = ctx.symbols.value_type(slot_ty)?;
     let block_ty = BlockType::Result(target_val);
     emitter.emit_if(block_ty);
     emitter.instruction(Instruction::LocalGet(scratch));
-    cast::emit_cast_to(emitter, ctx, target_ty)?;
+    cast::emit_cast_to(emitter, ctx, slot_ty)?;
     emitter.emit_else();
-    emit_cast_throw(emitter, ctx, scratch, target_ty);
+    emit_cast_throw(emitter, ctx, scratch, diagnostic_ty);
     emitter.emit_end();
     emitter.cast_diagnostic = previous_diagnostic;
     Ok(())
@@ -265,14 +279,16 @@ fn emit_structural_test_inner(
     // shape and `T`'s runtime descriptor. Test the refinement shape first so `{}`
     // rejects `null`/`undefined` before calling `T`'s descriptor.
     if let Some((original, inner)) = refined_type_param(ty) {
-        emit_structural_test_inner(
-            emitter,
-            ctx,
-            value_local,
-            inner,
-            interface_stack,
-            validator_state,
-        )?;
+        emit_test_admitting_closure(emitter, ctx, value_local, inner, |emitter| {
+            emit_structural_test_inner(
+                emitter,
+                ctx,
+                value_local,
+                inner,
+                interface_stack,
+                validator_state,
+            )
+        })?;
         emitter.emit_if(i32_block);
         emit_structural_test_inner(
             emitter,
@@ -411,14 +427,24 @@ fn emit_structural_test_inner(
                 emitter.instruction(Instruction::LocalGet(value_local));
                 emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
                 emitter.emit_if(i32_block);
-                emitter.instruction(Instruction::LocalGet(value_local));
-                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
-                emitter.instruction(Instruction::StructGet {
-                    struct_type_index: boxed,
-                    field_index: 1,
-                });
-                emitter.instruction(Instruction::F64Const(n.0.into()));
-                emitter.instruction(Instruction::F64Eq);
+                let read_number = |emitter: &mut FunctionEmitter| {
+                    emitter.instruction(Instruction::LocalGet(value_local));
+                    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
+                    emitter.instruction(Instruction::StructGet {
+                        struct_type_index: boxed,
+                        field_index: 1,
+                    });
+                };
+                read_number(emitter);
+                if n.0.is_nan() {
+                    // An enum member may hold `NaN`, the one number that is
+                    // not equal to itself.
+                    read_number(emitter);
+                    emitter.instruction(Instruction::F64Ne);
+                } else {
+                    emitter.instruction(Instruction::F64Const(n.0.into()));
+                    emitter.instruction(Instruction::F64Eq);
+                }
                 emitter.emit_else();
                 emitter.instruction(Instruction::I32Const(0));
                 emitter.emit_end();
@@ -839,7 +865,8 @@ fn refined_type_param(ty: &Type) -> Option<(&Type, &Type)> {
 /// Pushes i32 1 if `value_local` passes every member of `members`, handling
 /// rest-parameter overloads inside callable intersections via
 /// [`emit_callable_intersection_rest_member_test`] and delegating every other
-/// member to `emit_member`.
+/// member to `emit_member`. Where a member tests functions, an object member
+/// that requires no property admits a closure.
 fn emit_intersection_members_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -862,6 +889,9 @@ fn emit_intersection_members_test(
                 .filter(|member| is_type_param(member.lowered())),
         );
     let i32_block = BlockType::Result(ValType::I32);
+    let a_member_tests_functions = members
+        .iter()
+        .any(|member| is_type_param(member.lowered()) || has_call_signature(ctx.ta, member));
     let mut emitted = 0usize;
     for member in ordered {
         if emitted > 0 {
@@ -884,6 +914,10 @@ fn emit_intersection_members_test(
                 *optional,
                 ret,
             )?;
+        } else if a_member_tests_functions {
+            emit_test_admitting_closure(emitter, ctx, value_local, member, |emitter| {
+                emit_member(emitter, member)
+            })?;
         } else {
             emit_member(emitter, member)?;
         }
@@ -899,6 +933,61 @@ fn emit_intersection_members_test(
         }
     }
     Ok(())
+}
+
+/// Whether `ty` is a function type or an interface that can be called, whose
+/// test decides whether a function fits it.
+pub fn has_call_signature(ta: &crate::TypedAst, ty: &Type) -> bool {
+    match ta.runtime_type_tests.get(ty.lowered()) {
+        Some(crate::FieldNarrowingTest::Interface(test)) => test.call.is_some(),
+        _ => matches!(ty.lowered(), Type::Function { .. }),
+    }
+}
+
+/// Pushes i32 1 if `value_local` passes `emit_test`, the test of `ty`, or is a
+/// closure and `ty` an object type that requires no property. For one part of
+/// an intersection whose other parts decide whether a function fits: an
+/// object's own test rejects every closure.
+fn emit_test_admitting_closure(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    ty: &Type,
+    emit_test: impl FnOnce(&mut FunctionEmitter) -> Result<(), crate::compiler_error::CompilerFailure>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if !every_property_may_be_absent(ctx, ty) {
+        return emit_test(emitter);
+    }
+    let intr = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+    emit_ref_test(emitter, value_local, intr.closure);
+    emitter.emit_if(BlockType::Result(ValType::I32));
+    emitter.instruction(Instruction::I32Const(1));
+    emitter.emit_else();
+    emit_test(emitter)?;
+    emitter.emit_end();
+    Ok(())
+}
+
+/// Whether `ty` is an object type a value with no properties of its own
+/// satisfies. A `$Closure` is such a value: a function given properties by
+/// `Object.assign` is a callable `$ObjectShape` instead.
+fn every_property_may_be_absent(ctx: &CodegenCtx, ty: &Type) -> bool {
+    let shape = match ctx.ta.runtime_type_tests.get(ty.lowered()) {
+        Some(crate::FieldNarrowingTest::Interface(test)) => {
+            return test.shape_allowed
+                && test.call.is_none()
+                && test.index.is_none()
+                && test.members.values().all(property_may_be_absent);
+        }
+        Some(crate::FieldNarrowingTest::Shape(shape)) => shape,
+        // The other tests don't list the properties; the type itself does.
+        _ => ty,
+    };
+    matches!(shape.lowered(), Type::Object { fields, index: None, .. }
+        if fields.values().all(property_may_be_absent))
 }
 
 /// Pushes i32 1 if `value_local` is a `$bigint` equal to `digits`, 0 otherwise.
@@ -1132,7 +1221,9 @@ fn emit_checked_value_test(
         return Ok(());
     }
     if let Some((original, inner)) = refined_type_param(target_ty) {
-        emit_checked_value_test(emitter, ctx, scratch, inner)?;
+        emit_test_admitting_closure(emitter, ctx, scratch, inner, |emitter| {
+            emit_checked_value_test(emitter, ctx, scratch, inner)
+        })?;
         emitter.emit_if(BlockType::Result(ValType::I32));
         emit_checked_value_test(emitter, ctx, scratch, original)?;
         emitter.emit_else();
@@ -1416,9 +1507,7 @@ fn emit_field_conformance(
         interface_stack,
         validator_state,
     )?;
-    // A missing key reads as `undefined`, so a field that admits it conforms
-    // without one: `{ parent: number | undefined }` round-trips through JSON.
-    let may_be_absent = field.optional || admits_undefined(&field.ty);
+    let may_be_absent = property_may_be_absent(field);
     if may_be_absent {
         emitter.instruction(Instruction::LocalGet(locals.field));
         crate::codegen::function_emitter::expr::emit_is_undefined(emitter, ctx)?;
@@ -3028,6 +3117,13 @@ fn emit_runtime_type_string_checked(
 
     emitter.emit_end();
     Ok(())
+}
+
+/// Whether an object without the property conforms to `field`. A missing key
+/// reads as `undefined`, so a field that admits it conforms without one:
+/// `{ parent: number | undefined }` round-trips through JSON.
+fn property_may_be_absent(field: &crate::ObjectField) -> bool {
+    field.optional || admits_undefined(&field.ty)
 }
 
 /// Whether `ty` spells `undefined`. A required `unknown` field still needs its key.

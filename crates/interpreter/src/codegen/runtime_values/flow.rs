@@ -606,9 +606,8 @@ fn connect_expression(
             }
             crate::PostfixTarget::Index { receiver, .. }
                 if ast
-                    .try_expr(*receiver)
+                    .source_type(*receiver)
                     .map_err(crate::codegen::arena_failure)?
-                    .ty
                     .peel()
                     != &Type::Uint8Array =>
             {
@@ -619,7 +618,7 @@ fn connect_expression(
         },
         TypedExprKind::Binary {
             op:
-                BinOp::Add
+                op @ (BinOp::Add
                 | BinOp::Sub
                 | BinOp::Mul
                 | BinOp::Div
@@ -632,30 +631,24 @@ fn connect_expression(
                 | BinOp::Shr
                 | BinOp::UnsignedShr
                 | BinOp::And
-                | BinOp::Or,
+                | BinOp::Or),
             lhs,
             rhs,
         } => {
+            if !matches!(op, BinOp::And | BinOp::Or)
+                && crate::codegen::comparison::is_number(
+                    &ast.try_expr(id).map_err(crate::codegen::arena_failure)?.ty,
+                )
+                && (may_hide_bigint(ast, *lhs)? || may_hide_bigint(ast, *rhs)?)
+            {
+                flow.widened.insert(target.clone());
+            }
             flow.value(*lhs, target.clone());
             flow.value(*rhs, target);
         }
         TypedExprKind::Unary { op, operand } if !matches!(op, crate::UnOp::Not) => {
-            // TypeScript gives `~object`, `-object`, `~T` and `-T` a number
-            // result, but conversion or generic instantiation can produce a bigint.
             if matches!(op, crate::UnOp::BitNot | crate::UnOp::Neg)
-                && !matches!(
-                    ast.try_expr(*operand)
-                        .map_err(crate::codegen::arena_failure)?
-                        .ty
-                        .primitive_behavior(),
-                    Type::Number
-                        | Type::NumberLiteral(_)
-                        | Type::BigInt
-                        | Type::String
-                        | Type::StringLiteral(_)
-                        | Type::Boolean
-                        | Type::BooleanLiteral(_)
-                )
+                && may_hide_bigint(ast, *operand)?
             {
                 flow.widened.insert(target.clone());
             }
@@ -772,9 +765,8 @@ fn connect_expression(
         }
         TypedExprKind::IndexAccess { receiver, .. }
             if ast
-                .try_expr(*receiver)
+                .source_type(*receiver)
                 .map_err(crate::codegen::arena_failure)?
-                .ty
                 .peel()
                 != &Type::Uint8Array =>
         {
@@ -904,6 +896,28 @@ fn connect_returns(
     Ok(())
 }
 
+/// Whether an operator may read a bigint from `operand` where its type doesn't
+/// say so. TypeScript gives `-object`, `-T` and `T - T` a `number` result, but
+/// conversion or generic instantiation can produce a bigint.
+fn may_hide_bigint(
+    ast: &TypedAst,
+    operand: ExprId,
+) -> Result<bool, crate::compiler_error::CompilerFailure> {
+    let operand = ast
+        .try_expr(operand)
+        .map_err(crate::codegen::arena_failure)?;
+    Ok(!matches!(
+        operand.ty.primitive_behavior(),
+        Type::Number
+            | Type::NumberLiteral(_)
+            | Type::BigInt
+            | Type::String
+            | Type::StringLiteral(_)
+            | Type::Boolean
+            | Type::BooleanLiteral(_)
+    ))
+}
+
 fn connect_optional_chain(
     ast: &TypedAst,
     id: ExprId,
@@ -912,10 +926,10 @@ fn connect_optional_chain(
     flow: &mut Flow,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let target = Place::Expr(id);
-    let mut receiver_ty = &ast
-        .try_expr(base)
-        .map_err(crate::codegen::arena_failure)?
-        .ty;
+    let source_types = ast.runtime_chain_types.get(&id);
+    let mut receiver_ty = ast
+        .source_type(base)
+        .map_err(crate::codegen::arena_failure)?;
     let mut receiver = Place::Expr(base);
     for (index, part) in parts.iter().enumerate() {
         let step = Place::Chain(id, index);
@@ -972,7 +986,9 @@ fn connect_optional_chain(
         if index + 1 == parts.len() {
             flow.edge(step, target.clone());
         }
-        receiver_ty = part.result_ty();
+        receiver_ty = source_types
+            .and_then(|types| types.get(index + 1))
+            .unwrap_or_else(|| part.result_ty());
     }
     Ok(())
 }

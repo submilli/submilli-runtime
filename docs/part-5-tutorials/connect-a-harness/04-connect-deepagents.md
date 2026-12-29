@@ -1,4 +1,5 @@
 ---
+product: runtime
 title: "Connect Deep Agents"
 description: "Connect a LangChain Deep Agents application to a registered Submilli Blueprint with langchain-submilli."
 slug: tutorials/connect-deepagents

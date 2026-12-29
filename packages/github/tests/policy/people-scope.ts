@@ -1,6 +1,6 @@
 // Run through `submilli run --blueprint people-scope.yaml`, not the allow-all build test runner.
 import {
-    GitHubError, getUser, listForks, listRepositoryEvents, listStargazers, listUserOrganizations, listUserSocialAccounts,
+    GitHubError, getTrafficClones, getTrafficViews, getUser, listForks, listRepositoryEvents, listStargazers, listUserOrganizations, listUserSocialAccounts,
 } from "@submilli/github";
 
 function outcomeOf(action: () => void): string {
@@ -64,6 +64,8 @@ function main(): string {
     ownerFilterHolds("github.com/events.list", (owner: string, repo: string): void => { listRepositoryEvents(owner, repo); });
     ownerFilterHolds("github.com/stargazers.list", (owner: string, repo: string): void => { listStargazers(owner, repo); });
     ownerFilterHolds("github.com/forks.list", (owner: string, repo: string): void => { listForks(owner, repo); });
+    ownerFilterHolds("github.com/traffic.views", (owner: string, repo: string): void => { getTrafficViews(owner, repo, { per: "week" }); });
+    ownerFilterHolds("github.com/traffic.clones", (owner: string, repo: string): void => { getTrafficClones(owner, repo); });
     loginFilterHolds("github.com/users.get", (login: string): void => { getUser(login); });
     loginFilterHolds("github.com/userOrganizations.list", (login: string): void => { listUserOrganizations(login); });
     loginFilterHolds("github.com/userSocialAccounts.list", (login: string): void => { listUserSocialAccounts(login); });

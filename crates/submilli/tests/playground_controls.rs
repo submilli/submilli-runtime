@@ -2503,8 +2503,12 @@ permissions:\n  main:\n  - capability: http.get\n    action: allow\n";
 
         /// Claude Code's start message for the conversation, with the playground connected.
         const CLAUDE_INIT: &str = r#"printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SESSION\",\"apiKeySource\":\"none\",\"mcp_servers\":[{\"name\":\"playground\",\"status\":\"connected\"}]}""#;
-        /// Waits to be interrupted, as Claude Code mid-answer, and notes that it was.
-        const CLAUDE_WAITS: &str = r#"trap 'touch "$D/interrupted"; exit 0' INT; touch "$D/waiting"; i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done"#;
+        /// Notes an interrupt and exits. Goes before the start message, since the playground
+        /// may interrupt as soon as it reads that.
+        const CLAUDE_NOTES_INTERRUPT: &str = r#"trap 'touch "$D/interrupted"; exit 0' INT"#;
+        /// Waits to be interrupted, as Claude Code mid-answer.
+        const CLAUDE_WAITS: &str =
+            r#"touch "$D/waiting"; i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done"#;
 
         impl FakeClaude {
             fn new(playground: &Playground) -> Self {
@@ -2832,7 +2836,7 @@ printf '%s\n' '{initialize}' '{{"jsonrpc":"2.0","method":"notifications/initiali
             // Past the message's tool-call limit, the call is refused without a run and the
             // message stops.
             claude.behave(&format!(
-                "{CLAUDE_INIT}\n{}{CLAUDE_WAITS}\n",
+                "{CLAUDE_NOTES_INTERRUPT}\n{CLAUDE_INIT}\n{}{CLAUDE_WAITS}\n",
                 claude_calls(&[CLAUDE_PROGRAM, CLAUDE_PROGRAM], false),
             ));
             let capped = playground.expect(
@@ -2933,7 +2937,7 @@ trap 'exit 0' INT; i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
             let playground = Playground::with_blueprint(JOIN_BLUEPRINT);
             let claude = FakeClaude::new(&playground);
             claude.behave(&format!(
-                "{CLAUDE_INIT}\n{}{CLAUDE_WAITS}\n",
+                "{CLAUDE_NOTES_INTERRUPT}\n{CLAUDE_INIT}\n{}{CLAUDE_WAITS}\n",
                 claude_calls(&[CLAUDE_LOOP], true),
             ));
             claude.start(&playground);
@@ -3154,7 +3158,10 @@ i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
             // Claude Code's start message reporting other billing than `auth status` did
             // stops the message.
             claude.signed_in("api_key");
-            claude.behave(&format!("{}\n{CLAUDE_WAITS}\n", claude_init("none")));
+            claude.behave(&format!(
+                "{CLAUDE_NOTES_INTERRUPT}\n{}\n{CLAUDE_WAITS}\n",
+                claude_init("none")
+            ));
             let (stopped, code) = playground.json(&["chat", "--session", &session, "Last."]);
             assert_eq!(code, 1, "{stopped}");
             assert_eq!(stopped["error"]["kind"], "billing-changed", "{stopped}");

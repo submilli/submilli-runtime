@@ -5,10 +5,12 @@
       "numberOfRuns": 3,
       "url": [
         "http://localhost/docs/",
-        "http://localhost/docs/quickstart/",
-        "http://localhost/docs/why/",
-        "http://localhost/docs/tutorials/connect-deepagents/",
-        "http://localhost/docs/reference/permissions/"
+        "http://localhost/docs/agents/workspace-mcp/",
+        "http://localhost/docs/runtime/",
+        "http://localhost/docs/runtime/quickstart/",
+        "http://localhost/docs/runtime/why/",
+        "http://localhost/docs/runtime/tutorials/connect-deepagents/",
+        "http://localhost/docs/runtime/reference/permissions/"
       ],
       "settings": {
         "onlyCategories": ["performance"],

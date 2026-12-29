@@ -847,6 +847,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::from([(
@@ -898,6 +900,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),

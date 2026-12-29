@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 676" width="760" height="676" role="img" aria-label="Two products built on one execution foundation">
+  <defs>
+    <radialGradient id="spot-two-light" cx="72%" cy="8%" r="72%">
+      <stop offset="0%" stop-color="#d6efff" stop-opacity="0.24"/>
+      <stop offset="75%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid-two-light" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(32,32,32,0.035)" stroke-width="1"/>
+    </pattern>
+    <marker id="arr-pos-two-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#006f8b"/>
+    </marker>
+    <marker id="arr-acc-two-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#25648c"/>
+    </marker>
+    <marker id="arr-warn-two-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#a34b00"/>
+    </marker>
+    <marker id="arr-danger-two-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#c41d2a"/>
+    </marker>
+    <marker id="arr-mut-two-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#6f6f6f"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="676" rx="14" fill="#ffffff"/>
+  <rect width="760" height="676" rx="14" fill="url(#spot-two-light)"/>
+  <rect width="760" height="676" rx="14" fill="url(#grid-two-light)"/>
+  <rect x="0.5" y="0.5" width="759" height="675" rx="13.5" fill="none" stroke="rgba(32,32,32,0.14)" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="21" font-weight="700" fill="#202020">Two products on one execution foundation</text>
+  <text x="28" y="61" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Submilli Agents embeds open-source Submilli Runtime and adds the workspace and learning loop.</text>
+  <line x1="28" y1="76" x2="732" y2="76" stroke="rgba(32,32,32,0.14)" stroke-width="1"/>
+
+  <!-- Top Layer: Submilli Agents -->
+  <rect x="28" y="94" width="704" height="236" rx="14" fill="#f6f7f9" stroke="rgba(37,100,140,0.42)" stroke-width="1.6"/>
+  <text x="46" y="124" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="700" fill="#202020">Submilli Agents</text>
+  <text x="200" y="123" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" fill="#25648c">Hosted cloud or BYOC</text>
+  <rect x="506" y="104" width="208" height="28" rx="14" fill="rgba(8,145,178,0.09)" stroke="rgba(8,145,178,0.48)"/>
+  <text x="610" y="123" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#006f8b">Includes learning loop</text>
+
+  <!-- 2x2 Agents cards -->
+  <rect x="46" y="142" width="326" height="80" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.24)"/>
+  <text x="62" y="168" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Console, Space map, Workspace MCP</text>
+  <text x="62" y="190" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Assistant, transcripts, Track record</text>
+  <text x="62" y="210" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">OAuth 2.1 · Spaces and roles</text>
+
+  <rect x="388" y="142" width="326" height="80" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.24)"/>
+  <text x="404" y="168" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Channels and triggers</text>
+  <text x="404" y="190" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Console chat, Slack, useChat, API</text>
+  <text x="404" y="210" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">Cron · Linear · Pub/Sub · browser</text>
+
+  <rect x="46" y="234" width="326" height="80" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.24)"/>
+  <text x="62" y="260" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Approvals, secrets, and vault</text>
+  <text x="62" y="282" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Waiting queue, Slack cards, auth proxy</text>
+  <text x="62" y="302" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">XChaCha20-Poly1305 · OAuth bindings</text>
+
+  <rect x="388" y="234" width="326" height="80" rx="10" fill="rgba(8,145,178,0.09)" stroke="rgba(8,145,178,0.48)" stroke-width="1.4"/>
+  <text x="404" y="260" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Learning loop</text>
+  <text x="404" y="282" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Git Memory, Skills, Functions, Proposals</text>
+  <text x="404" y="302" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#006f8b">Submilli Agents only</text>
+
+  <!-- Bridge band -->
+  <line x1="196" y1="330" x2="196" y2="348" stroke="#25648c" stroke-width="2"/>
+  <rect x="46" y="348" width="300" height="34" rx="8" fill="#f0f4f8" stroke="rgba(32,32,32,0.14)"/>
+  <text x="196" y="370" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#444444">Embeds Runtime in-process</text>
+  <line x1="196" y1="382" x2="196" y2="404" stroke="#25648c" stroke-width="2" marker-end="url(#arr-acc-two-light)"/>
+
+  <rect x="366" y="348" width="348" height="34" rx="8" fill="#f0f4f8" stroke="rgba(32,32,32,0.14)"/>
+  <text x="540" y="370" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#444444">External frameworks embed below</text>
+  <line x1="540" y1="382" x2="540" y2="404" stroke="#6f6f6f" stroke-width="2" marker-end="url(#arr-mut-two-light)"/>
+
+  <!-- Bottom Layer: Open-source Submilli Runtime -->
+  <rect x="28" y="412" width="704" height="242" rx="14" fill="#f6f7f9" stroke="rgba(32,32,32,0.24)" stroke-width="1.5"/>
+  <text x="46" y="442" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="19" font-weight="700" fill="#202020">Submilli Runtime</text>
+  <text x="210" y="441" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" fill="#444444">Open source · Apache-2.0</text>
+  <rect x="562" y="422" width="152" height="28" rx="14" fill="#f0f4f8" stroke="rgba(32,32,32,0.24)"/>
+  <text x="638" y="441" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#444444">No learning loop</text>
+
+  <!-- 2x2 Runtime cards -->
+  <rect x="46" y="460" width="326" height="82" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.14)"/>
+  <text x="62" y="486" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">WebAssembly isolation</text>
+  <text x="62" y="508" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Fresh sandbox and VFS per program</text>
+  <text x="62" y="528" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">Fuel, memory, and time caps</text>
+
+  <rect x="388" y="460" width="326" height="82" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.14)"/>
+  <text x="404" y="486" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Blueprint policy engine</text>
+  <text x="404" y="508" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Per-argument checks outside the model</text>
+  <text x="404" y="528" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">allow · deny · ask-human · ask-admin</text>
+
+  <rect x="46" y="554" width="326" height="82" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.14)"/>
+  <text x="62" y="580" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Durable execution</text>
+  <text x="62" y="602" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Checkpoints survive crashes and restarts</text>
+  <text x="62" y="622" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">Model-checked TLA+ recovery</text>
+
+  <rect x="388" y="554" width="326" height="82" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.14)"/>
+  <text x="404" y="580" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Stdlib, Packages, and Runtime server</text>
+  <text x="404" y="602" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Typed Packages, outbound MCP, HTTP</text>
+  <text x="404" y="622" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#5f5f5f">Runtime server: optional audit sink</text>
+</svg>

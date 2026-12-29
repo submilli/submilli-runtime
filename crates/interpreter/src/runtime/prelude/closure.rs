@@ -1,6 +1,8 @@
 //! A guest closure pulled from a `$Closure`, shared by the ported higher-order
 //! methods. Calling one re-enters the guest, so any host fn that does is async.
 
+use std::sync::Arc;
+
 use wasmtime::{Caller, Func, FuncType, HeapType, Linker, RefType, Val, ValType};
 
 use super::MODULE_NAME;
@@ -16,6 +18,8 @@ use crate::runtime::fuel;
 pub struct Closure {
     func: Func,
     env: Val,
+    param_count: usize,
+    result_count: usize,
     native_length: Option<usize>,
     length_deleted: bool,
 }
@@ -32,6 +36,8 @@ impl Closure {
         args: &[Val],
     ) -> wasmtime::Result<Val> {
         let bound = Self {
+            param_count: self.param_count,
+            result_count: self.result_count,
             native_length: self.native_length,
             length_deleted: self.length_deleted,
             func: self.func,
@@ -119,10 +125,12 @@ impl Closure {
         caller: &mut Caller<'_, StoreData>,
         args: &[Val],
     ) -> wasmtime::Result<()> {
-        if self.result_count(caller) == 0 {
-            self.invoke(caller, args, &mut []).await
+        let mut scope = wasmtime::RootScope::new(caller);
+        let mut caller = scope.caller();
+        if self.result_count(&mut caller) == 0 {
+            self.invoke(&mut caller, args, &mut []).await
         } else {
-            self.call(caller, args).await.map(|_| ())
+            self.call(&mut caller, args).await.map(|_| ())
         }
     }
 
@@ -178,23 +186,18 @@ impl Closure {
 
     /// How many results the function returns: 0 for the void convention, 1
     /// for a value.
-    pub(crate) fn result_count(&self, caller: &mut Caller<'_, StoreData>) -> usize {
-        self.func.ty(&*caller).results().len()
+    pub(crate) fn result_count(&self, _caller: &mut Caller<'_, StoreData>) -> usize {
+        self.result_count
     }
 
     /// The parameters the function declares: its Wasm parameters but the
     /// leading environment.
-    fn declared_arity(&self, caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<usize> {
-        self.func
-            .ty(&*caller)
-            .params()
-            .len()
-            .checked_sub(1)
-            .ok_or_else(|| {
-                crate::runtime::host::fatal_host_error(
-                    "Closure function is missing its environment parameter",
-                )
-            })
+    fn declared_arity(&self, _caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<usize> {
+        self.param_count.checked_sub(1).ok_or_else(|| {
+            crate::runtime::host::fatal_host_error(
+                "Closure function is missing its environment parameter",
+            )
+        })
     }
 
     /// Call with as many of `args` as the function declares, its defaults
@@ -208,7 +211,6 @@ impl Closure {
         let declared = self.declared_arity(caller)?;
         // The host's overhead of one callback; the callee pays its own fuel.
         fuel::charge_call(&mut *caller)?;
-        let signature = self.func.ty(&*caller);
         let (inputs, _arguments) =
             if let Some(params) = super::arguments::metadata(caller, &self.env)? {
                 let reservation = reserve_arguments(caller, params.len())?;
@@ -225,7 +227,7 @@ impl Closure {
                 }
                 (inputs, reservation)
             };
-        if signature.results().len() == 0 {
+        if self.result_count == 0 {
             self.invoke(caller, &inputs, &mut []).await?;
             return super::undefined::value(caller);
         }
@@ -240,8 +242,10 @@ impl Closure {
         a: Val,
         b: Val,
     ) -> wasmtime::Result<f64> {
-        let result = self.call_dynamic(caller, &[a, b]).await?;
-        super::value::to_number(caller, &result).await
+        let mut scope = wasmtime::RootScope::new(caller);
+        let mut caller = scope.caller();
+        let result = self.call_dynamic(&mut caller, &[a, b]).await?;
+        super::value::to_number(&mut caller, &result).await
     }
 }
 
@@ -369,9 +373,14 @@ pub(crate) fn read(
     let env = st.field(&mut *caller, 2)?;
     let vtable = st.field(&mut *caller, 0)?;
     let native_length = native_function_length(caller, vtable)?;
+    let ty = func.ty(&*caller);
+    let param_count = ty.params().len();
+    let result_count = ty.results().len();
     Ok(Closure {
         func,
         env,
+        param_count,
+        result_count,
         native_length,
         length_deleted: length_is_deleted(caller, val)?,
     })
@@ -396,15 +405,15 @@ fn native_function_length(
 
 pub(super) fn receiver_type(
     caller: &mut Caller<'_, StoreData>,
-) -> wasmtime::Result<wasmtime::StructType> {
+) -> wasmtime::Result<Arc<wasmtime::StructType>> {
     if let Some(ty) = &caller.data().closure_receiver_type {
-        return Ok(ty.clone());
+        return Ok(Arc::clone(ty));
     }
     let object = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?
         .object
         .clone();
-    let ty = build_receiver_type(caller.engine(), object)?;
-    caller.data_mut().closure_receiver_type = Some(ty.clone());
+    let ty = Arc::new(build_receiver_type(caller.engine(), object)?);
+    caller.data_mut().closure_receiver_type = Some(Arc::clone(&ty));
     Ok(ty)
 }
 
@@ -449,7 +458,7 @@ fn bind_receiver(
         return Ok(env);
     }
     let inner = object.field(&mut *caller, 0)?;
-    let pre = wasmtime::StructRefPre::new(&mut *caller, ty);
+    let pre = wasmtime::StructRefPre::new(&mut *caller, (*ty).clone());
     Ok(Val::AnyRef(Some(
         wasmtime::StructRef::new(&mut *caller, &pre, &[inner, receiver])?.to_anyref(),
     )))
@@ -566,6 +575,8 @@ mod tests {
             move |mut caller, _, _| {
                 Box::new(async move {
                     let invalid = Closure {
+                        param_count: 0,
+                        result_count: 0,
                         native_length: None,
                         length_deleted: false,
                         func: invalid,
@@ -581,6 +592,8 @@ mod tests {
                     assert!(invalid.call_dynamic(&mut caller, &[]).await.is_err());
                     assert!(invalid.call_void_args(&mut caller, &[]).await.is_err());
                     let healthy = Closure {
+                        param_count: 1,
+                        result_count: 0,
                         native_length: None,
                         length_deleted: false,
                         func: healthy,
@@ -622,7 +635,7 @@ mod tests {
                     let ty = super::super::arguments::metadata_type(&mut caller)?;
                     let encoded =
                         crate::runtime::host::write_submilli_string_struct(&mut caller, "[{}]")?;
-                    let pre = wasmtime::StructRefPre::new(&mut caller, ty);
+                    let pre = wasmtime::StructRefPre::new(&mut caller, (*ty).clone());
                     let wrapper = wasmtime::StructRef::new(
                         &mut caller,
                         &pre,
@@ -635,6 +648,8 @@ mod tests {
                     let env = Val::AnyRef(Some(wrapper.to_anyref()));
                     let before = caller.data().tenant_limits.host_attached_bytes();
                     let invalid = Closure {
+                        param_count: 0,
+                        result_count: 0,
                         native_length: None,
                         length_deleted: false,
                         func: invalid,
@@ -658,6 +673,8 @@ mod tests {
                     assert!(matches!(wrapper.field(&mut caller, 2)?, Val::I64(0)));
                     assert_eq!(caller.data().tenant_limits.host_attached_bytes(), before);
                     let healthy = Closure {
+                        param_count: 2,
+                        result_count: 0,
                         native_length: None,
                         length_deleted: false,
                         func: healthy,

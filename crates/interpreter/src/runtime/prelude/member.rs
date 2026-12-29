@@ -345,7 +345,7 @@ pub(super) async fn call_builtin(
 }
 
 /// Invoke a native function after its caller has applied defaults and packed rest arguments.
-async fn call_bound_builtin(
+pub(super) async fn call_bound_builtin(
     caller: &mut Caller<'_, StoreData>,
     function: Func,
     receiver: Option<Val>,
@@ -431,14 +431,26 @@ static BUILTIN_PARAMETERS: LazyLock<HashMap<String, Parameters>> = LazyLock::new
         for (key, signature) in members {
             let key = key.as_str().to_owned();
             parameters.entry(key).or_insert_with(|| {
-                crate::codegen::call_arguments::param_call_params(&signature.params).expect(
-                    "built-in prelude parameter types stay within type depth and work limits",
-                )
+                crate::codegen::call_arguments::param_call_params(host_parameters(signature))
+                    .expect(
+                        "built-in prelude parameter types stay within type depth and work limits",
+                    )
             });
         }
     }
     parameters
 });
+
+/// The parameters of `signature`'s host function. An overloaded member has one
+/// host function, whose parameters are those of the signature that ends in a
+/// rest parameter, as that one takes the arguments of every other, or else of
+/// the first signature.
+fn host_parameters(signature: &crate::MethodSig) -> &[crate::Param] {
+    std::iter::once(&signature.params)
+        .chain(signature.overloads.iter().map(|overload| &overload.params))
+        .find(|params| params.last().is_some_and(|param| param.rest))
+        .unwrap_or(&signature.params)
+}
 
 pub(super) fn builtin_parameters(key: &str) -> Option<&'static Parameters> {
     BUILTIN_PARAMETERS.get(key)
@@ -626,7 +638,7 @@ fn builtin_method_value(
     )?;
     let metadata = super::arguments::with_metadata(caller, tag, parameters)?;
     let receiver_ty = super::closure::receiver_type(caller)?;
-    let pre = StructRefPre::new(&mut *caller, receiver_ty);
+    let pre = StructRefPre::new(&mut *caller, (*receiver_ty).clone());
     let env = Val::AnyRef(Some(
         StructRef::new(&mut *caller, &pre, &[metadata, Val::null_any_ref()])?.to_anyref(),
     ));
@@ -677,6 +689,8 @@ fn native_method_length(interface: &str, name: &str, parameters: &Parameters) ->
     match (interface, name) {
         ("StringConstructor", "fromCharCode" | "fromCodePoint") => 1,
         ("NumberConstructor", "parseInt") => 2,
+        ("DateConstructor", "UTC") => 7,
+        ("ObjectConstructor", "assign") => 2,
         (
             "Array",
             "at" | "concat" | "every" | "fill" | "filter" | "find" | "findIndex" | "findLast"

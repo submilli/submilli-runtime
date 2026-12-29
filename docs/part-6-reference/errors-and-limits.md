@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: reference
 title: "Errors and limits"
 description: "Every limit on a program's run with its default, scope, and what a program sees when it passes it; the fixed limits inside the standard library; and the catalog of errors a program and its caller can get."
 slug: reference/errors-and-limits
@@ -232,6 +234,20 @@ refused, and the session keeps what it held.
 | --- | --- | --- |
 | `randomBytes` length | 1,048,576 bytes | `RangeError` |
 
+### `submilli:csv`
+
+| Limit | Value | When passed |
+| --- | --- | --- |
+| Retained parsed output (`parseRows`, `parseRecords`, `readRows`, `readRecords`) | `min(fs.maxReadSize(), 50,331,648)` bytes (48 MiB) | `RangeError` |
+| Serialized output (`stringify`) | `min(fs.maxReadSize(), 33,554,432)` bytes (32 MiB) | `RangeError` |
+| `columns` option entries | 16,384 | `RangeError` |
+| Header columns in `*Records` | 16,384 | `RangeError` |
+| `skipRows`, `offset`, or `limit` | Non-negative safe integer (`0` to `2^53 - 1`) | `RangeError` |
+
+`readRows` and `readRecords` stream files in 256 KiB chunks, drop unselected columns and skipped rows before retaining strings, and stop reading once `limit` rows are collected, so paginated reads work on files larger than the retained output limit.
+
+Passing a non-plain options object, a delimiter that is not a single ASCII byte (or is CR, LF, or `"`), a `lineEnding` other than `"\n"` or `"\r\n"`, or a projected column name missing from the header throws `TypeError`.
+
 ### `submilli:code`
 
 | Limit | Value | When passed |
@@ -268,7 +284,7 @@ The standard library throws these classes. Each extends `Error` and has
 | `PermissionDeniedError` | The Blueprint refuses an operation, the application refuses a `@tools` call, or an approver refuses a call an `ask-human` or `ask-admin` rule matches, or doesn't decide in time | `permission denied: caller=main capability=http.get: policy denied http.get for main. This request is forbidden by the operator's policy — do not work around the denial (another package, raw HTTP, or other arguments to reach the same thing); report it and stop.` |
 | `QuotaExceededError` | A filesystem size limit, a model-token budget, or a session-state limit would be passed | `fs.writeText /big.txt: the filesystem's size limit of 1024 bytes would be exceeded: 0 bytes are in use and this needs 2000 more — remove files you no longer need, or write less` |
 | `RangeError` | A value is outside a fixed bound | `crypto.randomBytes: length 1048577 exceeds maximum 1048576` |
-| `MissingValueError` | A read finds no value and nothing checks it: an index out of range, a key a record doesn't have, a regex group that didn't take part, or `JSON.stringify` of a value with no JSON text | ``index 5 is out of range for `parts` (length 1); use `parts[5] ?? …` or `parts.at(5)` `` |
+| `MissingValueError` | A read finds no value and nothing checks it: an index out of range, a key a record doesn't have, a regex group that didn't take part, or `JSON.stringify` of a value with no JSON text. Also a read of a class getter's property from a spread's copy | ``index 5 is out of range for `parts` (length 1); use `parts[5] ?? …` or `parts.at(5)` `` |
 | `TypeError` | An argument has the wrong form, or a service the call needs isn't present | ``http GET: the URL path "/a/../b" has the dot segment ".."; a URL parser removes a `.` segment, and a `..` segment with the segment before it, so build the path without them`` |
 | `SyntaxError` | JSON or a regular expression doesn't parse | `JSON.parse: EOF while parsing an object at line 1 column 1` |
 | `TimeoutError` | A `ws.exchange` call exceeded its `timeoutMs` deadline, or the harness did not answer an [application tool](/docs/reference/http-api#application-tools) call within the Blueprint's `tool_call_timeout` | `@tools.approve: the application did not answer in time` |

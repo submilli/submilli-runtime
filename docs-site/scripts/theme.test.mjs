@@ -30,6 +30,16 @@ test('dark website handoff overrides light OS and stored light preference before
   assert.equal(h.storage.get('starlight-theme'), 'light');
 });
 
+test('first visits start light on a dark device without saving a preference', () => {
+  for (const blocked of [false, true]) {
+    const h = run({ lightSystem: false, blocked });
+    assert.equal(h.root.dataset.theme, 'light');
+    assert.equal(h.root.classList.light, true);
+    assert.equal(h.button.label, 'Switch to dark theme');
+    assert.equal(h.storage.size, 0);
+  }
+});
+
 test('direct docs visits preserve reader preferences and ignore invalid handoffs', () => {
   assert.equal(run({ stored: 'dark' }).root.dataset.theme, 'dark');
   assert.equal(run({ stored: 'light', lightSystem: false }).root.dataset.theme, 'light');

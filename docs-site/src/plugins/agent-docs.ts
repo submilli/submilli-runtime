@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { AstroIntegration } from 'astro';
 import { legacyDocsRoutes } from '../lib/legacy-docs.ts';
-import { createAgentDocs, readChapters } from '../lib/agent-docs.ts';
+import { createAgentDocs, markdownPath, readChapters } from '../lib/agent-docs.ts';
 
 export function agentDocs(): AstroIntegration {
 	return {
@@ -15,7 +15,7 @@ export function agentDocs(): AstroIntegration {
 				// Plain Markdown cannot redirect on a static host. Serve the current
 				// chapter at old .md URLs until the host's HTTP redirects take over.
 				for (const [source, target] of Object.entries(legacyDocsRoutes)) {
-					const currentPath = `${target.replace(/\/$/, '')}.md`;
+					const currentPath = markdownPath(target.slice('/docs/'.length, -1));
 					const current = outputs.get(currentPath);
 					if (!current) throw new Error(`Missing legacy Markdown target: ${currentPath}`);
 					outputs.set(`/docs${source}.md`, current);

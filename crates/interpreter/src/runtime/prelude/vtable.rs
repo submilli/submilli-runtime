@@ -48,11 +48,15 @@ type HostVtableBody = dyn for<'a, 'b> Fn(
 struct HostVtableFunction {
     func: Func,
     body: std::sync::Arc<HostVtableBody>,
+    abi: crate::runtime::host::HostAbiSig,
 }
 
 pub(crate) struct HostVtableBodies {
     global: Global,
-    slots: [std::sync::Arc<HostVtableBody>; 4],
+    slots: [(
+        std::sync::Arc<HostVtableBody>,
+        crate::runtime::host::HostAbiSig,
+    ); 4],
 }
 
 /// Direct handles to the three host-owned vtable globals, returned by
@@ -68,8 +72,9 @@ pub(crate) struct HostVtables {
     pub bigint: Global,
     pub closure: Global,
     /// The identity vtable for host-only backing structs (stdlib `URL`,
-    /// `Response`, fs `Stat`, …): `toString` → "[object Object]", `toJson` →
-    /// the value's properties, reference-identity equality, hash 0.
+    /// `Response`, fs `FileWriter`, …): `toString` → the
+    /// interface's own `toString` or `[object <interface>]`, `toJson` → the
+    /// value's properties, reference-identity equality, hash 0.
     pub opaque: Global,
     pub iterators: IteratorVtables,
 }
@@ -215,7 +220,7 @@ fn define_vtable(
     bodies.try_reserve(1).map_err(fatal_host_error)?;
     bodies.push(HostVtableBodies {
         global,
-        slots: slots.map(|slot| slot.body),
+        slots: slots.map(|slot| (slot.body, slot.abi)),
     });
     Ok(global)
 }
@@ -274,8 +279,8 @@ async fn call_vtable_slot(
 ) -> wasmtime::Result<Val> {
     let body = host_vtable_body(caller, vtable, slot)?;
     let mut out = [Val::null_any_ref()];
-    if let Some(body) = body {
-        crate::runtime::host::check_host_abi(&func.ty(&*caller), args, &out)?;
+    if let Some((body, abi)) = body {
+        abi.check(args, &out)?;
         fuel::charge_call(&mut *caller)?;
         std::pin::Pin::from(body(caller, args, &mut out)).await?;
     } else {
@@ -289,18 +294,24 @@ fn host_vtable_body(
     caller: &mut Caller<'_, StoreData>,
     vtable: &Rooted<StructRef>,
     slot: usize,
-) -> wasmtime::Result<Option<std::sync::Arc<HostVtableBody>>> {
+) -> wasmtime::Result<
+    Option<(
+        std::sync::Arc<HostVtableBody>,
+        crate::runtime::host::HostAbiSig,
+    )>,
+> {
     // Global reads and reference comparisons invoke no callbacks and cannot
     // change the registry, so each index remains within this fixed length.
     for index in 0..caller.data().host_vtable_bodies.len() {
-        let entry = &caller.data().host_vtable_bodies[index];
-        let global = entry.global;
-        let body = entry.slots.get(slot).cloned();
+        let global = caller.data().host_vtable_bodies[index].global;
         let Val::AnyRef(Some(candidate)) = global.get(&mut *caller) else {
             return Err(fatal_host_error("host vtable global is not an object"));
         };
         if Rooted::ref_eq(&*caller, vtable, &candidate)? {
-            return body
+            return caller.data().host_vtable_bodies[index]
+                .slots
+                .get(slot)
+                .cloned()
                 .map(Some)
                 .ok_or_else(|| fatal_host_error("invalid host vtable slot"));
         }
@@ -393,6 +404,7 @@ where
 {
     let body: std::sync::Arc<HostVtableBody> = std::sync::Arc::new(body);
     let registered_body = std::sync::Arc::clone(&body);
+    let abi = crate::runtime::host::HostAbiSig::from_func_type(&ty);
     let func = fuel::host_func_async(store, ty, move |mut caller, params, results| {
         let body = std::sync::Arc::clone(&registered_body);
         Box::new(async move {
@@ -407,7 +419,7 @@ where
             result
         })
     });
-    HostVtableFunction { func, body }
+    HostVtableFunction { func, body, abi }
 }
 
 // ---------------------------------------------------------------------------
@@ -1595,14 +1607,15 @@ fn build_regex_vtable(
 }
 
 /// The identity vtable for host-only backing structs (stdlib `URL`,
-/// `Response`, fs `Stat`, …): `[object Object]` and the value's properties as
-/// JSON (`{}` for a resource such as a `FileWriter`, which has none) over
-/// reference-identity equality and hash 0.
+/// `Response`, fs `FileWriter`, …): the interface's own `toString` or its tag,
+/// `[object <interface>]`, and the value's properties as JSON (`{}` for a
+/// resource such as a `FileWriter`, which has none) over reference-identity
+/// equality and hash 0.
 fn build_opaque_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
 ) -> wasmtime::Result<[HostVtableFunction; 4]> {
-    let to_string = object_object_slot(store, intr.to_string_fn.clone());
+    let to_string = host_value_string_slot(store, intr);
     let to_json = host_value_json_slot(store, intr);
     let equals = ref_identity_equals_slot(store, intr);
     let hash = zero_hash_slot(store, intr);
@@ -1643,8 +1656,38 @@ fn empty_object_json_slot(
     )
 }
 
+/// `toString` slot of a host-backed value: its interface's own `toString`, else
+/// its tag (`[object URL]`), as JavaScript names an object by its class's
+/// `Symbol.toStringTag`. A value no interface describes gives
+/// `[object Object]`, as an instance of a class without a tag does.
+fn host_value_string_slot(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> HostVtableFunction {
+    host_vtable_func(
+        &mut *store,
+        intr.to_string_fn.clone(),
+        |caller, params, results| {
+            Box::new(async move {
+                let object = as_struct(caller, abi_arg(params, 0)?, "host value toString")?;
+                let text = match crate::stdlib::abi::host_view(caller, &object)? {
+                    Some(view) => match view.own_to_string {
+                        Some(to_string) => to_string(caller, &object)?,
+                        None => format!("[object {}]", view.interface),
+                    },
+                    None => "[object Object]".to_string(),
+                };
+                let st = write_submilli_string_struct(&mut *caller, &text)?;
+                *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
+                Ok(())
+            })
+        },
+    )
+}
+
 /// `toJson` slot of a host-backed value: the properties its interface's
-/// getters read, or `{}` for a value no interface describes.
+/// getters read, or `{}` for one without properties or that no interface
+/// describes.
 fn host_value_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,

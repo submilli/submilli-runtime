@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: reference
 title: "Standard library"
 description: "Every submilli: module: what gates it, who may import it, the rules its functions share, Git's operations and limits, and each module's functions and types."
 slug: reference/standard-library
@@ -24,6 +26,7 @@ and `Temporal`, are on [Built-ins](/docs/reference/built-ins).
 | `submilli:human` | `ask`: put one or more questions to a person and wait for text or choice answers | `human.ask` |
 | `submilli:git` | Repositories in the filesystem: history, commits, branches, clone, fetch, pull, push | `git.open`, `git.read`, `git.write`, `git.init`, `git.clone`, `git.fetch`, `git.push`, `git.commit` |
 | `submilli:code` | Numbered reads, search, glob, tree, anchored edits, and diffs over the program's files | `fs.read`, `fs.list`, `fs.stat`, `fs.write` |
+| `submilli:csv` | RFC 4180 CSV parsing, streaming file reading, and serialization | `fs.read` for `readRows` and `readRecords`; nothing for `parseRows`, `parseRecords`, and `stringify` |
 | `submilli:crypto` | SHA-256, SHA-512, HMAC-SHA-256, random bytes | Nothing |
 | `submilli:url` | URL and query-string parsing and building | Nothing |
 | `submilli:uuid` | UUID v4 and v7 | Nothing |
@@ -377,7 +380,7 @@ Workspace tools: numbered reads, search, glob, tree, anchored edits and unified 
 | `glob(pattern: string): { entries: { depth: number; kind: string; modifiedAt: number; path: string }[]; truncated: boolean }` |  | Match file paths relative to /; newest modification first, path breaks ties. |
 | `insertAt(path: string, line: number, text: string): { changed: boolean; diagnostics: { hunk: number; line: number; message: string }[]; diff: string; success: boolean }` |  | Insert text literally before a one-based line; one past the last line appends. |
 | `read(path: string, offset?: number, limit?: number): { lines: { line: number; text: string }[]; path: string; truncated: boolean }` |  | Numbered UTF-8 lines; one-based offset, default 200 lines. |
-| `search(pattern: string, options?: { caseSensitive?: boolean; context?: number; exclude?: string[]; include?: string[]; limit?: number; mode?: string; path?: string }): { counts: { count: number; path: string }[]; files: string[]; matches: { after: { line: number; text: string }[]; before: { line: number; text: string }[]; line: number; path: string; text: string }[]; truncated: boolean }` |  | Regex search, ignoring hidden and ignored paths. |
+| `search(pattern: string, options?: { caseSensitive?: boolean; context?: number; exclude?: readonly string[]; include?: readonly string[]; limit?: number; mode?: string; path?: string }): { counts: { count: number; path: string }[]; files: string[]; matches: { after: { line: number; text: string }[]; before: { line: number; text: string }[]; line: number; path: string; text: string }[]; truncated: boolean }` |  | Regex search, ignoring hidden and ignored paths. |
 | `tree(path: string, depth?: number): { entries: { depth: number; kind: string; modifiedAt: number; path: string }[]; truncated: boolean }` |  | Ignored/hidden paths omitted; symlinks listed but never traversed. |
 
 ## `submilli:cost`
@@ -400,13 +403,57 @@ Hashing, HMAC, and random bytes.
 | `sha512(input: string \| Uint8Array): Uint8Array` |  | SHA-512 digest of `input`. |
 | `timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean` |  | Constant-time byte-array equality, suitable for comparing HMAC tags. |
 
+## `submilli:csv`
+
+RFC 4180 CSV parsing, file reading, and serialization.
+
+| Function | Capability | Description |
+| --- | --- | --- |
+| `parseRecords(text: string, options?: RecordOptions): { [key: string]: string }[]` |  | Parse RFC 4180 CSV `text` using the first row after `skipRows` as column headers and return each following row as a `Record<string, string>`. |
+| `parseRows(text: string, options?: ParseOptions): string[][]` |  | Parse RFC 4180 CSV `text` into an array of string rows (`string[][]`). |
+| `readRecords(path: string, options?: RecordOptions): { [key: string]: string }[]` | `fs.read { path }` | Stream and parse an RFC 4180 CSV file under the VFS root using the first row after `skipRows` as headers, returning `Record<string, string>[]`. |
+| `readRows(path: string, options?: ParseOptions): string[][]` | `fs.read { path }` | Stream and parse an RFC 4180 CSV file under the VFS root into `string[][]`. |
+| `stringify(rows: readonly (readonly string[])[], options?: StringifyOptions): string` |  | Serialize `rows` (`string[][]`) to RFC 4180 CSV text. |
+
+### `ParseOptions`
+
+Options for `parseRows` and `readRows`.
+
+| Member | Description |
+| --- | --- |
+| `delimiter?: string` | Single ASCII delimiter byte. |
+| `limit?: number` | Maximum number of rows to return. |
+| `offset?: number` | Parsed data rows to skip before returning results. |
+| `skipRows?: number` | Physical lines to skip after UTF-8 BOM stripping and before CSV parsing. |
+
+### `RecordOptions`
+
+Options for `parseRecords` and `readRecords`.
+
+| Member | Description |
+| --- | --- |
+| `columns?: readonly string[]` | Project only the named columns during parsing. |
+| `delimiter?: string` | Single ASCII delimiter byte. |
+| `limit?: number` | Maximum number of records to return. |
+| `offset?: number` | Data rows (after the header row) to skip before returning results. |
+| `skipRows?: number` | Physical lines to skip after UTF-8 BOM stripping and before reading the header row. |
+
+### `StringifyOptions`
+
+Options for `stringify`.
+
+| Member | Description |
+| --- | --- |
+| `delimiter?: string` | Single ASCII delimiter byte. |
+| `lineEnding?: "\n" \| "\r\n"` | Record terminator to emit: `"\n"` (default) or `"\r\n"`. |
+
 ## `submilli:embedding`
 
 Remote text embeddings: embed batches into sealed vectors, and models() to discover aliases.
 
 | Function | Capability | Description |
 | --- | --- | --- |
-| `embed(model: string, texts: string[], purpose: "document" \| "query"): Embeddings` | `embedding.embed { model, input_count: $texts.length }` | Embed `texts` with the alias `model` and return one sealed `Embeddings`: `result.vector(i)` is the vector of `texts[i]`, in input order. |
+| `embed(model: string, texts: readonly string[], purpose: "document" \| "query"): Embeddings` | `embedding.embed { model, input_count: $texts.length }` | Embed `texts` with the alias `model` and return one sealed `Embeddings`: `result.vector(i)` is the vector of `texts[i]`, in input order. |
 | `models(): EmbeddingModel[]` | `embedding.embed { model, input_count: 0 }` | The embedding aliases this runtime serves and this caller may use. |
 
 ### `EmbeddingModel`
@@ -555,7 +602,7 @@ A repository under the VFS root.
 | `static init(path: string, options?: { branch?: string }): Repository` | `git.init { path }` | Initialize a repository, default branch main. |
 | `static open(path: string): Repository` | `git.open { path }` | Open an ordinary repository under the VFS root. |
 | `constructor(path: string)` |  |  |
-| `add(paths: string[]): void` | `git.write { path: string }` | Stage explicit files or directories, including deletions. |
+| `add(paths: readonly string[]): void` | `git.write { path: string }` | Stage explicit files or directories, including deletions. |
 | `addRemote(name: string, url: string): void` | `git.write { path: string }` | Add a named HTTPS remote, for example origin or upstream. |
 | `branches(): { current: boolean; id: string; name: string }[]` | `git.read { path: string }` | List local branches. |
 | `commit(message: string, options?: { allowEmpty?: boolean }): string` | `git.commit { path: string, branch: string }` | Commit staged changes with Blueprint identity and return the commit ID. |
@@ -583,10 +630,10 @@ Outbound HTTP requests, and downloads into the filesystem.
 | `get(url: string, headers?: Headers): Response` | `http.get { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP GET. |
 | `head(url: string, headers?: Headers): Response` | `http.head { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP HEAD. |
 | `options(url: string, headers?: Headers): Response` | `http.options { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP OPTIONS. |
-| `patch(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| unknown[] \| null, headers?: Headers): Response` | `http.patch { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PATCH. |
-| `post(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| unknown[] \| null, headers?: Headers): Response` | `http.post { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP POST. |
-| `put(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| unknown[] \| null, headers?: Headers): Response` | `http.put { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PUT. |
-| `request(method: string, url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| unknown[] \| null, headers?: Headers): Response` | `http.request { method, host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue an HTTP request with a runtime-chosen verb. |
+| `patch(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.patch { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PATCH. |
+| `post(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.post { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP POST. |
+| `put(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.put { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PUT. |
+| `request(method: string, url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.request { method, host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue an HTTP request with a runtime-chosen verb. |
 
 ### `DownloadOptions`
 
@@ -644,7 +691,7 @@ Ask a person one or more questions, answered with text or choices, and wait dura
 | Function | Capability | Description |
 | --- | --- | --- |
 | `ask(question: Question, options?: AskOptions): Answer` | `human.ask { to: $options.to, answer: $question.answer, sensitive: $question.sensitive, count: number }` | Ask a person one `question` or an array of 1 to 10 `questions` and wait for the answers: text, or what they picked from `choices`. |
-| `ask(questions: Question[], options?: AskOptions): Answers` | `human.ask { to: $options.to, answer: $question.answer, sensitive: $question.sensitive, count: number }` | Ask a person one `question` or an array of 1 to 10 `questions` and wait for the answers: text, or what they picked from `choices`. |
+| `ask(questions: readonly Question[], options?: AskOptions): Answers` | `human.ask { to: $options.to, answer: $question.answer, sensitive: $question.sensitive, count: number }` | Ask a person one `question` or an array of 1 to 10 `questions` and wait for the answers: text, or what they picked from `choices`. |
 
 ### `Answer`
 
@@ -721,7 +768,7 @@ A question answered by picking from choices.
 | Member | Description |
 | --- | --- |
 | `readonly answer: "choice"` | Answered by picking from `choices`. |
-| `readonly choices: Choice[]` | What the person may pick: 1 to 20, with unique values. |
+| `readonly choices: readonly Choice[]` | What the person may pick: 1 to 20, with unique values. |
 | `readonly multiple?: boolean` | Whether the person may pick several, rather than one (the default). |
 | `readonly other?: boolean` | The person may also write an answer of their own, in `other`. |
 | `readonly text: string` | The question, as the person reads it. |
@@ -741,7 +788,7 @@ Optional declarative condition allowing the host to auto-dismiss an unanswered q
 Scalar or string-array parameter value inside `DismissCondition.params`.
 
 ```typescript
-type DismissParamValue = number | string | boolean | string[];
+type DismissParamValue = number | string | boolean | readonly string[];
 ```
 
 ### `Question`
@@ -790,11 +837,11 @@ Gated model calls: text/texts for text, call<T>/batch<T> for checked values, and
 
 | Function | Capability | Description |
 | --- | --- | --- |
-| `batch<T>(model: string, prompts: (string \| Prompt)[]): Completion<T>[]` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one `Completion` each, positionally: `result[i]` is the outcome of `prompts[i]`, including when that element failed. |
-| `call<T>(model: string, prompt: string, files?: string[]): Completion<T>` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its answer checked as a `T`: `{ ok: true, value }` or `{ ok: false, reason, message }`. |
+| `batch<T>(model: string, prompts: readonly (string \| Prompt)[]): Completion<T>[]` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one `Completion` each, positionally: `result[i]` is the outcome of `prompts[i]`, including when that element failed. |
+| `call<T>(model: string, prompt: string, files?: readonly string[]): Completion<T>` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its answer checked as a `T`: `{ ok: true, value }` or `{ ok: false, reason, message }`. |
 | `models(): Model[]` | `llm.call { prompt_count: 0 }` | The models this runtime serves and this caller may call. |
-| `text(model: string, prompt: string, files?: string[]): Completion<string>` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its completion text as a `Completion<string>`: `{ ok: true, value }` or `{ ok: false, reason, message }`. |
-| `texts(model: string, prompts: (string \| Prompt)[]): Completion<string>[]` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one `Completion<string>` each, positionally: `result[i]` is the text outcome of `prompts[i]`, including when that element failed. |
+| `text(model: string, prompt: string, files?: readonly string[]): Completion<string>` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its completion text as a `Completion<string>`: `{ ok: true, value }` or `{ ok: false, reason, message }`. |
+| `texts(model: string, prompts: readonly (string \| Prompt)[]): Completion<string>[]` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one `Completion<string>` each, positionally: `result[i]` is the text outcome of `prompts[i]`, including when that element failed. |
 
 ### `Completion`
 
@@ -836,7 +883,7 @@ One prompt of `texts` or `batch` with the files sent with it: `{ prompt: "Summar
 
 | Member | Description |
 | --- | --- |
-| `readonly files?: string[]` | Paths of files in this program's filesystem, sent to the model with this prompt only, before its text. |
+| `readonly files?: readonly string[]` | Paths of files in this program's filesystem, sent to the model with this prompt only, before its text. |
 | `readonly prompt: string` | The prompt text. |
 
 ### `Success`
@@ -948,7 +995,7 @@ Single-shot durable WebSocket RPC exchanges.
 
 | Function | Capability | Description |
 | --- | --- | --- |
-| `exchange(url: string, messages: string \| Uint8Array \| Message[], options?: ExchangeOptions): ExchangeResult` | `ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol, message_count: number, payload_bytes: number, timeout_ms: number }` | Perform one atomic WebSocket RPC exchange: connect, send `messages` in order, wait for the first (or `matchJson`-matching) reply frame, close cleanly, and return it. |
+| `exchange(url: string, messages: string \| Uint8Array \| readonly Message[], options?: ExchangeOptions): ExchangeResult` | `ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol, message_count: number, payload_bytes: number, timeout_ms: number }` | Perform one atomic WebSocket RPC exchange: connect, send `messages` in order, wait for the first (or `matchJson`-matching) reply frame, close cleanly, and return it. |
 
 ### `ExchangeOptions`
 
@@ -960,7 +1007,7 @@ Options for one atomic WebSocket RPC exchange.
 | `matchJson?: { [key: string]: MatchValue }` | Declarative matcher for skipping unsolicited frames (such as CDP or JSON-RPC events). |
 | `maxBytes?: number` | Maximum cumulative inbound payload bytes across all frames (including skipped frames). |
 | `maxFrames?: number` | Maximum inbound data frames inspected before failing when `matchJson` is set. |
-| `subprotocols?: string[]` | WebSocket subprotocols (`Sec-WebSocket-Protocol`), in preference order. |
+| `subprotocols?: readonly string[]` | WebSocket subprotocols (`Sec-WebSocket-Protocol`), in preference order. |
 | `timeoutMs?: number` | End-to-end deadline in milliseconds (DNS + TCP + TLS + handshake + send + recv + close). |
 
 ### `ExchangeResult`

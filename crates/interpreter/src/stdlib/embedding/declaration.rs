@@ -26,7 +26,7 @@ pub fn package_declaration() -> PackageDeclaration {
         "embed",
         vec![
             Param::new("model", Type::String),
-            Param::new("texts", Type::Array(Box::new(Type::String))),
+            Param::new("texts", crate::stdlib::read_only_array(Type::String)),
             Param::new("purpose", purpose_type()),
         ],
         interface_type(EMBEDDINGS),
@@ -143,6 +143,8 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -159,6 +161,8 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         },
     );
     insert_interface(

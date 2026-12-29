@@ -23,10 +23,13 @@ const slug = entry.id === 'index' ? '' : entry.id;
 			<LastUpdated />
 		</div>
 	</div>
+	{(entry.id === '' || entry.id === 'index' || entry.id.startsWith('agents/')) &&
+		<p class="draft-note" data-pagefind-ignore>Drafted with AI. Check examples against your workspace before applying changes.</p>}
 	<DocsInvitation />
 </footer>
 
 <style>
+	.draft-note { margin: 0; color: var(--sub-fg3); font-size: 0.8125rem; }
 	.page-footer {
 		display: flex;
 		flex-direction: column;

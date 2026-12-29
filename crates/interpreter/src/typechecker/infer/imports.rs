@@ -40,6 +40,17 @@ pub(in crate::typechecker) fn checker_view(sym: &crate::TypeSymbol) -> Option<cr
         }
         return Some(stripped);
     }
+    if sym.mangled_name == crate::mangle::prelude("ArrayConstructor") {
+        let mut stripped = sym.clone();
+        if let TypeKind::Interface {
+            call, construct, ..
+        } = &mut stripped.kind
+        {
+            *call = None;
+            *construct = None;
+        }
+        return Some(stripped);
+    }
     None
 }
 
@@ -132,9 +143,10 @@ impl<'a> Inferer<'a> {
                 super::inference_failure("typechecker requires prelude package declaration")
             })?;
         for (name, sym) in &prelude.types {
-            // `Function` and `JSON` are declared so a front end can see them.
-            // Binding the names would make them types the checker does not have.
-            if matches!(name.as_str(), "Function" | "JSON") {
+            // `Function`, `JSON` and `DateConstructor` are declared so a front
+            // end can see them. Binding the names would make them types the
+            // checker does not have.
+            if matches!(name.as_str(), "Function" | "JSON" | "DateConstructor") {
                 continue;
             }
             if let Some(stripped) = checker_view(sym) {
@@ -156,7 +168,8 @@ impl<'a> Inferer<'a> {
         for (name, sym) in &prelude.values {
             // `JSON` would bind as a constructor (its type is an interface).
             // `assert` is a declared function. Both stay compiler intrinsics.
-            if matches!(name.as_str(), "JSON" | "assert") {
+            // The checker reports every use of `Date`, with its own message.
+            if matches!(name.as_str(), "JSON" | "assert" | "Date") {
                 continue;
             }
             let is_constructor_binding = matches!(

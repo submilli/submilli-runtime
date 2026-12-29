@@ -126,13 +126,8 @@ fn object_field_kind(
     let Some(st) = any.as_struct(&mut *caller)? else {
         return Ok(None);
     };
-    let shape = caller
-        .data()
-        .host_abi
-        .as_ref()
-        .map(|abi| abi.object_shape_type.clone())
-        .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))?;
-    if !st.matches_ty(&*caller, &shape)? {
+    let intr = intrinsic_types(&mut *caller)?;
+    if !st.matches_ty(&*caller, &intr.object_shape)? {
         return Ok(None);
     }
     let fields = match st.field(&mut *caller, 2)? {
@@ -244,8 +239,8 @@ fn boxed_number_value(
     let Some(st) = any.as_struct(&mut *caller)? else {
         return Ok(None);
     };
-    let boxed = intrinsic_types(&mut *caller)?.boxed_number.clone();
-    if !StructType::eq(&st.ty(&*caller)?, &boxed) {
+    let intr = intrinsic_types(&mut *caller)?;
+    if !st.matches_ty(&*caller, &intr.boxed_number)? {
         return Ok(None);
     }
     match st.field(&mut *caller, 1)? {

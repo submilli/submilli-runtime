@@ -1,4 +1,5 @@
 ---
+product: runtime
 title: "Connect OpenAI Agents"
 description: "Connect an OpenAI Agents SDK application to a registered Submilli Blueprint with openai-agents-submilli."
 slug: tutorials/connect-openai-agents

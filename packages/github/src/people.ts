@@ -1,4 +1,4 @@
-// Response mapping for repository audience and public profile reads. Internal: `src/lib.ts`
+// Response mapping for repository audience, traffic, and public profile reads. Internal: `src/lib.ts`
 // re-exports the result types and calls these mappers. They live here so `tests/lib.test.ts` can
 // run them in the real runtime: `submilli build test` has no HTTP mock.
 
@@ -38,6 +38,39 @@ export interface RepositoryFork {
     createdAt: string;
     /** Web URL of the fork. */
     url: string;
+}
+
+/** How often a traffic series reports: one entry per UTC day or per week starting on Monday. */
+export type TrafficPer = "day" | "week";
+
+/** One period of a repository traffic series. */
+export interface TrafficPeriod {
+    /** ISO 8601 start of the period (UTC midnight; a Monday for weekly periods). */
+    timestamp: string;
+    /** Views or clones in the period. */
+    count: number;
+    /** Unique visitors or cloners in the period. */
+    uniques: number;
+}
+
+/** Page views of a repository over the last 14 days. */
+export interface TrafficViews {
+    /** Total views in the window. */
+    count: number;
+    /** Unique visitors in the window. */
+    uniques: number;
+    /** Views per period, oldest first. */
+    views: TrafficPeriod[];
+}
+
+/** Clones of a repository over the last 14 days. */
+export interface TrafficClones {
+    /** Total clones in the window. */
+    count: number;
+    /** Unique cloners in the window. */
+    uniques: number;
+    /** Clones per period, oldest first. */
+    clones: TrafficPeriod[];
 }
 
 /** An account's public GitHub profile. A field the account left unset is "". */
@@ -123,6 +156,24 @@ export interface ApiFork {
     owner?: ApiAccount | null;
 }
 
+export interface ApiTrafficPeriod {
+    timestamp?: string | null;
+    count?: number | null;
+    uniques?: number | null;
+}
+
+export interface ApiTrafficViews {
+    count?: number | null;
+    uniques?: number | null;
+    views?: ApiTrafficPeriod[] | null;
+}
+
+export interface ApiTrafficClones {
+    count?: number | null;
+    uniques?: number | null;
+    clones?: ApiTrafficPeriod[] | null;
+}
+
 // `email` is declared only to be reduced to `hasPublicEmail`. Nothing else may read it.
 export interface ApiUserProfile {
     login?: string | null;
@@ -182,6 +233,23 @@ export function repositoryForkFrom(data: ApiFork): RepositoryFork {
         createdAt: data.created_at ?? "",
         url: data.html_url ?? "",
     };
+}
+
+export function trafficViewsFrom(data: ApiTrafficViews): TrafficViews {
+    return { count: data.count ?? 0, uniques: data.uniques ?? 0, views: trafficPeriodsFrom(data.views) };
+}
+
+export function trafficClonesFrom(data: ApiTrafficClones): TrafficClones {
+    return { count: data.count ?? 0, uniques: data.uniques ?? 0, clones: trafficPeriodsFrom(data.clones) };
+}
+
+function trafficPeriodsFrom(data?: ApiTrafficPeriod[] | null): TrafficPeriod[] {
+    const periods: TrafficPeriod[] = [];
+    if (data === undefined || data === null) return periods;
+    for (const item of data) {
+        periods.push({ timestamp: item.timestamp ?? "", count: item.count ?? 0, uniques: item.uniques ?? 0 });
+    }
+    return periods;
 }
 
 export function userProfileFrom(data: ApiUserProfile): UserProfile {

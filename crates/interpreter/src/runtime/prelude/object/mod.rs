@@ -398,8 +398,8 @@ fn enumerate(
             kind.method()
         )));
     }
-    if let Some(entries) = indexed_entries(caller, obj)? {
-        return enumerated(caller, entries, kind);
+    if let Some(indexed) = indexed_entries(caller, obj)? {
+        return enumerated(caller, indexed, kind);
     }
     let mut elems = Vec::new();
     if let Some((names, values)) = shape_arrays(caller, obj)? {
@@ -484,11 +484,14 @@ fn enumerate(
 /// The `$Array` of `entries` that `Object.keys`, `values` or `entries` gives.
 fn enumerated(
     caller: &mut Caller<'_, StoreData>,
-    entries: Vec<(Val, Val)>,
+    indexed: IndexedEntries,
     kind: Enumerate,
 ) -> wasmtime::Result<Val> {
-    let mut elems = Vec::with_capacity(entries.len());
-    for (name, value) in entries {
+    let mut elems = Vec::new();
+    elems
+        .try_reserve_exact(indexed.entries.len())
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    for (name, value) in indexed.entries {
         elems.push(match kind {
             Enumerate::Keys => name,
             Enumerate::Values => value,
@@ -502,14 +505,25 @@ fn enumerated(
     Ok(Val::AnyRef(Some(arr.to_anyref())))
 }
 
-/// The index properties `"0"`, `"1"`, … of a string or an array, with their
-/// one-unit strings or elements, or `None` for any other value. Neither is an
-/// object shape, but `{}` holds both, as in TypeScript, and `Object.keys` and
-/// spread list their indices as JavaScript does.
+/// The named values [`indexed_entries`] lists, with the tenant's charge for
+/// the host memory that holds them.
+struct IndexedEntries {
+    entries: Vec<(Val, Val)>,
+    _memory: crate::runtime::limits::HostBytes,
+}
+
+/// The index properties `"0"`, `"1"`, … of a string, an array or a
+/// `Uint8Array`, with their one-unit strings, elements or bytes, or `None` for
+/// any other value. None is an object shape, but `{}` holds each, as in
+/// TypeScript, and `Object.keys` and spread list their indices as JavaScript
+/// does.
 fn indexed_entries(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
-) -> wasmtime::Result<Option<Vec<(Val, Val)>>> {
+) -> wasmtime::Result<Option<IndexedEntries>> {
+    if let Some(len) = byte_len(caller, obj)? {
+        return byte_entries(caller, obj, len).map(Some);
+    }
     let intr = intrinsic_types(&mut *caller)?;
     let values = if is_a(caller, obj, &intr.string)? {
         let units = read_string_units(caller, obj, "indexed string")?;
@@ -540,34 +554,69 @@ fn indexed_entries(
             entries.push((Val::AnyRef(Some(name.to_anyref())), value));
         }
     }
-    Ok(Some(entries))
+    Ok(Some(IndexedEntries {
+        entries,
+        _memory: crate::runtime::limits::HostBytes::new(&caller.data().tenant_limits, 0)?,
+    }))
 }
 
-/// The length of a string (in UTF-16 units) or an array, or `None` for any
-/// other value.
+/// The bytes of a `Uint8Array` by index, boxed. Listing one takes far more
+/// memory than the byte does, so the tenant pays for it first.
+fn byte_entries(
+    caller: &mut Caller<'_, StoreData>,
+    obj: &Val,
+    len: u32,
+) -> wasmtime::Result<IndexedEntries> {
+    // An entry here, and its value in the list the caller builds.
+    let entry_bytes = std::mem::size_of::<[Val; 3]>() as u64;
+    let memory = crate::runtime::limits::HostBytes::new(
+        &caller.data().tenant_limits,
+        u64::from(len).saturating_mul(entry_bytes),
+    )?;
+    crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::ELEM, u64::from(len))?;
+    let bytes = crate::runtime::host::read_uint8_array_arg(caller, obj, "Uint8Array")?;
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(bytes.len())
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    for (index, byte) in bytes.into_iter().enumerate() {
+        let name = write_submilli_string_struct(caller, &index.to_string())?;
+        let number = crate::runtime::host::write_boxed_number_struct(caller, f64::from(byte))?;
+        entries.push((
+            Val::AnyRef(Some(name.to_anyref())),
+            Val::AnyRef(Some(number.to_anyref())),
+        ));
+    }
+    Ok(IndexedEntries {
+        entries,
+        _memory: memory,
+    })
+}
+
+/// The length of a `Uint8Array`, or `None` for any other value.
+fn byte_len(caller: &mut Caller<'_, StoreData>, obj: &Val) -> wasmtime::Result<Option<u32>> {
+    let bytes = intrinsic_types(&mut *caller)?.uint8_array.clone();
+    if !is_a(caller, obj, &bytes)? {
+        return Ok(None);
+    }
+    let len = crate::runtime::host::uint8_array_len(caller, obj, "Uint8Array")?;
+    u32::try_from(len)
+        .map(Some)
+        .map_err(crate::runtime::host::fatal_host_error)
+}
+
+/// The length of a string (in UTF-16 units), an array or a `Uint8Array`, or
+/// `None` for any other value.
 fn indexed_len(caller: &mut Caller<'_, StoreData>, obj: &Val) -> wasmtime::Result<Option<u32>> {
     let intr = intrinsic_types(&mut *caller)?;
     if is_a(caller, obj, &intr.string)? {
-        let units = read_string_units(caller, obj, "indexed string")?;
-        return Ok(Some(u32::try_from(units.len()).unwrap_or(u32::MAX)));
+        let len = crate::runtime::host::string_code_unit_len(caller, obj, "indexed string")?;
+        return Ok(Some(u32::try_from(len).unwrap_or(u32::MAX)));
     }
     if is_a(caller, obj, &intr.array)? {
         return Ok(Some(ArrayStorage::read(caller, obj)?.len));
     }
-    Ok(None)
-}
-
-/// The array index `units` spells canonically ("0", "17", not "017" or "-1").
-fn array_index(units: &[u16]) -> Option<u32> {
-    if units.is_empty() || (units.len() > 1 && units[0] == u16::from(b'0')) {
-        return None;
-    }
-    let mut index: u32 = 0;
-    for &unit in units {
-        let digit = char::from_u32(u32::from(unit))?.to_digit(10)?;
-        index = index.checked_mul(10)?.checked_add(digit)?;
-    }
-    Some(index)
+    byte_len(caller, obj)
 }
 
 /// A marked name identifies an internal accessor slot independently of its
@@ -630,9 +679,14 @@ pub(crate) fn field_is_internal(
     Ok(name_privacy(caller, name)? == crate::codegen::field_names::INTERNAL)
 }
 
-/// A field name's privacy flag (`codegen::field_names::Privacy`). Only marked
-/// names carry one; an unmarked name, as most host-created names are, is a
-/// public data property.
+/// A property a spread's type promises and its copy lacks.
+fn field_is_promised(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<bool> {
+    Ok(name_privacy(caller, name)? == crate::codegen::field_names::PROMISED)
+}
+
+/// A field name's privacy flag (`codegen::field_names::Privacy`), or
+/// `field_names::PROMISED`. Only marked names carry one; an unmarked name, as
+/// most host-created names are, is a public data property.
 fn name_privacy(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<i32> {
     let name = as_struct(caller, name, "field name")?;
     if name.ty(&*caller)?.fields().count() < 5 {
@@ -646,6 +700,11 @@ fn name_privacy(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Res
 
 /// Copy present own fields while preserving UTF-16 names and boxed values.
 /// Each call snapshots its source before the next literal member is evaluated.
+///
+/// JavaScript copies no accessor of a class, and neither does this. A literal's
+/// type may still promise the accessor's property, so no operand's method fills
+/// it, and the copy keeps it as a promised slot. The last merge of a literal
+/// without computed keys has a `shape`, and keeps only the names in it.
 fn spread(
     caller: &mut Caller<'_, StoreData>,
     target: &Val,
@@ -661,6 +720,8 @@ fn spread(
     let mut method_entries: Vec<MethodEntry> = Vec::new();
     let mut method_index: std::collections::HashMap<Vec<u16>, usize> =
         std::collections::HashMap::new();
+    // The properties the operands' types promise, that a copy doesn't get.
+    let mut promised: std::collections::BTreeSet<Vec<u16>> = std::collections::BTreeSet::new();
     let mut has_integer = false;
     if let Some((mask_names, _)) = shape_arrays(caller, mask)? {
         let mask_len = mask_names.len(&mut *caller)?;
@@ -676,9 +737,9 @@ fn spread(
             crate::runtime::fuel::charge(
                 &mut *caller,
                 crate::runtime::fuel::ELEM,
-                indexed.len() as u64,
+                indexed.entries.len() as u64,
             )?;
-            for (name, value) in indexed {
+            for (name, value) in indexed.entries {
                 let units = read_string_units(caller, &name, FIELD_NAME)?;
                 if source_index == 1 && omitted.contains(&units) {
                     continue;
@@ -698,6 +759,15 @@ fn spread(
                     value,
                 )?;
             }
+            // `length` isn't enumerable, so the copy lacks it too.
+            let length: Vec<u16> = "length".encode_utf16().collect();
+            if !(source_index == 1 && omitted.contains(&length)) {
+                host_memory.grow(
+                    &caller.data().tenant_limits,
+                    spread_key_map_bytes(length.len())?,
+                )?;
+                promised.insert(length);
+            }
             continue;
         }
         let Some((names, values)) = shape_arrays(caller, object)? else {
@@ -715,10 +785,19 @@ fn spread(
             }
             let name = names.get(&mut *caller, index)?;
             let value = values.get(&mut *caller, index)?;
-            if !field_is_present(caller, &name, &value)?
-                || is_accessor_slot(caller, &name)?
-                || field_is_internal(caller, &name)?
-            {
+            if field_is_internal(caller, &name)? {
+                continue;
+            }
+            if is_accessor_slot(caller, &name)? || !field_is_present(caller, &name, &value)? {
+                if let Some(units) = promised_property(caller, &name)?
+                    && !(source_index == 1 && omitted.contains(&units))
+                {
+                    host_memory.grow(
+                        &caller.data().tenant_limits,
+                        spread_key_map_bytes(units.len())?,
+                    )?;
+                    promised.insert(units);
+                }
                 continue;
             }
             let units = read_string_units(caller, &name, FIELD_NAME)?;
@@ -791,6 +870,7 @@ fn spread(
     let out_bound = own_entries
         .len()
         .checked_add(method_entries.len())
+        .and_then(|n| n.checked_add(promised.len()))
         .and_then(|n| n.checked_add(shape_count))
         .ok_or_else(|| crate::runtime::host::fatal_host_error("spread output count overflow"))?;
     let out_bytes = out_bound
@@ -809,8 +889,9 @@ fn spread(
         names_vec.push(entry.name);
         values_vec.push(entry.value);
     }
+    method_index.retain(|units, _| !promised.contains(units));
     for entry in method_entries {
-        if !own_index.contains_key(&entry.units) {
+        if !own_index.contains_key(&entry.units) && method_index.contains_key(&entry.units) {
             names_vec.push(entry.name);
             values_vec.push(entry.value);
         }
@@ -828,6 +909,17 @@ fn spread(
                 names_vec.push(copy_field_name(caller, name, false)?);
                 values_vec.push(super::undefined::value(caller)?);
                 own_index.insert(units, names_vec.len() - 1);
+            }
+        }
+    } else {
+        // No shape names these, so they stay for a later merge or read.
+        for units in promised {
+            if !own_index.contains_key(&units) {
+                let name =
+                    crate::runtime::host::write_submilli_string_struct_units(caller, &units)?;
+                let name = Val::AnyRef(Some(name.to_anyref()));
+                names_vec.push(promised_field_name(caller, &name)?);
+                values_vec.push(super::undefined::value(caller)?);
             }
         }
     }
@@ -853,6 +945,30 @@ fn spread(
         ],
     )?;
     Ok(Val::AnyRef(Some(object.to_anyref())))
+}
+
+/// The property that an operand's accessor slot or absent slot `name` stands
+/// for, when the operand's type may promise it: not a private accessor's, nor
+/// an optional field's.
+fn promised_property(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+) -> wasmtime::Result<Option<Vec<u16>>> {
+    let is_accessor = is_accessor_slot(caller, name)?;
+    let is_promised = if is_accessor {
+        !field_is_private(caller, name)?
+    } else {
+        field_is_promised(caller, name)?
+    };
+    if !is_promised {
+        return Ok(None);
+    }
+    let units = read_string_units(caller, name, FIELD_NAME)?;
+    Ok(if is_accessor {
+        dynamic::accessor_property(&units).map(<[u16]>::to_vec)
+    } else {
+        Some(units)
+    })
 }
 
 struct OwnEntry {
@@ -997,9 +1113,10 @@ fn copy_field_name(
         return if present {
             Ok(name)
         } else {
-            // A required source field may have been deleted through an alias.
-            // The destination's static layout must not recreate that property.
-            optional_field_name(caller, &name, false)
+            // A required source field may be a class's getter, or deleted
+            // through an alias. The destination's static layout must not
+            // recreate that property, and its type still promises it.
+            promised_field_name(caller, &name)
         };
     }
     let ty = if present {
@@ -1320,6 +1437,21 @@ pub(crate) fn optional_field_name(
     name: &Val,
     present: bool,
 ) -> wasmtime::Result<Val> {
+    marked_field_name(caller, name, present, crate::codegen::field_names::PUBLIC)
+}
+
+/// The name of an absent property that the object's type promises.
+fn promised_field_name(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<Val> {
+    marked_field_name(caller, name, false, crate::codegen::field_names::PROMISED)
+}
+
+/// `name`'s text with its presence flag and the privacy flag `privacy`.
+fn marked_field_name(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+    present: bool,
+    privacy: i32,
+) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let ty = optional_field_name_type(caller.engine(), &intr)?;
     let name = as_struct(caller, name, "optional field name")?;
@@ -1328,7 +1460,7 @@ pub(crate) fn optional_field_name(
         name.field(&mut *caller, 1)?,
         name.field(&mut *caller, 2)?,
         Val::I32(i32::from(present)),
-        Val::I32(0),
+        Val::I32(privacy),
     ];
     let pre = StructRefPre::new(&mut *caller, ty);
     Ok(Val::AnyRef(Some(
@@ -1430,9 +1562,13 @@ fn has_own(caller: &mut Caller<'_, StoreData>, obj: &Val, key: &Val) -> wasmtime
             }
         }
     }
+    if let Some(len) = byte_len(caller, obj)? {
+        // Its `length` is a getter of the prototype.
+        return Ok(integer_key(&target).is_some_and(|index| index < len));
+    }
     if let Some(len) = indexed_len(caller, obj)? {
         let length: Vec<u16> = "length".encode_utf16().collect();
-        return Ok(target == length || array_index(&target).is_some_and(|index| index < len));
+        return Ok(target == length || integer_key(&target).is_some_and(|index| index < len));
     }
     let Some((names, values)) = shape_arrays(caller, obj)? else {
         return Ok(false);
@@ -2002,6 +2138,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `\"[object Object]\"`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -2017,6 +2155,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                 ]),
@@ -2051,10 +2191,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Array(Box::new(Type::String)),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. A string, an array or a `Uint8Array` lists its indices; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -2066,10 +2208,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Array(Box::new(Type::Unknown)),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string, an array or a `Uint8Array` lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -2084,18 +2228,82 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ].into()))),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string, an array or a `Uint8Array` lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
-                    ("assign".into(), MethodSig { overloads: Vec::new(),
-                        optional: false, generics: crate::GenericParameters::unconstrained(vec!["T".into()]), params: assign_params(),
-                        ret: Type::TypeVar("T".into()), predicate: None,
-                        doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
-                        private_name: false,
-                        abstract_member: false,
+                    ("assign".into(), {
+                        let assign_generics = |extras: &[&str]| crate::GenericParameters {
+                            names: std::iter::once("T")
+                                .chain(extras.iter().copied())
+                                .map(String::from)
+                                .collect(),
+                            constraints: Box::new(BTreeMap::from([(
+                                "T".to_string(),
+                                Type::empty_object(),
+                            )])),
+                            defaults: Box::default(),
+                        };
+                        let tv = |name: &str| Type::TypeVar(name.to_string());
+                        MethodSig {
+                            overloads: vec![
+                                crate::MethodOverload {
+                                    generics: assign_generics(&["U", "V"]),
+                                    params: vec![
+                                        Param::new("target", tv("T")),
+                                        Param::new("source1", tv("U")),
+                                        Param::new("source2", tv("V")),
+                                    ],
+                                    ret: Type::intersection(vec![tv("T"), tv("U"), tv("V")]),
+                                    predicate: None,
+                                },
+                                crate::MethodOverload {
+                                    generics: assign_generics(&["U", "V", "W"]),
+                                    params: vec![
+                                        Param::new("target", tv("T")),
+                                        Param::new("source1", tv("U")),
+                                        Param::new("source2", tv("V")),
+                                        Param::new("source3", tv("W")),
+                                    ],
+                                    ret: Type::intersection(vec![
+                                        tv("T"),
+                                        tv("U"),
+                                        tv("V"),
+                                        tv("W"),
+                                    ]),
+                                    predicate: None,
+                                },
+                                crate::MethodOverload {
+                                    generics: Default::default(),
+                                    params: vec![
+                                        Param::new("target", Type::NonPrimitive),
+                                        Param::rest(
+                                            "sources",
+                                            Type::Array(Box::new(Type::Unknown)),
+                                        ),
+                                    ],
+                                    ret: Type::Unknown,
+                                    predicate: None,
+                                },
+                            ],
+                            optional: false,
+                            generics: assign_generics(&["U"]),
+                            params: vec![
+                                Param::new("target", tv("T")),
+                                Param::new("source", tv("U")),
+                            ],
+                            ret: Type::intersection(vec![tv("T"), tv("U")]),
+                            predicate: None,
+                            doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
+                            private_name: false,
+                            abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
+                        }
                     }),
                     ("groupBy".into(), MethodSig { overloads: Vec::new(),
                         optional: false, generics: crate::GenericParameters::unconstrained(vec!["K".into(), "T".into()]), params: group_by_params(),
@@ -2103,6 +2311,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** Groups iterable elements by the callback's property key. The callback receives the element and its index; missing groups read as undefined. */"),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
+                        reads_this: false,
                     }),
                     (
                         "fromEntries".to_string(),
@@ -2117,6 +2327,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -2135,6 +2347,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -2153,6 +2367,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                 ]),

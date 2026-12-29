@@ -14,7 +14,7 @@ use crate::runtime::host::{
 use crate::runtime::intrinsic_types::{build_intrinsic_types, intrinsic_types};
 use crate::runtime::number::{format_number_js, string_to_number_js};
 use crate::runtime::prelude::bigint::ops::{
-    limbs_to_bigint, make_bigint_struct, read_bigint_struct,
+    Cost, limbs_to_bigint, make_bigint_struct, read_bigint_struct,
 };
 use crate::runtime::prelude::{MODULE_NAME, declare_method};
 use crate::{PackageDeclaration, Param, Type};
@@ -340,6 +340,12 @@ pub(super) async fn primitive_with_hint(
                 .await?
         } else if name == "toString" {
             super::vtable::dispatch_vtable_slot(caller, value, 0, &[]).await?
+        } else if let Some(class) = super::temporal::class_of(caller, value)? {
+            // Every Temporal class's `valueOf` throws.
+            return Err(type_error(format!(
+                "cannot convert a `Temporal.{}` to a primitive value; use `toString()` to write it as text",
+                class.local()
+            )));
         } else {
             // The inherited Object.valueOf returns the object itself.
             continue;
@@ -558,6 +564,16 @@ fn bigint_arithmetic(
 ) -> wasmtime::Result<Val> {
     if matches!(operation, "div" | "rem") && rhs.is_zero() {
         return Err(range_error("Division by zero"));
+    }
+    let cost = match operation {
+        "add" | "sub" => Some(Cost::Linear),
+        "mul" | "div" | "rem" => Some(Cost::Product),
+        "pow" => Some(Cost::Pow),
+        // The bitwise operations charge for themselves.
+        _ => None,
+    };
+    if let Some(cost) = cost {
+        cost.charge(caller, lhs, rhs)?;
     }
     let result = match operation {
         "add" => lhs + rhs,

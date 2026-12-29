@@ -740,6 +740,7 @@ fn expr_children(kind: &TypedExprKind) -> Vec<Work> {
         | TypedExprKind::GlobalRef { .. }
         | TypedExprKind::FunctionRef { .. }
         | TypedExprKind::ClassValue { .. }
+        | TypedExprKind::PrivateStaticDefined { .. }
         | TypedExprKind::NumberEnumMember { .. }
         | TypedExprKind::StringEnumMember { .. } => Vec::new(),
     }

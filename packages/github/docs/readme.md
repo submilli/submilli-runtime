@@ -52,7 +52,7 @@ internally; never pass tokens as function arguments.
 - `readFile` returns bytes.
 <!-- submilli:endif -->
 <!-- submilli:if capability="github.com/contents.readTextFile" -->
-- `readTextFile` requires valid UTF-8.
+- `readTextFile` requires valid UTF-8 and drops a leading byte order mark.
 <!-- submilli:endif -->
 <!-- submilli:if any="github.com/contents.readFile github.com/contents.readTextFile" -->
 - File reads are capped at 10 MiB.
@@ -246,6 +246,39 @@ they do not return `null`.
 <!-- submilli:if capability="github.com/forks.list" -->
 
 - `listForks` returns forks, newest first, with each `ownerLogin` and `createdAt`.
+
+<!-- submilli:endif -->
+
+<!-- submilli:if any="github.com/traffic.views github.com/traffic.clones" -->
+
+## Repository traffic
+
+`getTrafficViews` and `getTrafficClones` take the owner and the repository name as two
+strings, and an optional `per` of `"day"` (the default) or `"week"`. Each returns the totals
+for GitHub's last 14 days, `count` and `uniques`, and one entry per period with its
+`timestamp`, `count` and `uniques`, in `views` or `clones`.
+
+GitHub serves traffic only to a token with push access to the repository (OAuth app or
+classic token) or the Administration: read repository permission (fine-grained token or
+GitHub App). Without it the call throws `GitHubError` with code `forbidden`, or `not_found`
+when the token cannot see the repository; the message names the permission.
+
+<!-- submilli:endif -->
+
+<!-- submilli:if capability="github.com/traffic.views" -->
+
+```ts
+import github from "@submilli/github";
+
+function main(): string {
+    const traffic = github.getTrafficViews("octocat", "Hello-World", { per: "week" });
+    const lines: string[] = ["total " + traffic.count.toString() + " unique " + traffic.uniques.toString()];
+    for (const period of traffic.views) {
+        lines.push(period.timestamp + " " + period.count.toString() + " " + period.uniques.toString());
+    }
+    return lines.join("\n");
+}
+```
 
 <!-- submilli:endif -->
 

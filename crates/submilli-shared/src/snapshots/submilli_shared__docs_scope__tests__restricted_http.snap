@@ -19,7 +19,7 @@ function get(url: string, headers?: Headers): Response;
  * @param headers Optional request headers. Omit or pass `undefined` to send no extra headers.
  * @capability http.post { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }
  */
-function post(url: string, body?: string | Uint8Array | { [key: string]: unknown } | unknown[] | null, headers?: Headers): Response;
+function post(url: string, body?: string | Uint8Array | { [key: string]: unknown } | readonly unknown[] | null, headers?: Headers): Response;
 
 /**
  * Issue an HTTP request with a runtime-chosen verb. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.
@@ -30,7 +30,7 @@ function post(url: string, body?: string | Uint8Array | { [key: string]: unknown
  * @param headers Optional request headers. Omit or pass `undefined` to send no extra headers.
  * @capability http.request { method, host: $url.host, path: $url.path, body_size: number, timeout_ms: number }
  */
-function request(method: string, url: string, body?: string | Uint8Array | { [key: string]: unknown } | unknown[] | null, headers?: Headers): Response;
+function request(method: string, url: string, body?: string | Uint8Array | { [key: string]: unknown } | readonly unknown[] | null, headers?: Headers): Response;
 
 /**
  * HTTP header bag: `Map<string, string>` with names lowercased on the wire. Future slice may add case-insensitive lookup.

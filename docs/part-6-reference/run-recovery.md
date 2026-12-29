@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: reference
 title: "Run recovery"
 description: "Configuration, commands, lifecycle states, and limits for durable session execution."
 slug: reference/run-recovery

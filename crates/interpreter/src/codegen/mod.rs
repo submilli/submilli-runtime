@@ -17,7 +17,9 @@ pub mod classes;
 mod closure_coercions;
 pub(crate) use closure_coercions::ADAPTER_ORIGINAL_FIELD;
 pub(crate) use intrinsics::CALLABLE_SHAPE_CLOSURE;
+mod arithmetic;
 pub mod closures;
+mod comparison;
 pub mod dependency_usage;
 pub(crate) mod descriptor_schema;
 pub mod dwarf;
@@ -635,16 +637,26 @@ fn declared_wrapper_abi(
 ) -> Result<symbol_table::MethodSlotAbi, crate::compiler_error::CompilerFailure> {
     let receiver_offset = usize::from(has_receiver);
     if let Some(imported) = symbols.top_level_fn(mangled)
-        && sig.params.len().checked_add(receiver_offset) == Some(imported.params.len())
+        && (!sig.overloads.is_empty()
+            || sig.params.len().checked_add(receiver_offset) == Some(imported.params.len()))
     {
         let ret = if symbols.resultless_functions.contains(&imported.wasm_idx) {
             None
         } else {
             symbols.wasm_result(&imported.ret)?.first().copied()
         };
+        let has_rest = sig.signatures().any(|s| {
+            s.params.len().checked_add(receiver_offset) == Some(imported.params.len())
+                && s.params.last().is_some_and(|p| p.rest)
+        });
+        let has_non_rest_overload = has_rest
+            && sig
+                .signatures()
+                .any(|s| !s.params.last().is_some_and(|p| p.rest));
         return Ok(symbol_table::MethodSlotAbi {
             types: false,
-            has_rest: sig.params.last().is_some_and(|p| p.rest),
+            has_rest,
+            has_non_rest_overload,
             params: imported
                 .params
                 .iter()
@@ -669,6 +681,7 @@ fn declared_wrapper_abi(
     Ok(symbol_table::MethodSlotAbi {
         types: false,
         has_rest: sig.params.last().is_some_and(|p| p.rest),
+        has_non_rest_overload: false,
         params: sig
             .params
             .iter()
@@ -765,6 +778,8 @@ pub struct CodegenCtx<'a> {
     /// Runtime-validator bodies for expanding recursive aliases and data interfaces.
     pub validator_bodies: &'a recursive_validators::ValidatorBodies,
     pub type_info: &'a crate::TypeInfoTable,
+    /// What each front-end temporary holds, for naming one in a diagnostic.
+    pub(crate) held_values: &'a bounds::HeldValues,
     pub package_string_global_idx: Option<u32>,
     pub(crate) arities: Option<&'a stack_guard::ModuleArities>,
     failure: std::cell::Cell<Option<CompilerFailure>>,
@@ -2305,6 +2320,7 @@ fn codegen_inner(
     // dispatch read the global by name. Object-literal field names come from
     // `user_emitted_types`; the cases below do not.
     let mut extra_field_names = analysis.extra_field_names;
+    extra_field_names.extend(recursive_validators.extra_field_names.iter().cloned());
     for dependency_type in &dependency_types {
         let ty_sym = dependency_type.symbol;
         if let TypeKind::Interface {
@@ -2585,6 +2601,7 @@ fn codegen_inner(
         file,
         validator_bodies: &validator_bodies,
         type_info: &type_info,
+        held_values: &analysis.held_values,
         package_string_global_idx: pkg_string_global_idx,
         arities: Some(&module_arities),
         failure: std::cell::Cell::new(None),
@@ -7286,7 +7303,9 @@ function main(): void {
                     *boxed = true;
                 }
             }
-            TypedExprKind::LocalNarrowRef { .. } | TypedExprKind::ClassValue { .. } => {}
+            TypedExprKind::LocalNarrowRef { .. }
+            | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. } => {}
             TypedExprKind::Closure { params, body, .. } => {
                 for (i, p) in params.iter().enumerate() {
                     if names.iter().any(|n| *n == p.name.name)

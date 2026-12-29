@@ -797,7 +797,8 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         }
     }
     Some(format!(
-        "class {owner}{} {{\n{body}}}\n",
+        "{} {owner}{} {{\n{body}}}\n",
+        class_keyword(kind),
         generics_str(generics)
     ))
 }
@@ -1100,6 +1101,20 @@ fn indent_block(body: &str, pad: &str) -> String {
 
 fn builtin_package_declaration() -> PackageDeclaration {
     let mut defs = prelude_package_declaration();
+    // Declared for front ends. The checker rejects `Date`, `new Array(…)` and
+    // `Array(…)`, so agents and editors are not offered them.
+    defs.values.remove("Date");
+    defs.types.remove("DateConstructor");
+    if let Some(TypeSymbol {
+        kind: TypeKind::Interface {
+            call, construct, ..
+        },
+        ..
+    }) = defs.types.get_mut("ArrayConstructor")
+    {
+        *call = None;
+        *construct = None;
+    }
     let prelude_decl = crate::runtime::prelude::package_declaration();
     for (name, namespace) in prelude_decl.namespaces {
         defs.namespaces.entry(name).or_insert(namespace);
@@ -1141,6 +1156,7 @@ fn module_description(name: &str) -> &'static str {
         }
         "submilli:cost" => "Packages report what their calls cost, so the run's cost includes it.",
         "submilli:crypto" => "Hashing, HMAC, and random bytes.",
+        "submilli:csv" => "RFC 4180 CSV parsing, file reading, and serialization.",
         "submilli:code" => {
             "Workspace tools: numbered reads, search, glob, tree, anchored edits and unified diffs."
         }
@@ -2634,9 +2650,16 @@ fn render_ts_type(
             // (`packages.docs` and the generated `.d.ts`). Privacy itself is enforced
             // by the typechecker; this only keeps private names/types out of the docs.
             let extends = parent.map(|parent| format!(" extends {parent}"));
+            // TypeScript finds an inherited static up the `extends` chain, with
+            // the visibility and optionality its own class gives it. Without an
+            // `extends` clause, the class's own listing is all there is.
+            let renders = |inherited_from: &Option<crate::MangledName>| {
+                parent.is_none() || inherited_from.is_none()
+            };
             let _ = writeln!(
                 out,
-                "{indent}{decl_export_prefix}class {declared_name}{}{} {{",
+                "{indent}{decl_export_prefix}{} {declared_name}{}{} {{",
+                class_keyword(&sym.kind),
                 ts_generics(generics),
                 extends.unwrap_or_default()
             );
@@ -2645,7 +2668,10 @@ fn render_ts_type(
             if sym.kind.has_private_names() {
                 let _ = writeln!(out, "{inner}#private;");
             }
-            for (fname, field) in static_fields {
+            for (fname, field) in static_fields
+                .iter()
+                .filter(|(_, field)| renders(&field.inherited_from))
+            {
                 let Some(modifier) = member_modifier(field.visibility, field.private_name) else {
                     continue;
                 };
@@ -2660,12 +2686,14 @@ fn render_ts_type(
             }
             render_class_static_accessors(
                 out,
-                static_accessors,
+                static_accessors
+                    .iter()
+                    .filter(|accessor| renders(&accessor.inherited_from)),
                 &inner,
                 DocAudience::Author,
                 ts_type,
             );
-            for (mname, m) in statics {
+            for (mname, m) in statics.iter().filter(|(_, m)| renders(&m.inherited_from)) {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
                 let Some(modifier) = member_modifier(visibility, m.private_name) else {
                     continue;
@@ -2754,6 +2782,15 @@ fn render_ts_type(
         }
     }
     out.push('\n');
+}
+
+/// The keywords that declare a class: `class` or `abstract class`.
+fn class_keyword(kind: &TypeKind) -> &'static str {
+    if kind.is_abstract_class() {
+        "abstract class"
+    } else {
+        "class"
+    }
 }
 
 fn is_value_bearing_type(kind: &TypeKind) -> bool {
@@ -3644,7 +3681,12 @@ fn render_type_for(
             // consumer, so they're omitted from the rendered API surface
             // (`packages.docs`). Privacy is enforced by the typechecker; this only
             // keeps private names/types out of the agent-facing docs.
-            let _ = writeln!(out, "{indent}class {name}{} {{", generics_str(generics));
+            let _ = writeln!(
+                out,
+                "{indent}{} {name}{} {{",
+                class_keyword(&sym.kind),
+                generics_str(generics)
+            );
             for (fname, field) in static_fields {
                 let Some(modifier) = member_modifier(field.visibility, field.private_name) else {
                     continue;
@@ -4522,6 +4564,7 @@ mod tests {
         // distance alone sends the model to arithmetic.
         assert_eq!(suggest("Date", &[]).as_deref(), Some("Temporal"));
         assert_eq!(suggest("date", &[]).as_deref(), Some("Temporal"));
+        assert_eq!(builtin_lookup("Date"), BuiltinLookup::Unknown);
     }
 
     #[test]
@@ -4753,6 +4796,8 @@ mod tests {
         assert!(docs.contains("interface Array<"));
         assert!(docs.contains("interface ArrayConstructor"));
         assert!(docs.contains("const Array: ArrayConstructor;"));
+        // The checker rejects `new Array(…)`, so the docs don't offer it.
+        assert!(!docs.contains("new <T>("), "{docs}");
     }
 
     #[test]
@@ -5029,6 +5074,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol(package, name),
             declaration_span: crate::Span::at(crate::FileId(0)),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -5948,6 +5994,7 @@ mod tests {
                     abstract_property: false,
                     doc: None,
                     private_name: false,
+                    inherited_from: None,
                 },
             );
         }
@@ -6325,6 +6372,7 @@ mod tests {
         assert!(docs.contains("declare class Error {"));
         assert!(docs.contains("static isError(value?: unknown): value is Error;"));
         assert!(!docs.contains("ErrorConstructor"));
+        assert!(!docs.contains("declare const Date:"));
         assert!(!docs.contains("declare module"));
         assert!(!docs.contains("function string_concat"));
     }
@@ -6333,7 +6381,7 @@ mod tests {
     fn d_ts_renderer_uses_typescript_call_and_predicate_signatures() {
         let docs = render_lib_submilli_d_ts();
         assert!(docs.contains("(value?: number | bigint | string | boolean): number;"));
-        assert!(docs.contains("isArray<T>(value: T): value is T & unknown[];"));
+        assert!(docs.contains("isArray(value: unknown): value is unknown[];"));
     }
 
     #[test]
@@ -6444,6 +6492,8 @@ mod tests {
             predicate: Some(predicate),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let mut overloaded = method(guard.clone());
@@ -6485,6 +6535,8 @@ mod tests {
             }),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         defs.types.insert(
@@ -6494,6 +6546,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -6541,6 +6594,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@test/tree", "Leaf"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::from([(
                         "value".into(),
@@ -6553,6 +6607,7 @@ mod tests {
                             over_prototype: false,
                             abstract_property: false,
                             private_name: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -6641,6 +6696,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol(package, name),
             declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -6762,6 +6818,7 @@ mod tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         fields.insert("size".into(), field.clone());
         fields.insert("value".into(), field.clone());
@@ -6801,6 +6858,8 @@ mod tests {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         };
         methods.insert("area".into(), method.clone());
         method_visibility.insert("area".into(), protected);
@@ -6844,6 +6903,7 @@ mod tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let method = |ret| MethodSig {
             overloads: Vec::new(),
@@ -6855,6 +6915,8 @@ mod tests {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         };
 
         let mut fields = BTreeMap::new();
@@ -6878,6 +6940,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@pied-piper/zoo", "Animal"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields,
                     narrowing_checks: BTreeMap::new(),
@@ -6929,6 +6992,7 @@ mod tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let mut fields = BTreeMap::new();
         fields.insert("area".to_string(), prop(Type::Number, true)); // get-only
@@ -6965,6 +7029,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@pied-piper/geo", "Shape"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields,
                     narrowing_checks: BTreeMap::new(),
@@ -7010,6 +7075,140 @@ mod tests {
         }
     }
 
+    /// SUB-2683: a class declared `abstract` renders so, with or without an
+    /// abstract member.
+    #[test]
+    fn abstract_classes_render_as_abstract() {
+        let mut defs = crate::compile_package(
+            "@test/shapes",
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: "export class Plain { x: number = 1; }
+                         export class Shape { area(): number { return 0; } }
+                         export class Square extends Shape { area(): number { return 1; } }",
+            }],
+            &[],
+        )
+        .expect("package compiles")
+        .declaration;
+        let TypeKind::Class { abstract_class, .. } = &mut defs.types.get_mut("Plain").unwrap().kind
+        else {
+            panic!("a class");
+        };
+        *abstract_class = true;
+        let TypeKind::Class { methods, .. } = &mut defs.types.get_mut("Shape").unwrap().kind else {
+            panic!("a class");
+        };
+        methods.get_mut("area").unwrap().abstract_member = true;
+
+        let d_ts = render_packages_d_ts(&[&defs], &[]);
+        for expected in [
+            "export abstract class Plain {",
+            "export abstract class Shape {",
+            "export class Square extends Shape {",
+        ] {
+            assert!(d_ts.contains(expected), "missing `{expected}` in:\n{d_ts}");
+        }
+        let docs = render_declarations(&defs);
+        for expected in ["abstract class Plain {", "abstract class Shape {"] {
+            assert!(docs.contains(expected), "missing `{expected}` in:\n{docs}");
+        }
+        assert!(!docs.contains("abstract class Square"), "{docs}");
+    }
+
+    /// SUB-2684: TypeScript resolves an inherited static up the `extends`
+    /// chain, so a `.d.ts` leaves out the listing of one. A class whose parent
+    /// the `.d.ts` can't name has no chain to resolve it through.
+    #[test]
+    fn inherited_statics_render_on_the_class_that_declares_them() {
+        use crate::Visibility;
+
+        let source = |base: &str| {
+            format!(
+                "{base} class Base {{
+                   static make(): number {{ return 1; }}
+                   static label: string | undefined = undefined;
+                 }}
+                 export class Sub extends Base {{
+                   static make(): number {{ return 1; }}
+                   static label: string | undefined = undefined;
+                   static own(): number {{ return 2; }}
+                 }}"
+            )
+        };
+        let render = |base: &str| {
+            let mut defs = crate::compile_package(
+                "@test/statics",
+                crate::ModulePath::from("lib"),
+                &[crate::PackageSourceModule {
+                    path: crate::ModulePath::from("lib"),
+                    source: &source(base),
+                }],
+                &[],
+            )
+            .expect("package compiles")
+            .declaration;
+            let symbol = defs.types.get_mut("Sub").unwrap();
+            let sub = symbol.mangled_name.clone();
+            let TypeKind::Class {
+                statics,
+                static_fields,
+                static_accessors,
+                extends: Some(extends),
+                ..
+            } = &mut symbol.kind
+            else {
+                panic!("a subclass");
+            };
+            let inherited_from = Some(extends.parent.clone());
+            statics.get_mut("make").unwrap().inherited_from = inherited_from.clone();
+            static_fields.get_mut("label").unwrap().inherited_from = inherited_from.clone();
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "size".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&sub, "size"),
+                    "<get>",
+                ),
+                visibility: Visibility::Public,
+                inherited_from,
+                reads_this: false,
+                doc: None,
+            });
+            let d_ts = render_packages_d_ts(&[&defs], &[]);
+            let sub = d_ts.split("class Sub").nth(1).expect("`Sub` renders");
+            (sub.to_owned(), render_declarations(&defs))
+        };
+
+        let members = [
+            "static make(): number;",
+            "static label: string | undefined;",
+            "static get size(): number;",
+        ];
+        let (sub, docs) = render("export");
+        assert!(sub.starts_with(" extends Base {"), "{sub}");
+        assert!(sub.contains("static own(): number;"), "{sub}");
+        for member in members {
+            assert!(!sub.contains(member), "unexpected `{member}` in:\n{sub}");
+        }
+        // The docs name no parent, so they keep what `Sub` lists.
+        let docs = docs.split("class Sub").nth(1).expect("`Sub` renders");
+        for member in members {
+            assert!(docs.contains(member), "missing `{member}` in:\n{docs}");
+        }
+
+        let (sub, _) = render("");
+        assert!(sub.starts_with(" {"), "{sub}");
+        for member in members {
+            assert!(sub.contains(member), "missing `{member}` in:\n{sub}");
+        }
+    }
+
     #[test]
     fn class_declarations_render_public_statics_only() {
         use crate::{FieldSig, MethodSig, Param, Visibility};
@@ -7024,6 +7223,8 @@ mod tests {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
+            reads_this: false,
         };
         let mut statics = BTreeMap::new();
         statics.insert("make".to_string(), method(Type::Number));
@@ -7044,6 +7245,7 @@ mod tests {
                 abstract_property: false,
                 doc: None,
                 private_name: false,
+                inherited_from: None,
             },
         );
         static_fields.insert(
@@ -7058,6 +7260,7 @@ mod tests {
                 abstract_property: false,
                 doc: None,
                 private_name: false,
+                inherited_from: None,
             },
         );
         static_fields.insert(
@@ -7072,6 +7275,7 @@ mod tests {
                 abstract_property: false,
                 doc: None,
                 private_name: false,
+                inherited_from: None,
             },
         );
         static_fields.insert(
@@ -7086,6 +7290,7 @@ mod tests {
                 abstract_property: false,
                 doc: None,
                 private_name: false,
+                inherited_from: None,
             },
         );
 
@@ -7097,6 +7302,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@pied-piper/calc", "Calc"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -7329,6 +7535,8 @@ mod tests {
                             predicate: None,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),
@@ -7350,6 +7558,7 @@ mod tests {
                 mangled_name: mangle::package_symbol("@test/defaults", "Cell"),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters {
                         names: vec!["T".into()],
                         constraints: Box::default(),
@@ -7366,6 +7575,7 @@ mod tests {
                             over_prototype: false,
                             abstract_property: false,
                             private_name: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -7534,6 +7744,8 @@ mod tests {
                 },
                 function: fn_name("count", "<set>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7545,6 +7757,8 @@ mod tests {
                 },
                 function: fn_name("count", "<get>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(FileId(0), "/** Total instances. */"),
             },
             StaticAccessorSig {
@@ -7556,6 +7770,8 @@ mod tests {
                 },
                 function: fn_name("size", "<get>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7567,6 +7783,8 @@ mod tests {
                 },
                 function: fn_name("label", "<get>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7578,6 +7796,8 @@ mod tests {
                 },
                 function: fn_name("label", "<set>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7589,6 +7809,8 @@ mod tests {
                 },
                 function: fn_name("onlySet", "<set>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7600,6 +7822,8 @@ mod tests {
                 },
                 function: fn_name("cfg", "<set>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(FileId(0), "/** @param cfg The config. */"),
             },
             StaticAccessorSig {
@@ -7611,6 +7835,8 @@ mod tests {
                 },
                 function: fn_name("pair", "<set>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7622,6 +7848,8 @@ mod tests {
                 },
                 function: fn_name("prot", "<get>"),
                 visibility: Visibility::Protected,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7633,6 +7861,8 @@ mod tests {
                 },
                 function: fn_name("prot", "<set>"),
                 visibility: Visibility::Protected,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7644,6 +7874,8 @@ mod tests {
                 },
                 function: fn_name("hidden", "<get>"),
                 visibility: Visibility::Private,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7655,6 +7887,8 @@ mod tests {
                 },
                 function: fn_name("#brand", "<get>"),
                 visibility: Visibility::Private,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7666,6 +7900,8 @@ mod tests {
                 },
                 function: fn_name("weird key", "<get>"),
                 visibility: Visibility::Public,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         ];
@@ -7678,6 +7914,7 @@ mod tests {
                 mangled_name: mangle::package_symbol("@test/boxes", "Box"),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -7778,6 +8015,7 @@ mod tests {
                 mangled_name: base_mangled.clone(),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::unconstrained(vec!["T".into()]),
                     fields: BTreeMap::from([(
                         "value".into(),
@@ -7790,6 +8028,7 @@ mod tests {
                             over_prototype: false,
                             abstract_property: false,
                             private_name: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -7812,6 +8051,7 @@ mod tests {
                             over_prototype: false,
                             abstract_property: false,
                             private_name: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -7830,6 +8070,7 @@ mod tests {
                 mangled_name: mangle::package_symbol("@test/typeonly", "Sub"),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -8108,6 +8349,7 @@ mod tests {
                 mangled_name: get_mangled,
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -8122,6 +8364,8 @@ mod tests {
                             predicate: None,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),
@@ -8216,6 +8460,7 @@ mod tests {
                 mangled_name: base_mangled.clone(),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -8250,6 +8495,7 @@ mod tests {
                 mangled_name: str_class_mangled.clone(),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -8430,6 +8676,7 @@ mod tests {
                     over_prototype: false,
                     abstract_property: false,
                     private_name: true,
+                    inherited_from: None,
                     doc: None,
                 },
             );
@@ -8941,6 +9188,7 @@ mod tests {
                 mangled_name: box_mangled.clone(),
                 declaration_span: span,
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -8970,6 +9218,8 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Public,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                         crate::StaticAccessorSig {
@@ -8992,6 +9242,8 @@ mod tests {
                                 "<set>",
                             ),
                             visibility: Visibility::Protected,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                         crate::StaticAccessorSig {
@@ -9011,6 +9263,8 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Public,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                         crate::StaticAccessorSig {
@@ -9030,6 +9284,8 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Private,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     ],
@@ -9194,6 +9450,7 @@ mod tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let void_method = || {
             crate::MethodSig::from_function_type(
@@ -9259,6 +9516,7 @@ mod tests {
             declaration_span: crate::Span::at(crate::FileId(0)),
             type_only: false,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 extends: None,
                 implements: Vec::new(),

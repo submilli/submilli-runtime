@@ -1,7 +1,7 @@
 //! Shared emission for raising a catchable `Error`: the native-`throw` tail
 //! used by every wasm throw site (user `throw`, array bounds, `as` cast
-//! mismatch, JSON shape mismatch), plus the `TypeError` and `ReferenceError`
-//! raises built on it and their messages.
+//! mismatch, JSON shape mismatch), plus the built-in error raises built on it
+//! and their messages.
 //!
 //! A throw whose message belongs to one subsystem keeps its constructor and
 //! constant there — `bounds::emit_index_oob_throw` does. What lands here is
@@ -41,6 +41,10 @@ pub(crate) fn absent_method_message(name: &str) -> String {
 pub const MISSING_RETURN_VALUE_MESSAGE: &str =
     "function ended without returning a value: no `case` of an exhaustive `switch` matched";
 
+/// Thrown by a `super(...)` that runs a second time, worded as Node words it.
+/// Only a call in a loop can: a constructor may hold just one.
+pub const SUPER_CALLED_AGAIN_MESSAGE: &str = "Super constructor may only be called once";
+
 /// Whether a value-returning body in `ta` can reach its end, and so throws
 /// [`MISSING_RETURN_VALUE_MESSAGE`] there. Emission and the analysis pass that
 /// interns the message both ask this, so they agree.
@@ -59,16 +63,6 @@ pub(crate) fn emit_type_error_throw(
     emit_builtin_error_throw(emitter, ctx, "TypeError", message);
 }
 
-/// Raise a `ReferenceError` carrying `message`, under the same interning
-/// contract as [`emit_type_error_throw`].
-pub(crate) fn emit_reference_error_throw(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    message: &str,
-) {
-    emit_builtin_error_throw(emitter, ctx, "ReferenceError", message);
-}
-
 /// Raise a `MissingValueError` carrying `message`, under the same interning
 /// contract as [`emit_type_error_throw`].
 pub(crate) fn emit_missing_value_error_throw(
@@ -79,7 +73,10 @@ pub(crate) fn emit_missing_value_error_throw(
     emit_builtin_error_throw(emitter, ctx, "MissingValueError", message);
 }
 
-fn emit_builtin_error_throw(
+/// Raise the built-in error `error_class` carrying `message`, under the same
+/// interning contract as [`emit_type_error_throw`]. The analysis pass must also
+/// note the class as used.
+pub(crate) fn emit_builtin_error_throw(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     error_class: &str,

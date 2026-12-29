@@ -4,7 +4,7 @@ use super::durable::{EffectId, RunId};
 use super::filesystem::{
     DirectoryEntry, DirectoryHandle, DirectoryReader, FileReader, FileWriter, Filesystem,
     FilesystemError, FilesystemInfo, MutationBudget, OpenWrite, ReadItem, ReadOutput, ReadPosition,
-    ReaderHandle, ReaderOptions, TempFile, WriterHandle, bounded_read,
+    ReaderFile, ReaderHandle, ReaderOptions, TempFile, WriterHandle, bounded_read,
 };
 use super::filesystem::{
     DirectoryNames, FileContents, FileUpdate, FileUpdateOutput, PreparedFileUpdate,
@@ -244,13 +244,31 @@ impl Filesystem for DefaultFilesystem {
         let Some(file) = &mut native.file else {
             return empty_read(limits);
         };
-        read_item(
-            file,
-            &reader.options,
-            &mut native.position,
-            work.as_deref(),
-            limits,
-        )
+        match (file, &reader.options) {
+            (ReaderFile::Buffered { reader, offset }, ReaderOptions::Lines { maximum_bytes }) => {
+                read_line_buffered(
+                    reader,
+                    offset,
+                    *maximum_bytes,
+                    &mut native.position,
+                    work.as_deref(),
+                    limits,
+                )
+            }
+            (ReaderFile::Unbuffered(file), options) => {
+                read_item(file, options, &mut native.position, work.as_deref(), limits)
+            }
+            (ReaderFile::Buffered { reader, offset }, options) => {
+                *offset = None;
+                read_item(
+                    reader.get_mut(),
+                    options,
+                    &mut native.position,
+                    work.as_deref(),
+                    limits,
+                )
+            }
+        }
     }
     async fn close_reader(
         &self,
@@ -335,12 +353,19 @@ impl Filesystem for DefaultFilesystem {
             let metadata = file.metadata().ok()?;
             Some(quota.hold(fs::FileIdentity::of(&metadata).ok()?, super::Holder::Reader))
         });
+        let handle_file = match options {
+            ReaderOptions::Lines { .. } => ReaderFile::Buffered {
+                reader: std::io::BufReader::new(file.into_std()),
+                offset: Some(0),
+            },
+            ReaderOptions::Bytes { .. } => ReaderFile::Unbuffered(file.into_std()),
+        };
         Ok(FileReader {
             run_id: self.run_id.clone(),
             id: _effect_id.clone(),
             options,
             local: Some(ReaderHandle {
-                file: Some(file.into_std()),
+                file: Some(handle_file),
                 position: ReadPosition::default(),
                 held,
             }),
@@ -696,6 +721,30 @@ fn read_chunk(
         _charge: Some(charge),
     })
 }
+fn read_line_buffered<R: Read + Seek>(
+    reader: &mut std::io::BufReader<R>,
+    buffered_offset: &mut Option<u64>,
+    maximum: u64,
+    position: &mut ReadPosition,
+    work: Option<&WorkBudget>,
+    limits: &super::limits::TenantLimits,
+) -> Result<ReadOutput, FilesystemError> {
+    if position.closed {
+        return empty_read(limits);
+    }
+    if *buffered_offset != Some(position.offset) {
+        reader.seek(SeekFrom::Start(position.offset))?;
+    }
+    // Invalidate before reading so any failure forces the next call to re-seek
+    // to the unchanged logical offset.
+    *buffered_offset = None;
+    let mut next = position.clone();
+    // BackendReader already charges HANDLE_BUF_BYTES (8 KiB) for the persistent BufReader.
+    let result = read_line_from_buf_reader(reader, maximum, &mut next, work, limits, 0)?;
+    *position = next;
+    *buffered_offset = Some(position.offset);
+    Ok(result)
+}
 fn read_line(
     file: &mut impl Read,
     maximum: u64,
@@ -703,9 +752,19 @@ fn read_line(
     work: Option<&WorkBudget>,
     limits: &super::limits::TenantLimits,
 ) -> Result<ReadOutput, FilesystemError> {
-    use std::io::BufRead;
-    let mut charge = memory(limits, 8192)?;
     let mut reader = std::io::BufReader::new(file);
+    read_line_from_buf_reader(&mut reader, maximum, position, work, limits, 8192)
+}
+fn read_line_from_buf_reader(
+    reader: &mut std::io::BufReader<impl Read>,
+    maximum: u64,
+    position: &mut ReadPosition,
+    work: Option<&WorkBudget>,
+    limits: &super::limits::TenantLimits,
+    initial_buffer_charge: u64,
+) -> Result<ReadOutput, FilesystemError> {
+    use std::io::BufRead;
+    let mut charge = memory(limits, initial_buffer_charge)?;
     let mut bytes = Vec::new();
     loop {
         let needs_read = reader.buffer().is_empty();
@@ -1971,6 +2030,103 @@ mod tests {
         );
         assert_eq!(position.offset, 5);
         assert!(work.spent() > 0);
+    }
+
+    #[tokio::test]
+    async fn default_line_reader_buffers_reads_and_charges_io_once() {
+        use super::*;
+        use crate::runtime::limits::TenantLimits;
+        let root = tempfile::tempdir().unwrap();
+        let line = "2026-01-01,region-west,item-42,12345.67,status-ok,padding-columns-to-reach-about-100-bytes\n";
+        let line_count = 15_000usize;
+        let payload = line.repeat(line_count);
+        let file_bytes = payload.len() as u64;
+        std::fs::write(root.path().join("data.csv"), &payload).unwrap();
+
+        let filesystem = DefaultFilesystem::new(
+            Vfs::external(root.path().to_path_buf()).unwrap(),
+            "run".into(),
+        );
+        let limits = TenantLimits::new(16 << 20);
+        let open_id = EffectId::stub().unwrap();
+        let mut reader = filesystem
+            .open_reader(
+                &open_id,
+                None,
+                "/data.csv",
+                ReaderOptions::Lines {
+                    maximum_bytes: 1 << 20,
+                },
+            )
+            .await
+            .unwrap();
+
+        let work = Arc::new(WorkBudget::new(u64::MAX));
+        let mut count = 0usize;
+        loop {
+            let output = filesystem
+                .next_reader(&open_id, Some(work.clone()), &mut reader, &limits)
+                .await
+                .unwrap();
+            match output.item {
+                Some(ReadItem::Line(_)) => count += 1,
+                Some(ReadItem::Bytes(_)) => panic!("unexpected bytes item"),
+                None => break,
+            }
+        }
+        assert_eq!(count, line_count);
+        assert_eq!(limits.host_attached_bytes(), 0);
+        // Expected fuel: ~IO(file_bytes) + SCAN(file_bytes). Unbuffered 8 KiB re-reads per line
+        // would amplify IO by ~86x (~31M fuel vs ~1.9M expected).
+        let expected_upper =
+            crate::runtime::fuel::IO.cost(file_bytes) + crate::runtime::fuel::SCAN.cost(file_bytes);
+        assert!(
+            work.spent() <= expected_upper * 2,
+            "buffered fs.lines should charge ~1x IO+SCAN (<= {}), got {}",
+            expected_upper * 2,
+            work.spent()
+        );
+    }
+
+    #[tokio::test]
+    async fn default_line_reader_error_leaves_offset_retryable() {
+        use super::*;
+        use crate::runtime::limits::TenantLimits;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("lines.txt"), b"ok\ntoo-long-line\n").unwrap();
+        let filesystem = DefaultFilesystem::new(
+            Vfs::external(root.path().to_path_buf()).unwrap(),
+            "run".into(),
+        );
+        let limits = TenantLimits::new(1 << 20);
+        let id = EffectId::stub().unwrap();
+        let mut reader = filesystem
+            .open_reader(
+                &id,
+                None,
+                "/lines.txt",
+                ReaderOptions::Lines { maximum_bytes: 4 },
+            )
+            .await
+            .unwrap();
+
+        let first = filesystem
+            .next_reader(&id, None, &mut reader, &limits)
+            .await
+            .unwrap();
+        assert!(matches!(&first.item, Some(ReadItem::Line(line)) if line == "ok"));
+        drop(first);
+
+        for _ in 0..2 {
+            let err = filesystem
+                .next_reader(&id, None, &mut reader, &limits)
+                .await
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains("maxReadSize"), "{err}");
+            assert_eq!(reader.local.as_ref().unwrap().position.offset, 3);
+        }
+        assert_eq!(limits.host_attached_bytes(), 0);
     }
 
     use crate::runtime::fs::resolve_link;

@@ -303,6 +303,7 @@ tokens or build auth headers — stop and report it."#;
 fn stdlib_modules_phrase(scope: &DocsScope) -> String {
     [
         "submilli:code",
+        "submilli:csv",
         "submilli:fs",
         "submilli:http",
         "submilli:ws",

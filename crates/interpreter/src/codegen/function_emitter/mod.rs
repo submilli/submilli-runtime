@@ -73,6 +73,8 @@ pub struct FunctionEmitter<'a> {
     /// `super(...)` reads it to emit the field-setup sequence (own initializers
     /// and parameter-property copies) right after the parent is initialized.
     ctor_class: Option<crate::MangledName>,
+    /// Set once `super(...)` has run, for a call in a loop.
+    super_called: Option<u32>,
 
     source_mappings: Vec<(usize, Span)>,
     /// The source being emitted when the function first needed more locals
@@ -216,6 +218,7 @@ impl<'a> FunctionEmitter<'a> {
             dynamic_this: false,
             call_receiver: None,
             ctor_class: None,
+            super_called: None,
             source_mappings: Vec::new(),
             locals_limit_span: None,
             body_limit_instruction: None,
@@ -363,6 +366,17 @@ impl<'a> FunctionEmitter<'a> {
 
     pub fn ctor_class(&self) -> Option<&crate::MangledName> {
         self.ctor_class.as_ref()
+    }
+
+    /// The local that records that `super(...)` has run. Zero when the
+    /// constructor starts, as every Wasm local is.
+    pub fn super_called_local(&mut self) -> Result<u32, CompilerFailure> {
+        if let Some(local) = self.super_called {
+            return Ok(local);
+        }
+        let local = self.add_anonymous_local(ValType::I32)?;
+        self.super_called = Some(local);
+        Ok(local)
     }
 
     /// Move `name`'s storage to `index` — for a param whose real home is the box
@@ -765,6 +779,10 @@ impl<'a> FunctionEmitter<'a> {
             .last()
             .ok_or_else(|| self.state_failure("break outside loop or switch"))?;
         self.branch_depth(ctx.break_depth)
+    }
+
+    pub fn in_loop(&self) -> bool {
+        self.loop_contexts.iter().any(|frame| !frame.is_switch)
     }
 
     /// Walks past switch frames — `continue` inside a switch targets the enclosing loop.
@@ -1435,6 +1453,7 @@ mod tests {
         line_index: LineIndex,
         validator_bodies: crate::codegen::recursive_validators::ValidatorBodies,
         type_info: crate::TypeInfoTable,
+        held_values: crate::codegen::bounds::HeldValues,
     }
 
     fn fixture() -> Fixture {
@@ -1450,6 +1469,7 @@ mod tests {
             )
             .expect("empty validator bodies"),
             type_info: crate::TypeInfoTable::default(),
+            held_values: crate::codegen::bounds::HeldValues::default(),
         }
     }
 
@@ -1464,6 +1484,7 @@ mod tests {
             file: crate::FileId(0),
             validator_bodies: &f.validator_bodies,
             type_info: &f.type_info,
+            held_values: &f.held_values,
             package_string_global_idx: None,
             arities: None,
             failure: std::cell::Cell::new(None),

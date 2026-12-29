@@ -2,19 +2,19 @@
 import type { Film } from '../lib/videos';
 import VideoPlayer from './VideoPlayer.astro';
 import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
-interface Props { film: Film; }
-const { film } = Astro.props;
+interface Props { film: Film; level?: 2 | 3; compact?: boolean; }
+const { film, level = 3, compact = false } = Astro.props;
 ---
-<figure class="video-introduction" data-video-id={film.id} aria-label={film.title}>
-  <div class="video-heading"><AnchorHeading level={3} id={`video-${film.id}`}>{film.title}</AnchorHeading></div>
-  <div class="video-frame"><VideoPlayer film={film} /></div>
-  <figcaption>{film.description}</figcaption>
+<figure id={compact ? `video-${film.id}` : undefined} class="video-introduction" data-video-id={film.id} aria-label={film.title}>
+  {!compact && <div class="video-heading"><AnchorHeading level={level} id={`video-${film.id}`}>{film.title}</AnchorHeading></div>}
+  <div class="video-frame"><VideoPlayer film={film} compact={compact} /></div>
+  {!compact && <figcaption>{film.description}</figcaption>}
 </figure>
 <style>
   figure { margin: 0 0 2rem; padding: 0; }
   .video-heading { display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; }
   .video-heading :global(.sl-heading-wrapper) { margin: 0; font-size: 1rem; }
-  .video-heading :global(h3) { font-size: inherit; margin: 0; }
+  .video-heading :global(:is(h2,h3)) { font-size: inherit; margin: 0; }
   .video-frame { margin-top: .75rem; border-radius: 8px; overflow: hidden; }
   figcaption { font-size: .8125rem; line-height: 1.5; margin-top: .625rem; color: var(--sl-color-gray-3); }
 </style>

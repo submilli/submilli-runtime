@@ -655,6 +655,44 @@ provides:
 - name: github.com/teams.list
   description: List teams visible to the authenticated user.
   fields: {}
+- name: github.com/traffic.clones
+  description: 'Read a repository''s git clones over the last 14 days: totals and a per-day or per-week series.'
+  fields:
+    base:
+      type: string
+    branch:
+      type: string
+    head:
+      type: string
+    owner:
+      type: string
+    path:
+      type: string
+    ref:
+      type: string
+    repo:
+      type: string
+    treeSha:
+      type: string
+- name: github.com/traffic.views
+  description: 'Read a repository''s page views over the last 14 days: totals and a per-day or per-week series.'
+  fields:
+    base:
+      type: string
+    branch:
+      type: string
+    head:
+      type: string
+    owner:
+      type: string
+    path:
+      type: string
+    ref:
+      type: string
+    repo:
+      type: string
+    treeSha:
+      type: string
 - name: github.com/trees.get
   description: Retrieve a Git tree.
   fields:

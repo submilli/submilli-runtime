@@ -2,14 +2,14 @@
 
 # Submilli
 
-A code-execution runtime with a [semantic permission model](https://submilli.ai/docs/blueprints/#semantic-permission-model), for business agents that
+A code-execution runtime with a [semantic permission model](https://submilli.ai/docs/runtime/blueprints/#semantic-permission-model), for business agents that
 generate code. For example, a support agent could issue a refund of up to $500 for platinum clients and up to $100 for all other customer tiers.
 
 A developer could add that rule to the prompt, but a model follows a prompt only some of the time. With the Submilli Runtime executing the agent's code, the owner of the workflow defines these guardrails in advance, and the runtime enforces them outside the model's control.
 
-[Docs](https://submilli.ai/docs/) ·
-[Set up with your agent](https://submilli.ai/docs/quickstart/#agent-setup) ·
-[Quickstart](https://submilli.ai/docs/quickstart) ·
+[Docs](https://submilli.ai/docs/runtime/) ·
+[Set up with your agent](https://submilli.ai/docs/runtime/quickstart/#agent-setup) ·
+[Quickstart](https://submilli.ai/docs/runtime/quickstart) ·
 [Website](https://submilli.ai)
 
 [![CI](https://github.com/submilli/submilli-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/submilli/submilli-runtime/actions/workflows/ci.yml)
@@ -17,7 +17,7 @@ A developer could add that rule to the prompt, but a model follows a prompt only
 [![Container image](https://img.shields.io/badge/container-ghcr.io-blue)](https://github.com/submilli/submilli-runtime/pkgs/container/submilli-runtime)
 [![Helm chart](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsubmilli%2Fsubmilli-runtime%2Fmain%2Fcharts%2Fsubmilli%2FChart.yaml&query=%24.version&label=helm%20chart&logo=helm&color=0F1689)](https://github.com/submilli/submilli-runtime/pkgs/container/charts%2Fsubmilli)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-submilli.ai-informational)](https://submilli.ai/docs/)
+[![Docs](https://img.shields.io/badge/docs-submilli.ai-informational)](https://submilli.ai/docs/runtime/)
 
 ## Demo
 
@@ -28,7 +28,7 @@ A support agent creates a replacement with $18 shipping. A $42 replacement is bl
 ---
 
 Code mode and programmatic tool calling let agents write code instead of calling
-tools one by one. [Read more about code mode](https://submilli.ai/docs/why/#video-code-execution-introduction).
+tools one by one. [Read more about code mode](https://submilli.ai/docs/runtime/why/#video-code-execution-introduction).
 
 Submilli is the runtime for those agents. The agent submits TypeScript code, and
 Submilli executes it in WebAssembly for isolation. Programs reach the outside
@@ -37,7 +37,7 @@ world through Packages, not `node:http` or `node:fs`.
 Before a program calls the outside world, Submilli checks the Blueprint's
 permissions. Package authors define operations and fields. You set rules such as
 "Allow a refund up to $500, only for customer 123". Submilli Packages are built
-for agents with [semantic permissions](https://submilli.ai/docs/blueprints/#semantic-permission-model).
+for agents with [semantic permissions](https://submilli.ai/docs/runtime/blueprints/#semantic-permission-model).
 We don't use npm packages, and while we support MCP servers, Packages are the
 native way to work with Submilli.
 
@@ -85,40 +85,40 @@ irm https://submilli.ai/install.ps1 | iex
 ```
 
 This installs the `submilli` CLI and `submilli-server`. To run the server in
-production, use [Docker Compose](https://submilli.ai/docs/server/deploy-with-compose),
-the [Helm chart](https://submilli.ai/docs/server/deploy-on-kubernetes), or
-[systemd](https://submilli.ai/docs/server/deploy-on-linux).
+production, use [Docker Compose](https://submilli.ai/docs/runtime/server/deploy-with-compose),
+the [Helm chart](https://submilli.ai/docs/runtime/server/deploy-on-kubernetes), or
+[systemd](https://submilli.ai/docs/runtime/server/deploy-on-linux).
 
-For repeatable installations, [pin and verify a release](https://submilli.ai/docs/install/#pin-and-verify-a-release)
+For repeatable installations, [pin and verify a release](https://submilli.ai/docs/runtime/install/#pin-and-verify-a-release)
 instead of resolving the latest release each time.
 
 ## Connect your agent
 
 Submilli keeps your harness. Your agent gets tools to run programs, over MCP
 or HTTP. There are tutorials for
-[LangChain Deep Agents](https://submilli.ai/docs/tutorials/connect-deepagents),
-[Mastra](https://submilli.ai/docs/tutorials/connect-mastra),
-the [OpenAI Agents SDK](https://submilli.ai/docs/tutorials/connect-openai-agents),
-the [Claude Agent SDK](https://submilli.ai/docs/tutorials/connect-claude-agent-sdk),
-and the [Vercel AI SDK](https://submilli.ai/docs/tutorials/connect-vercel-ai-sdk).
+[LangChain Deep Agents](https://submilli.ai/docs/runtime/tutorials/connect-deepagents),
+[Mastra](https://submilli.ai/docs/runtime/tutorials/connect-mastra),
+the [OpenAI Agents SDK](https://submilli.ai/docs/runtime/tutorials/connect-openai-agents),
+the [Claude Agent SDK](https://submilli.ai/docs/runtime/tutorials/connect-claude-agent-sdk),
+and the [Vercel AI SDK](https://submilli.ai/docs/runtime/tutorials/connect-vercel-ai-sdk).
 
 ## Features
 
-- [Blueprints](https://submilli.ai/docs/blueprints) with rules on an operation's
+- [Blueprints](https://submilli.ai/docs/runtime/blueprints) with rules on an operation's
   arguments, bound per session, and everything denied by default.
-- [Packages](https://submilli.ai/docs/packages) that wrap your APIs and hold the
+- [Packages](https://submilli.ai/docs/runtime/packages) that wrap your APIs and hold the
   credentials, so generated code never sees a secret. Curated Packages for
   GitHub, Slack, Gmail, Google Drive and Calendar, Linear, Notion, Sentry, and
   web search are [included](packages/README.md).
-- [Limits](https://submilli.ai/docs/server/set-limits) on memory, time,
+- [Limits](https://submilli.ai/docs/runtime/server/set-limits) on memory, time,
   stack depth, model tokens and more. A failing run ends alone, and the rest of the
   server keeps serving.
-- [Durable execution](https://submilli.ai/docs/reference/run-recovery): agent runs survive server crashes and restarts, and finished steps are not repeated. Off by default.
-- An [audit trail](https://submilli.ai/docs/reference/audit-trail) of every
+- [Durable execution](https://submilli.ai/docs/runtime/reference/run-recovery): agent runs survive server crashes and restarts, and finished steps are not repeated. Off by default.
+- An [audit trail](https://submilli.ai/docs/runtime/reference/audit-trail) of every
   refusal, run, session, and admin change.
 - MCP servers as Packages, with rules on their tools.
 - Checks for Package authors: `--deny-warnings` in CI and an
-  [agent security review](https://submilli.ai/docs/packages/review-package-security).
+  [agent security review](https://submilli.ai/docs/runtime/packages/review-package-security).
 - HTTPS, API tokens with admin and user roles, and an encrypted secret store.
 
 Missing an integration? [Request a curated Package](https://github.com/submilli/submilli-runtime/issues/new?template=curated-package.yml).
@@ -142,7 +142,7 @@ Submilli is open source. If you’re thinking of using it, we’d love to talk t
 | `crates/` | The compiler, runtime, CLI, and server, in Rust |
 | `packages/` | The curated Packages |
 | `charts/` | The Helm chart |
-| `docs/`, `docs-site/` | The book at [submilli.ai/docs](https://submilli.ai/docs/) |
+| `docs/`, `docs-site/` | The book at [Submilli Runtime docs](https://submilli.ai/docs/runtime/) |
 | `skills/` | The skill that teaches coding assistants to write Blueprints and Packages |
 | `examples/` | The quickstart and harness examples |
 

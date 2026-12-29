@@ -7,6 +7,17 @@ use submilli_engine::{
 };
 
 fn run(source: &str, prepare: impl FnOnce(&mut TypedAst) + Send + 'static) -> String {
+    try_run(source, RuntimeConfig::default(), prepare)
+        .expect("valid typed program loads and runs")
+        .expect("main returns a value")
+}
+
+/// [`run`] under `config`, giving `main`'s value or the error that ended it.
+fn try_run(
+    source: &str,
+    config: RuntimeConfig,
+    prepare: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> wasmtime::Result<Option<String>> {
     let source = source.to_owned();
     std::thread::Builder::new()
         .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
@@ -38,10 +49,7 @@ fn run(source: &str, prepare: impl FnOnce(&mut TypedAst) + Send + 'static) -> St
                 warnings: vec![],
                 timings: Default::default(),
             };
-            pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
-                .expect("valid typed program loads and runs")
-                .value
-                .expect("main returns a value")
+            pollster::block_on(config.run_compiled(&compiled)).map(|outcome| outcome.value)
         })
         .unwrap()
         .join()
@@ -300,6 +308,422 @@ fn concatenation_can_have_a_template_literal_type() {
         }),
         "k3"
     );
+}
+
+/// The engine front end rejects `+` of a string and an object, so the source's
+/// `addend` becomes a function to `string`, and the tree then adds its argument.
+#[test]
+fn adding_a_value_to_a_string_converts_it_as_javascript_does() {
+    let source = include_str!("typed_value_sources/string-plus-value.ts").replace(
+        "function addend<T>(value: T): T { return value; }",
+        "function addend(value: unknown): string { return \"\"; }",
+    );
+    let expected = [
+        "a1[object Object]",
+        "h1",
+        "i1,2",
+        "b1",
+        "1b",
+        "c[object Object]",
+        "d1,2",
+        "d1,2,3",
+        "dp,4",
+        "d1,2,3",
+        "d2,3",
+        "e3",
+        "true",
+        "eundefined",
+        "enull",
+        "5e",
+        "m1.5",
+        "m2.5",
+        "mnamed",
+        "m[object Object]",
+        "m7",
+        "m[object Map]",
+        "m[object Set]",
+        "m1,2",
+        "m/a/g",
+        "mError: bad",
+        "t1",
+        "t1,2",
+        "t2",
+        "ts",
+        "ttrue",
+        "1t",
+        "1,2t",
+        "2t",
+        "undefinedt",
+        "es",
+        "e1",
+        "e1,2",
+        "enull",
+        "eundefined",
+        "otext",
+        "onull",
+        "o[object Object]",
+        "TypeError",
+        "TypeError",
+        "TypeError",
+        "TypeError",
+        "TypeError",
+        "RangeError: own",
+        "oPT1H",
+        "x1",
+        "1x",
+        "c11,2!3",
+        "vundefined",
+        "123456v",
+    ];
+    let operands = source.matches("addend(").count() - 1;
+    let value = run(&source, move |ast| {
+        assert_eq!(replace_calls_by_argument(ast, "main#addend"), operands);
+    });
+    assert_eq!(value, expected.join("|"));
+}
+
+/// Puts the argument of each call of `marker` in the call's place, and returns
+/// how many there were.
+fn replace_calls_by_argument(ast: &mut TypedAst, marker: &str) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind
+            && mangled.as_str() == marker
+        {
+            *ast.try_expr_mut(id).unwrap() = ast.try_expr(args[0]).unwrap().clone();
+            replaced += 1;
+        }
+    }
+    replaced
+}
+
+/// The engine front end compares only two numbers, two strings or two bigints,
+/// so the source's `operand` becomes a function to `number`, and the tree then
+/// compares its argument.
+#[test]
+fn comparing_values_converts_them_as_javascript_does() {
+    let source = include_str!("typed_value_sources/compare-values.ts").replace(
+        "function operand<T>(value: T): T { return value; }",
+        "function operand(value: unknown): number { return 0; }",
+    );
+    // Each group of digits answers `<`, `>`, `<=` and `>=`, unless the source
+    // passes other comparisons to `bits`.
+    let expected = [
+        "1100",
+        "0011",
+        "1010",
+        "0101",
+        "0101",
+        "0000",
+        "0000",
+        "1010",
+        "1010",
+        "0101",
+        "1010",
+        "0101",
+        "11",
+        "1010",
+        "0101",
+        "0000",
+        "0011",
+        "1010",
+        "0101",
+        "0011",
+        "0101",
+        "1101",
+        "111",
+        "1010",
+        "1010",
+        "0011",
+        "0101",
+        "1010",
+        "1010",
+        "1010",
+        "0000",
+        "1010",
+        "1010",
+        "0101",
+        "1010",
+        "1010",
+        "0000",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "0000",
+        "0011",
+        "0000",
+        "0101",
+        "0101",
+        "0011",
+        "0000",
+        "0011",
+        "1010",
+        "1010",
+        "TypeError",
+        "TypeError",
+        "RangeError: own",
+        "TypeError",
+        "yes",
+        "no",
+        "abABcdCD",
+        "greater",
+    ];
+    let operands = source.matches("operand(").count() - 1;
+    let value = run(&source, move |ast| {
+        assert_eq!(replace_calls_by_argument(ast, "main#operand"), operands);
+    });
+    assert_eq!(value, expected.join("|"));
+}
+
+/// The engine front end rejects arithmetic on a type parameter, so the source's
+/// `num` and `big` become functions to `number` and `bigint`, and the tree then
+/// computes their arguments. The answers are Node's for the source as written.
+#[test]
+fn arithmetic_on_a_type_parameter_computes_as_javascript_does() {
+    let source =
+        generic_arithmetic_operands(include_str!("typed_value_sources/generic-arithmetic.ts"));
+    let operands = source.matches("num(").count() + source.matches("big(").count() - 2;
+    let value = run(&source, move |ast| {
+        assert_eq!(replace_arithmetic_operands(ast), operands);
+    });
+    assert_eq!(
+        value,
+        [
+            "9,5,14,3.5,1,49",
+            "-5,-9,-14,-3.5,-1,49",
+            "0.30000000000000004,-0.1,0.020000000000000004,0.5,0.1,0.6309573444801932",
+            "0,0,0,NaN,NaN,1",
+            "NaN,NaN,NaN,NaN,NaN,NaN",
+            "Infinity,-Infinity,Infinity,0,1,NaN",
+            "9,5,14,3.5,1,49",
+            "9,5,14,3.5,1,49",
+            "9,5,14,3,1,49",
+            "-5,-9,-14,-3,-1,49",
+            "8",
+            "3",
+            "6 4 2.50 12",
+        ]
+        .join("|")
+    );
+}
+
+/// TypeScript types `a - b` as `number` for operands that may hold bigints. The
+/// value stays the bigint JavaScript gives, as for `-a`, until something needs a
+/// number. Each operation runs in its own module, so a missing import isn't
+/// hidden by another's.
+#[test]
+fn arithmetic_on_bigints_typed_as_numbers_gives_bigints() {
+    for (operator, expected) in [
+        ("+", "7"),
+        ("-", "3"),
+        ("*", "10"),
+        ("/", "2"),
+        ("%", "1"),
+        ("**", "25"),
+        ("&", "0"),
+        ("|", "7"),
+        ("^", "7"),
+        ("<<", "20"),
+        (">>", "1"),
+    ] {
+        for (bound, call, expected) in [
+            (
+                "bigint",
+                "compute<bigint>(5n, 2n)",
+                format!("bigint {expected}"),
+            ),
+            (
+                "number | bigint",
+                "compute<bigint>(5n, 2n)",
+                format!("bigint {expected}"),
+            ),
+            (
+                "number | bigint",
+                "compute<number>(5, 2)",
+                format!("number {}", if operator == "/" { "2.5" } else { expected }),
+            ),
+        ] {
+            let source = generic_arithmetic_operands(&format!(
+                "function num<T>(value: T): T {{ return value; }}
+                function compute<T extends {bound}>(a: T, b: T): string {{
+                    const result = num(a) {operator} num(b);
+                    return `${{typeof result}} ${{result}}`;
+                }}
+                function main(): string {{ return {call}; }}"
+            ));
+            let value = run(&source, |ast| {
+                assert_eq!(replace_arithmetic_operands(ast), 2);
+            });
+            assert_eq!(value, expected, "{operator} on {bound}: {call}");
+        }
+    }
+}
+
+/// Such a result throws where only a number will do: a receiver, and required
+/// and optional parameters of host functions and of the program's own. An index is
+/// a property name, so it takes a bigint.
+#[test]
+fn a_bigint_typed_as_a_number_throws_where_a_number_is_needed() {
+    for (use_, number, bigint) in [
+        ("(num(a) - num(b)).toFixed(1)", "3.0", "TypeError"),
+        ("\"abcdef\".charAt(num(a) - num(b))", "d", "TypeError"),
+        ("\"abcdef\".slice(num(a) - num(b))", "def", "TypeError"),
+        (
+            "[1, 2, 3, 4].slice(num(a) - num(b)).join()",
+            "4",
+            "TypeError",
+        ),
+        ("(1.5).toFixed(num(a) - num(b))", "1.500", "TypeError"),
+        ("[1, 2, 3, 4][num(a) - num(b)]", "4", "4"),
+        ("half(num(a) - num(b))", "1.5", "TypeError"),
+        ("half(1, num(a) & num(b))", "0.5", "TypeError"),
+        ("half(1, num(a) - num(b))", "3.5", "TypeError"),
+    ] {
+        for (call, expected) in [
+            ("compute<number>(5, 2)", number),
+            ("compute<bigint>(5n, 2n)", bigint),
+        ] {
+            let source = generic_arithmetic_operands(&format!(
+                "function num<T>(value: T): T {{ return value; }}
+                function half(n: number, extra?: number): number {{ return n / 2 + (extra ?? 0); }}
+                function compute<T extends number | bigint>(a: T, b: T): string {{
+                    try {{ return String({use_}); }}
+                    catch (error) {{ return error instanceof TypeError ? \"TypeError\" : \"other\"; }}
+                }}
+                function main(): string {{ return {call}; }}"
+            ));
+            let value = run(&source, |ast| {
+                assert_eq!(replace_arithmetic_operands(ast), 2);
+            });
+            assert_eq!(value, expected, "{use_} in {call}");
+        }
+    }
+}
+
+/// An exponent too large for the result cap is refused before any work, as in
+/// `**` of two operands typed `bigint`.
+#[test]
+fn a_bigint_power_on_a_type_parameter_is_capped() {
+    let source = generic_arithmetic_operands(
+        "function big<T>(value: T): T { return value; }
+        function power<T extends bigint>(a: T, b: T): bigint { return big(a) ** big(b); }
+        function main(): string {
+            try { power<bigint>(10n, 4000000000n); return \"computed\"; }
+            catch (error) { return error instanceof RangeError ? \"RangeError\" : \"other\"; }
+        }",
+    );
+    let value = run(&source, |ast| {
+        assert_eq!(replace_arithmetic_operands(ast), 2);
+    });
+    assert_eq!(value, "RangeError");
+}
+
+/// Without a charge for the operands, the loop finishes within the lower fuel.
+#[test]
+fn bigint_arithmetic_on_a_type_parameter_pays_for_its_operands() {
+    for operator in ["+", "-", "*", "/", "%"] {
+        let run = |fuel| {
+            let source = generic_arithmetic_operands(&format!(
+                "function big<T>(value: T): T {{ return value; }}
+                function compute<T extends bigint>(a: T, b: T): void {{ big(a) {operator} big(b); }}
+                function main(): string {{
+                    const a = 7n ** 20000n;
+                    const b = 7n ** 10000n;
+                    for (let i = 0; i < 400; i++) {{ compute<bigint>(a, b); }}
+                    return \"computed\";
+                }}"
+            ));
+            let config = RuntimeConfig {
+                fuel,
+                ..RuntimeConfig::default()
+            };
+            try_run(&source, config, |ast| {
+                assert_eq!(replace_arithmetic_operands(ast), 2);
+            })
+        };
+        let error = run(3_000_000).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<wasmtime::Trap>(),
+            Some(&wasmtime::Trap::OutOfFuel),
+            "{operator}: {error:?}"
+        );
+        assert_eq!(
+            run(RuntimeConfig::default().fuel).unwrap().as_deref(),
+            Some("computed"),
+            "{operator}"
+        );
+    }
+}
+
+fn generic_arithmetic_operands(source: &str) -> String {
+    source
+        .replace(
+            "function num<T>(value: T): T { return value; }",
+            "function num(value: unknown): number { return 0; }",
+        )
+        .replace(
+            "function big<T>(value: T): T { return value; }",
+            "function big(value: unknown): bigint { return 0n; }",
+        )
+}
+
+fn replace_arithmetic_operands(ast: &mut TypedAst) -> usize {
+    replace_calls_by_argument(ast, "main#num") + replace_calls_by_argument(ast, "main#big")
+}
+
+/// An operand typed by a reference to an alias of a primitive. Each pair runs in
+/// its own module, so a missing import isn't hidden by another pair's.
+#[test]
+fn comparing_alias_references_reads_the_aliased_type() {
+    let alias_reference = |name: &str| Type::AliasRef {
+        package: submilli_engine::Package("main".into()),
+        name: name.into(),
+        mangled: submilli_engine::mangle::package_symbol("main", name),
+        args: Vec::new(),
+    };
+    for (left, right, expected) in [
+        (("Count", "1"), ("Count", "2"), "true"),
+        (("Text", "\"10\""), ("Text", "\"9\""), "true"),
+        (("Big", "1n"), ("Big", "2n"), "true"),
+        (("Count", "1"), ("Big", "2n"), "true"),
+        (("Big", "2n"), ("Count", "1"), "false"),
+        (("Flag", "false"), ("Flag", "true"), "true"),
+        (("Either", "10"), ("Text", "\"9\""), "false"),
+    ] {
+        let source = format!(
+            "type Count = number; type Text = string; type Big = bigint; type Flag = boolean;
+            type Either = number | string;
+            function left(value: unknown): number {{ return 0; }}
+            function right(value: unknown): number {{ return 0; }}
+            function less(a: unknown, b: unknown): boolean {{ return left(a) < right(b); }}
+            function main(): string {{ return String(less({}, {})); }}",
+            left.1, right.1
+        );
+        let types = [
+            ("main#left", alias_reference(left.0)),
+            ("main#right", alias_reference(right.0)),
+        ];
+        let value = run(&source, move |ast| {
+            for id in ast.expr_ids().unwrap() {
+                let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind
+                else {
+                    continue;
+                };
+                let Some((_, ty)) = types.iter().find(|(name, _)| mangled.as_str() == *name) else {
+                    continue;
+                };
+                let mut operand = ast.try_expr(args[0]).unwrap().clone();
+                operand.ty = ty.clone();
+                *ast.try_expr_mut(id).unwrap() = operand;
+            }
+        });
+        assert_eq!(value, expected, "{left:?} < {right:?}");
+    }
 }
 
 #[test]
@@ -886,6 +1310,356 @@ fn replace_template_sites(ast: &mut TypedAst, sites: &[(Vec<Option<&str>>, Vec<&
         replaced += 1;
     }
     replaced
+}
+
+/// Replaces each `newArray(n)` marker call with the call a front end writes for
+/// the `new Array(n)` of `new Array(n).fill(v)`.
+fn replace_new_arrays(ast: &mut TypedAst) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        let TypedExprKind::GenericCall { mangled, args, .. } = &expr.kind else {
+            continue;
+        };
+        if mangled.as_str() != "main#newArray" {
+            continue;
+        }
+        expr.kind = TypedExprKind::Call {
+            mangled: submilli_engine::mangle::extend(
+                &submilli_engine::mangle::prelude("ArrayConstructor"),
+                "withLength",
+            ),
+            args: args.iter().map(|arg| arg.expr).collect(),
+            type_predicate: None,
+        };
+        replaced += 1;
+    }
+    replaced
+}
+
+/// The expected values are Node's for the same program, with `newArray<T>(n)`
+/// written as `new Array<T>(n)`.
+#[test]
+fn new_array_fill_makes_copies_of_one_value() {
+    let source = include_str!("typed_value_sources/new-array-fill.ts");
+    assert_eq!(
+        run(source, |ast| assert_eq!(replace_new_arrays(ast), 11)),
+        [
+            "[0,0,0,1,0,0,0,0,0,0,0,0]",
+            "n,v:[[7],[7],[7]]:true",
+            "[]",
+            "[]",
+            "[true,true]",
+            "[null,null]",
+            "2",
+            r#"[{"a":1},{"a":1}]"#,
+            "x,x,y:3:true",
+            "0,2,4",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+        ]
+        .join("|")
+    );
+}
+
+/// Replaces each `newArray(…)` marker call with the construct a front end
+/// writes for `new Array(…)`, and each `construct(C, …)` with a dynamic one of
+/// the value `C`. With `packed` false the first keep their arguments unpacked,
+/// as a front end passes those of a signature without a rest parameter.
+fn replace_array_constructs(ast: &mut TypedAst, packed: bool) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let (mangled, args) = match &expr.kind {
+            TypedExprKind::GenericCall { mangled, args, .. } => {
+                (mangled, args.iter().map(|arg| arg.expr).collect())
+            }
+            TypedExprKind::Call { mangled, args, .. } => (mangled, args.clone()),
+            _ => continue,
+        };
+        let dynamic = match mangled.as_str() {
+            "main#newArray" => false,
+            "main#construct" => true,
+            _ => continue,
+        };
+        let rest = *args.last().unwrap();
+        let TypedExprKind::ArrayLiteral { elements, .. } = &ast.try_expr(rest).unwrap().kind else {
+            panic!("a marker's rest arguments are packed");
+        };
+        let elements = elements.clone();
+        let values = elements
+            .iter()
+            .map(|element| match element {
+                TypedArrayElement::Value(value) => *value,
+                other => panic!("a marker takes no spread: {other:?}"),
+            })
+            .collect();
+        let construct = if dynamic {
+            ast.record_authored_arguments(expr.span, elements);
+            construct_call(args[0], "Object", values, expr.span)
+        } else if packed {
+            construct_call(
+                array_global(ast, expr.span),
+                "ArrayConstructor",
+                vec![rest],
+                expr.span,
+            )
+        } else {
+            let span = expr.span;
+            ast.rest_packed_calls
+                .remove(&(span.file.0, span.start, span.end));
+            construct_call(array_global(ast, span), "ArrayConstructor", values, span)
+        };
+        ast.try_expr_mut(id).unwrap().kind = construct;
+        replaced += 1;
+    }
+    replaced
+}
+
+/// A read of the global `Array`.
+fn array_global(ast: &mut TypedAst, span: submilli_engine::Span) -> submilli_engine::ExprId {
+    ast.try_push_expr(TypedExpr {
+        kind: TypedExprKind::GlobalRef {
+            mangled: submilli_engine::mangle::prelude("Array"),
+            name: Ident {
+                name: "Array".into(),
+                span,
+            },
+        },
+        ty: Type::prelude_interface("ArrayConstructor", Vec::new()),
+        span,
+    })
+    .unwrap()
+}
+
+/// `new receiver(…args)` through the construct signature of the prelude's
+/// `interface`.
+fn construct_call(
+    receiver: submilli_engine::ExprId,
+    interface: &str,
+    args: Vec<submilli_engine::ExprId>,
+    span: submilli_engine::Span,
+) -> TypedExprKind {
+    TypedExprKind::MethodCall {
+        receiver,
+        iface: submilli_engine::mangle::prelude(interface),
+        member: submilli_engine::Member::ConstructSignature(span),
+        args,
+        type_predicate: None,
+        private_name: None,
+    }
+}
+
+/// Writes each `new Array(…)` as `Array(…)`, and returns how many there were.
+fn call_array_without_new(ast: &mut TypedAst) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::MethodCall { iface, member, .. } =
+            &mut ast.try_expr_mut(id).unwrap().kind
+            && *iface == submilli_engine::mangle::prelude("ArrayConstructor")
+            && let submilli_engine::Member::ConstructSignature(span) = *member
+        {
+            *member = submilli_engine::Member::CallSignature(span);
+            replaced += 1;
+        }
+    }
+    replaced
+}
+
+/// SUB-2628: the expected values are Node's for the same program, with
+/// `newArray(…)` written as `new Array(…)` or `Array(…)` and `construct(C, …)`
+/// as `new C(…)`.
+#[test]
+fn new_array_builds_an_array_of_its_arguments() {
+    let source = include_str!("typed_value_sources/new-array-elements.ts");
+    for (packed, called) in [(true, false), (false, false), (true, true), (false, true)] {
+        assert_eq!(
+            run(source, move |ast| {
+                assert_eq!(replace_array_constructs(ast, packed), 14);
+                if called {
+                    assert_eq!(call_array_without_new(ast), 9);
+                }
+            }),
+            [
+                "[1,2,3]",
+                r#"["a"]"#,
+                "[]",
+                r#"["a",1]"#,
+                "[[7]]",
+                "[null]",
+                "1",
+                "[true]",
+                "x,y,z:3:true",
+                r#"[1,"b"]"#,
+                r#"["b"]"#,
+                "[]",
+                "[]",
+                "RangeError:Invalid array length",
+                "RangeError:Invalid array length",
+                "RangeError:Invalid array length",
+            ]
+            .join("|"),
+            "packed: {packed}, called: {called}"
+        );
+    }
+}
+
+/// Node makes an array of three holes. An array here has none, so the
+/// construct throws where the program can catch it.
+#[test]
+fn constructing_an_array_of_holes_throws() {
+    let source = r#"
+        function newArray<T>(...items: T[]): T[] { return []; }
+        function construct(C: typeof Array, ...items: unknown[]): unknown[] { return []; }
+        function outcome(make: () => unknown[]): string {
+            try {
+                return String(make().length);
+            } catch (e) {
+                return e.name + ":" + e.message;
+            }
+        }
+        function main(): string {
+            const C = Array;
+            return outcome(() => newArray(3)) + "|" + outcome(() => construct(C, 3));
+        }
+    "#;
+    for called in [false, true] {
+        assert_eq!(
+            run(source, move |ast| {
+                assert_eq!(replace_array_constructs(ast, true), 2);
+                if called {
+                    assert_eq!(call_array_without_new(ast), 1);
+                }
+            }),
+            ["TypeError:`new Array(3)` makes an array of holes, which arrays cannot have"; 2]
+                .join("|"),
+            "called: {called}"
+        );
+    }
+}
+
+/// The expected values are Node's, but for `one(3)`: Node makes three holes.
+#[test]
+fn array_held_as_a_function_builds_an_array_of_its_arguments() {
+    let source = r#"
+        function outcome(make: () => unknown[]): string {
+            try {
+                return JSON.stringify(make());
+            } catch (e) {
+                return e.name + ":" + e.message;
+            }
+        }
+        function main(): string {
+            const loose: unknown = Array;
+            const make = loose as (...items: unknown[]) => unknown[];
+            const pair = loose as (a: unknown, b: unknown) => unknown[];
+            const one = loose as (a: unknown) => unknown[];
+            const mapper = loose as (value: string, index: number, all: string[]) => unknown[];
+            return [
+                outcome(() => make("a", "b")),
+                outcome(() => make()),
+                outcome(() => pair(1, 2)),
+                outcome(() => one("x")),
+                outcome(() => one([1])),
+                outcome(() => one(0)),
+                outcome(() => one(3)),
+                outcome(() => one(-1)),
+                outcome(() => ["x", "y"].map(mapper)),
+            ].join("|");
+        }
+    "#;
+    assert_eq!(
+        run(source, |_| {}),
+        [
+            r#"["a","b"]"#,
+            "[]",
+            "[1,2]",
+            r#"["x"]"#,
+            "[[1]]",
+            "[]",
+            "TypeError:`new Array(3)` makes an array of holes, which arrays cannot have",
+            "RangeError:Invalid array length",
+            r#"[["x",0,["x","y"]],["y",1,["x","y"]]]"#,
+        ]
+        .join("|")
+    );
+}
+
+/// A call through a value's own type binds the arguments to the host function
+/// of an overloaded member, whichever overload they match.
+#[test]
+fn a_live_call_of_object_assign_takes_every_source() {
+    let source = r#"
+        interface Assigner { assign(target: object, a: object, b: object): unknown; }
+        interface Held { assign: (target: object, source: object) => unknown; }
+        interface One { assign(target: object, a: object): unknown; }
+        function main(): string {
+            const all: Assigner = Object;
+            const one: One = Object;
+            const held: Held = Object;
+            const assign = held.assign;
+            return JSON.stringify(all.assign({ x: 1 }, { y: 2 }, { z: 3 }))
+                + JSON.stringify(one.assign({ x: 1 }, { y: 2 }))
+                + String(assign.length);
+        }
+    "#;
+    assert_eq!(run(source, |_| {}), r#"{"x":1,"y":2,"z":3}{"x":1,"y":2}2"#);
+}
+
+/// Runs `new Array(length).fill(value())` where `value` throws, and catches
+/// everything a program can: it returns `"caught"` once the array is built.
+fn run_huge_new_array(length: &str, config: RuntimeConfig) -> wasmtime::Result<Option<String>> {
+    let source = format!(
+        r#"
+        function newArray<T>(length: number): T[] {{ return []; }}
+        function value(): number {{ throw new Error("the array is built"); }}
+        function main(): string {{
+            try {{
+                return String(newArray<number>({length}).fill(value()).length);
+            }} catch (e) {{
+                return "caught";
+            }}
+        }}
+        "#
+    );
+    try_run(&source, config, |ast| {
+        assert_eq!(replace_new_arrays(ast), 1);
+    })
+}
+
+#[test]
+fn a_huge_new_array_ends_the_run_at_the_memory_cap() {
+    // The largest valid lengths, on both sides of what the engine can index.
+    for length in ["2 ** 28", "2 ** 31 - 1", "2 ** 31", "2 ** 32 - 1"] {
+        let error = run_huge_new_array(length, RuntimeConfig::default()).unwrap_err();
+        assert!(
+            submilli_engine::runtime::is_memory_exhausted(&error),
+            "{length}: {error:?}"
+        );
+    }
+}
+
+/// The fill value throws, so only building the array can spend this fuel.
+#[test]
+fn a_huge_new_array_pays_for_its_length() {
+    let run = |fuel| {
+        let config = RuntimeConfig {
+            fuel,
+            ..RuntimeConfig::default()
+        };
+        run_huge_new_array("1_000_000", config)
+    };
+    let error = run(5_000_000).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<wasmtime::Trap>(),
+        Some(&wasmtime::Trap::OutOfFuel),
+        "{error:?}"
+    );
+    assert_eq!(run(15_000_000).unwrap().as_deref(), Some("caught"));
 }
 
 #[test]
@@ -7180,6 +7954,169 @@ fn sub_2432_rest_tuple_union_and_intersection_at_equal_arity() {
     assert_eq!(output, "121|1|17|1");
 }
 
+/// The aliases stand for what [`tagged_type`] gives them.
+#[test]
+fn a_function_satisfies_an_intersection_with_optional_properties() {
+    let source = r#"
+        type Tagged = (x: number) => number;
+        type Labelled = (x: number) => number;
+        type Whole = { stand_in: 1 };
+        type Refined = { stand_in: 1 };
+        type Deep = { nested?: Nested };
+        type Nested = string | Nested[];
+        type Unread = Nested;
+        type Part = { tag?: 1 };
+
+        function isPart(x: Part | number): boolean { return typeof x !== "number"; }
+        function called(u: unknown): string {
+            try {
+                const t = (u as Record<string, Tagged>).d;
+                return t === undefined ? "none" : String(t(5));
+            } catch (e) { return "threw"; }
+        }
+        function calledLabelled(u: unknown): string {
+            try {
+                const t = (u as Record<string, Labelled>).d;
+                return t === undefined ? "none" : String(t(5));
+            } catch (e) { return "threw"; }
+        }
+        function whole<T>(u: unknown): string {
+            try { return typeof (u as Whole); } catch (e) { return "threw"; }
+        }
+        function refined<T>(u: unknown): string {
+            try { return typeof (u as Refined); } catch (e) { return "threw"; }
+        }
+        function deep<T>(u: unknown): string {
+            try { return typeof (u as Deep); } catch (e) { return "threw"; }
+        }
+        function unused<T>(): string { return "unused"; }
+        function main(): string {
+            // Has the module test `{ tag?: 1 }` itself, which rejects a function.
+            isPart({});
+            const double = (x: number): number => x * 2;
+            const good = Object.assign((x: number): number => x * 2, { tag: 1 });
+            const bad = Object.assign((x: number): number => x * 2, { tag: 2 });
+            const object = { tag: 1 };
+            return [
+                [double, good, bad, object].map((d: unknown) => called({ d })).join(),
+                [double, good, bad, object].map((d: unknown) => calledLabelled({ d })).join(),
+                [double, good, bad, object].map((d: unknown) => whole<Tagged>(d)).join(),
+                [double, good, bad, object].map((d: unknown) => whole<Labelled>(d)).join(),
+                [double, good, bad, object].map((d: unknown) => refined<unknown>(d)).join(),
+                [double, good, bad, object].map((d: unknown) => refined<string>(d)).join(),
+                [double, { nested: ["a"] }, { nested: 1 }].map((d: unknown) => deep<unknown>(d)).join(),
+                unused<Unread>(),
+            ].join(" | ");
+        }
+    "#;
+    let output = run(source, |ast| {
+        // A call's callee has the type of the function it calls.
+        let callees: Vec<_> = ast
+            .expr_ids()
+            .unwrap()
+            .filter_map(|id| match ast.try_expr(id).unwrap().kind {
+                TypedExprKind::CallClosure { callee, .. } => Some(callee),
+                _ => None,
+            })
+            .collect();
+        let mut representation_tests = Vec::new();
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if !callees.contains(&id) {
+                expr.ty = replace_tagged_types(&expr.ty);
+            }
+            match &mut expr.kind {
+                TypedExprKind::Cast {
+                    target_ty, check, ..
+                } => {
+                    // A front end may leave a recursive object type to its
+                    // representation test.
+                    if let Type::Alias { name, ty, .. } = &*target_ty
+                        && name == "Deep"
+                    {
+                        representation_tests.push(ty.lowered().clone());
+                    }
+                    *target_ty = replace_tagged_types(target_ty);
+                    if let Some(check) = check {
+                        **check = replace_tagged_types(check);
+                    }
+                }
+                TypedExprKind::GenericCall { type_args, .. } => {
+                    for arg in type_args {
+                        *arg = replace_tagged_types(arg);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for ty in representation_tests {
+            ast.runtime_type_tests
+                .insert(ty, submilli_engine::FieldNarrowingTest::Representation);
+        }
+    });
+    assert_eq!(
+        output,
+        "10,10,threw,threw | threw,10,threw,threw | \
+         function,function,threw,threw | threw,function,threw,threw | \
+         function,function,threw,object | threw,threw,threw,threw | \
+         function,object,threw | unused"
+    );
+}
+
+fn replace_tagged_types(ty: &Type) -> Type {
+    if let Type::Alias { name, ty: body, .. } = ty
+        && let Some(tagged) = tagged_type(name, body)
+    {
+        return tagged;
+    }
+    submilli_engine::type_size::map_children_infallible(ty, replace_tagged_types)
+}
+
+/// `Tagged` is its body `& { tag?: 1 }`, `Labelled` its body `& { tag: 1 }`,
+/// `Unread` is a function type `& { unread?: <its body> }`, a property nothing
+/// else names, `Whole` is `T`, `Refined` is `T & { tag?: 1 }`
+/// and `Deep` is `T &` its body.
+fn tagged_type(alias: &str, body: &Type) -> Option<Type> {
+    let type_param = || Type::TypeVar("T".into());
+    let one = Type::NumberLiteral(submilli_engine::types::LiteralF64(1.0));
+    let optional = submilli_engine::ObjectField::optional(one.clone());
+    let (base, name, field) = match alias {
+        "Tagged" => (body.clone(), "tag", optional),
+        "Labelled" => (
+            body.clone(),
+            "tag",
+            submilli_engine::ObjectField::required(one),
+        ),
+        "Unread" => {
+            let function = Type::Function {
+                generics: Default::default(),
+                params: Vec::new(),
+                optional: 0,
+                has_rest: false,
+                ret: Box::new(Type::Number),
+                predicate: None,
+            };
+            (
+                function,
+                "unread",
+                submilli_engine::ObjectField::optional(body.clone()),
+            )
+        }
+        "Whole" => return Some(type_param()),
+        "Deep" => return Some(Type::intersection(vec![type_param(), body.clone()])),
+        "Refined" => (type_param(), "tag", optional),
+        _ => return None,
+    };
+    Some(Type::intersection(vec![
+        base,
+        Type::Object {
+            fields: std::collections::BTreeMap::from([(name.to_string(), field)]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]))
+}
+
 #[test]
 fn sub_2436_closure_with_signature_optional_but_unmarked_param() {
     let source = r#"
@@ -7546,6 +8483,8 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         doc: None,
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -7599,6 +8538,8 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         doc: None,
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -8643,6 +9584,153 @@ fn private_names_are_members_of_their_class_alone() {
     );
 }
 
+/// Gives each static field spelled `pn_x` back its private name `#x`, with its
+/// global and every use of it, and turns each `isDefined(C.pn_x)` into the
+/// contract's test of whether the field is defined. Returns how many fields,
+/// uses and tests it changed.
+fn give_private_static_fields(ast: &mut TypedAst) -> (usize, usize, usize) {
+    let mut globals = std::collections::BTreeMap::new();
+    for decl in &mut ast.types {
+        let submilli_engine::TypedTypeDecl::Class(class) = decl else {
+            continue;
+        };
+        class.static_fields = std::mem::take(&mut class.static_fields)
+            .into_iter()
+            .map(|(name, mut field)| {
+                let Some(private) = restored_private_name(&name) else {
+                    return (name, field);
+                };
+                field.private_name = true;
+                globals.insert(
+                    submilli_engine::mangle::static_member(&class.mangled_name, &name),
+                    submilli_engine::mangle::static_member(&class.mangled_name, &private),
+                );
+                (private, field)
+            })
+            .collect();
+    }
+    for global in &mut ast.globals {
+        if let Some(private) = globals.get(&global.mangled_name) {
+            global.mangled_name = private.clone();
+        }
+    }
+    let (mut uses, mut tests) = (0, 0);
+    let mut rename = |mangled: &mut submilli_engine::MangledName| {
+        if let Some(private) = globals.get(mangled) {
+            *mangled = private.clone();
+            uses += 1;
+        }
+    };
+    for id in ast.stmt_ids().unwrap() {
+        if let TypedStmtKind::AssignGlobal { mangled, .. } = &mut ast.try_stmt_mut(id).unwrap().kind
+        {
+            rename(mangled);
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::GlobalRef { mangled, .. }
+        | TypedExprKind::PostfixUnary {
+            target: submilli_engine::PostfixTarget::Global { mangled, .. },
+            ..
+        } = &mut ast.try_expr_mut(id).unwrap().kind
+        {
+            rename(mangled);
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind else {
+            continue;
+        };
+        if mangled.as_str() != "main#isDefined" {
+            continue;
+        }
+        let TypedExprKind::GlobalRef { mangled, .. } = &ast.try_expr(args[0]).unwrap().kind else {
+            panic!("`isDefined` takes a static field");
+        };
+        let mangled = mangled.clone();
+        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::PrivateStaticDefined { mangled };
+        tests += 1;
+    }
+    (globals.len(), uses, tests)
+}
+
+#[test]
+fn a_private_static_field_is_undefined_until_its_initializer_runs() {
+    // Node's results for the same classes with `#s` and `#s in Counted`
+    // (tsc 6.0.3 `--strict`, target ES2022), but for `Counted.open`, a public
+    // static: JavaScript reads `undefined` there.
+    let source = r#"
+        function isDefined(field: unknown): boolean { return true; }
+        function countedMarker(): unknown { return 0; }
+        function attempt(run: () => number): string {
+            try { return String(run()); } catch (e) {
+                if (e instanceof TypeError) return "TypeError: " + e.message;
+                if (e instanceof ReferenceError) return "ReferenceError: " + e.message;
+                return "other";
+            }
+        }
+        let notes = 0;
+        function noted(value: number): number { notes += 1; return value; }
+        class First {
+            private static pn_s: number = 40;
+            static probe(): boolean { return isDefined(First.pn_s); }
+            static peek(): number { return First.pn_s; }
+        }
+        class Counted {
+            static read: string = attempt(() => Counted.peek());
+            static written: string = attempt(() => Counted.put());
+            static compound: string = attempt(() => Counted.add());
+            static postfix: string = attempt(() => Counted.bump());
+            static public: string = attempt(() => Counted.open);
+            static early: boolean = Counted.probe(countedMarker());
+            private static pn_s: number = 1;
+            static late: boolean = Counted.probe(countedMarker());
+            static other: boolean = Counted.probe({});
+            static unsetEarly: boolean = Counted.hasUnset();
+            private static pn_u: number | undefined = undefined;
+            static unsetLate: boolean = Counted.hasUnset();
+            static hasUnset(): boolean { return isDefined(Counted.pn_u); }
+            static open: number = 2;
+            static peek(): number { return Counted.pn_s; }
+            static put(): number { Counted.pn_s = noted(5); return Counted.pn_s; }
+            static add(): number { Counted.pn_s += 5; return Counted.pn_s; }
+            static bump(): number { return Counted.pn_s++; }
+            static probe(o: unknown): boolean { return o === countedMarker() && isDefined(Counted.pn_s); }
+        }
+        function main(): string {
+            return [
+                Counted.read, Counted.written, Counted.compound, Counted.postfix, Counted.public,
+                `${notes} ${Counted.early} ${Counted.late} ${Counted.other} ${First.probe()} ${First.peek()}`,
+                `${Counted.unsetEarly} ${Counted.unsetLate}`,
+                `${Counted.bump()} ${Counted.add()} ${Counted.put()} ${Counted.peek()}`,
+            ].join("\n");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            assert_eq!(give_private_static_fields(ast), (3, 14, 3));
+            assert_eq!(
+                class_value_markers(
+                    ast,
+                    &[(
+                        "countedMarker",
+                        submilli_engine::mangle::package_symbol("main", "Counted")
+                    )]
+                ),
+                3
+            );
+        }),
+        "TypeError: Cannot read private member #s from an object whose class did not declare it\n\
+         TypeError: Cannot write private member #s to an object whose class did not declare it\n\
+         TypeError: Cannot read private member #s from an object whose class did not declare it\n\
+         TypeError: Cannot read private member #s from an object whose class did not declare it\n\
+         ReferenceError: Cannot access 'Counted' before initialization\n\
+         1 false true false true 40\n\
+         false true\n\
+         1 7 5 5"
+    );
+}
+
 /// The engine front end, with [`give_private_names`] applied to each package
 /// it checks: the tree and the package's declaration.
 struct PrivateNamesFrontEnd;
@@ -9472,6 +10560,8 @@ impl submilli_engine::FrontEnd for StaticAccessorsFrontEnd {
                     accessor,
                     function,
                     visibility,
+                    inherited_from: None,
+                    reads_this: false,
                     doc: sig.doc,
                 });
             }
@@ -9838,6 +10928,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
             mangled_name: store_mangled.clone(),
             declaration_span: submilli_engine::Span::at(FileId(0)),
             kind: submilli_engine::TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields: std::collections::BTreeMap::new(),
                 narrowing_checks: std::collections::BTreeMap::new(),
@@ -9859,6 +10950,8 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                         },
                         function: get_fn.clone(),
                         visibility: submilli_engine::Visibility::Public,
+                        inherited_from: None,
+                        reads_this: false,
                         doc: submilli_engine::doc_comment::doc(
                             FileId(0),
                             "/** @capability store.read */",
@@ -9876,6 +10969,8 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                         },
                         function: set_fn.clone(),
                         visibility: submilli_engine::Visibility::Public,
+                        inherited_from: None,
+                        reads_this: false,
                         doc: submilli_engine::doc_comment::doc(
                             FileId(0),
                             "/** @capability store.write { target } */",
@@ -9908,6 +11003,8 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 predicate: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         );
@@ -9926,6 +11023,8 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 predicate: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         );
@@ -13966,6 +15065,335 @@ function main(): string {
     );
 }
 
+/// Every alias the source's types name, as a front end that keeps only the
+/// reference writes them.
+#[test]
+fn an_operation_reads_what_a_bare_alias_reference_refers_to() {
+    let source = include_str!("typed_value_sources/alias-receivers.ts");
+    let value = run(source, |ast| {
+        let referred = refer_to_aliases(ast);
+        assert!(referred > 60, "{referred} types referred to an alias");
+    });
+    assert_eq!(
+        value,
+        "1,1,2,20,3,y,7,seven,250,e,c,6,5,b,none\
+         |1,2,no,20,no,255,no,y,no,3,no\
+         |6,3,6,1/21/30,20,1,0,255\
+         |3,101,ab"
+    );
+}
+
+/// The arguments of an alias are references too, so an alias can be applied to
+/// itself without a cycle.
+#[test]
+fn an_operation_reads_through_an_alias_applied_to_itself() {
+    let source = r#"
+        type Nullable<T> = T | null;
+        type Add = (a: number, b: number) => number;
+        function add(): Nullable<Nullable<Add>> { return (a, b) => a + b; }
+        function bytes(): Nullable<Nullable<Uint8Array>> { return new Uint8Array([1, 2]); }
+        function text(): Nullable<Nullable<string>> { return "hey"; }
+        function main(): string {
+            return [String(add()?.(1, 2)), String(bytes()?.[1]), String(text()?.[1])].join();
+        }
+    "#;
+    let value = run(source, |ast| {
+        assert!(refer_to_aliases(ast) > 0);
+    });
+    assert_eq!(value, "3,2,e");
+}
+
+/// `for…in` tests its object for `null` and `undefined`, and a `typeof` test
+/// narrows its value: both give a value typed by the reference another type.
+#[test]
+fn a_guard_narrows_a_value_typed_by_a_bare_alias_reference() {
+    let source = include_str!("typed_value_sources/alias-narrowing.ts");
+    let value = run(source, |ast| {
+        let referred = refer_to_aliases(ast);
+        assert!(referred > 60, "{referred} types referred to an alias");
+    });
+    assert_eq!(
+        value,
+        "a1b2|abxy01c|s4|n8|od|AB|o1|f2|none|v3|null|14|TEXT\
+         |f1,AB,5,7,7,yes,5,2,1,9,n,0,1"
+    );
+}
+
+/// An interface can extend a class, an array, or an alias of either. The
+/// engine's own typechecker takes none of them as a base.
+#[test]
+fn an_interface_extends_a_class_or_an_alias_of_one() {
+    let source = r#"
+        interface Base { readonly size: number; get(key: string): number | undefined }
+        interface Extended extends Base { extra?: number }
+        interface Again extends Extended { more?: number }
+
+        function read(map: Extended): number {
+            return map.size + (map.extra ?? 0) + (map.get("a") ?? 0) - 1;
+        }
+        function readAgain(map: Again): number {
+            return read(map) + (map.more ?? 0);
+        }
+
+        function main(): string {
+            const map = new Map<string, number>();
+            map.set("a", 2);
+            return [read(map), readAgain(map)].join();
+        }
+    "#;
+    let map = Type::ClassRef {
+        package: submilli_engine::Package("submilli:prelude".into()),
+        name: "Map".into(),
+        mangled: submilli_engine::mangle::prelude("Map"),
+        args: vec![Type::String, Type::Number],
+    };
+    let readonly = Type::Readonly(Box::new(map.clone()));
+    let reference = Type::AliasRef {
+        package: submilli_engine::Package("submilli:prelude".into()),
+        name: "ReadonlyMap".into(),
+        mangled: submilli_engine::mangle::prelude("ReadonlyMap"),
+        args: vec![Type::String, Type::Number],
+    };
+    let alias = Type::alias_ty(
+        submilli_engine::Package("submilli:prelude".into()),
+        "ReadonlyMap",
+        submilli_engine::mangle::prelude("ReadonlyMap"),
+        vec![Type::String, Type::Number],
+        Box::new(readonly.clone()),
+    );
+    let array = Type::Array(Box::new(Type::Number));
+    for base in [map, readonly, alias, reference, array] {
+        let shown = format!("{base:?}");
+        let value = run(source, |ast| {
+            let extended = ast.types.iter_mut().find_map(|decl| match decl {
+                submilli_engine::TypedTypeDecl::Interface(iface)
+                    if iface.name.name == "Extended" =>
+                {
+                    Some(iface)
+                }
+                _ => None,
+            });
+            extended.unwrap().extends = vec![base];
+        });
+        assert_eq!(value, "2,2", "{shown}");
+    }
+}
+
+/// A package's tree holds the aliases of all its modules. Another module's
+/// alias of the same name must not type this one's value.
+#[test]
+fn an_operation_ignores_another_modules_alias_of_the_same_name() {
+    let source = "
+        type Row = number[];
+        function row(): Row { return [7]; }
+        function main(): number { return row()[0]!; }
+    ";
+    let value = run(source, |ast| {
+        let mut other = ast.types[0].clone();
+        let submilli_engine::TypedTypeDecl::Alias(alias) = &mut other else {
+            panic!("`Row` is an alias");
+        };
+        alias.name.span.file = FileId(1);
+        alias.ty = Type::String;
+        ast.types.push(other);
+        assert!(refer_to_aliases(ast) > 0);
+    });
+    assert_eq!(value, "7");
+}
+
+/// Two modules' aliases of one name, which the typed declarations don't tell
+/// apart: neither body is used for the other's value. The package compiles, but
+/// the element reads fail when they run, as SUB-2836 describes.
+#[test]
+fn a_package_whose_modules_name_different_aliases_alike_compiles() {
+    let package = compile_alias_references(&[
+        (
+            "lib",
+            r#"
+                import { other, read } from "./other";
+                type Row = number[];
+                function rows(): Row { return [1]; }
+                export function own(): number { return rows()[0]!; }
+                export function across(): number { return other(); }
+                export function reading(): number { return read(); }
+            "#,
+        ),
+        (
+            "other",
+            r#"
+                type Row = { [key: string]: number };
+                function row(): Row { return { a: 7 }; }
+                export function other(): number { return Object.keys(row()).length; }
+                export function read(): number { return row()["a"]!; }
+            "#,
+        ),
+    ]);
+    // An unknown body may hold a getter, so the element reads are reported.
+    assert_eq!(
+        effect_counts(&package),
+        std::collections::BTreeMap::from([("own", 1), ("across", 0), ("reading", 1)])
+    );
+}
+
+/// A front end that types values with bare alias references.
+struct AliasReferencesFrontEnd;
+
+impl submilli_engine::FrontEnd for AliasReferencesFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn submilli_engine::ParsedScript> {
+        submilli_engine::EngineFrontEnd.parse_script(source, file)
+    }
+
+    fn check_package(
+        &self,
+        request: &submilli_engine::PackageRequest<'_>,
+    ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+        let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+        assert!(refer_to_aliases(&mut checked.typed_ast) > 0);
+        Ok(checked)
+    }
+}
+
+/// The authority map reads a receiver's alias as what it refers to: a read of a
+/// record may run a getter, and a read of an array may not.
+#[test]
+fn authority_reads_what_a_bare_alias_reference_refers_to() {
+    let package = compile_alias_references(&[(
+        "lib",
+        r#"
+            export type Fields = { [key: string]: unknown };
+            export type Names = string[];
+            export function read(r: Fields): unknown { return r["x"]; }
+            export function readOptional(r: Fields | undefined): unknown { return r?.["x"]; }
+            export function write(r: Fields): void { r["x"] = 1; }
+            export function readArray(a: Names): string { return a[0]!; }
+            export function readArrayLength(a: Names | null): number { return a?.length ?? 0; }
+        "#,
+    )]);
+    assert_eq!(
+        effect_counts(&package),
+        std::collections::BTreeMap::from([
+            ("read", 1),
+            ("readArray", 0),
+            ("readArrayLength", 0),
+            ("readOptional", 1),
+            ("write", 1),
+        ])
+    );
+}
+
+fn compile_alias_references(modules: &[(&str, &str)]) -> submilli_engine::CompiledPackage {
+    let modules: Vec<_> = modules
+        .iter()
+        .map(
+            |(path, source)| submilli_engine::compile::PackageSourceModule {
+                path: submilli_engine::ModulePath::from(*path),
+                source,
+            },
+        )
+        .collect();
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let runtime = submilli_engine::runtime_declarations();
+    submilli_engine::compile::compile_package_request(
+        &AliasReferencesFrontEnd,
+        &submilli_engine::PackageRequest {
+            name: "@test/aliases",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &submilli_engine::compile::package_modules(&sources),
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: None,
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .unwrap()
+}
+
+/// How many effects each exported function of `package` may have.
+fn effect_counts(
+    package: &submilli_engine::CompiledPackage,
+) -> std::collections::BTreeMap<&str, usize> {
+    package
+        .authority_map
+        .routes
+        .iter()
+        .map(|route| {
+            let (_, name) = route.callable.rsplit_once('#').unwrap();
+            (name, route.effects.len())
+        })
+        .collect()
+}
+
+/// Replaces each alias written with its body by a bare reference to it in the
+/// types of values, bindings and signatures, and returns how many there were.
+fn refer_to_aliases(ast: &mut TypedAst) -> usize {
+    let mut referred = 0;
+    let mut refer = |ty: &mut Type| {
+        if let Some(reference) = bare_alias_reference(ty) {
+            *ty = reference;
+            referred += 1;
+        }
+    };
+    for function in &mut ast.functions {
+        refer(&mut function.return_type);
+        for param in &mut function.params {
+            refer(&mut param.ty);
+        }
+    }
+    for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        refer(&mut expr.ty);
+        if let TypedExprKind::OptionalChain { parts, .. } = &mut expr.kind {
+            for part in parts {
+                let mut ty = part.result_ty().clone();
+                refer(&mut ty);
+                part.set_result_ty(ty);
+            }
+        }
+    }
+    for id in ast.stmt_ids().unwrap().collect::<Vec<_>>() {
+        if let TypedStmtKind::Const { ty, .. }
+        | TypedStmtKind::Let { ty, .. }
+        | TypedStmtKind::AssignLocal { target_ty: ty, .. } =
+            &mut ast.try_stmt_mut(id).unwrap().kind
+        {
+            refer(ty);
+        }
+    }
+    referred
+}
+
+fn bare_alias_reference(ty: &Type) -> Option<Type> {
+    match ty {
+        Type::Alias {
+            mangled,
+            package,
+            name,
+            args,
+            ..
+        } => Some(Type::AliasRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: args.clone(),
+        }),
+        Type::Union(members) if members.iter().any(|m| bare_alias_reference(m).is_some()) => {
+            Some(Type::union(
+                members
+                    .iter()
+                    .map(|member| bare_alias_reference(member).unwrap_or_else(|| member.clone()))
+                    .collect(),
+            ))
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn checked_cast_of_regex_match_to_interface_without_groups_loads_and_runs() {
     // SUB-2466: an interface narrowing test carrying `RegExpMatch` without a
@@ -15617,4 +17045,979 @@ fn object_assign_named_property_onto_array_reports_a_typecheck_error() {
         "{:?}",
         err.diagnostics
     );
+}
+
+/// Rewrites every `Object.assign` call as a front end that picks TypeScript's
+/// fixed-arity overloads emits it: the sources as separate arguments, not
+/// packed into the rest array. `chained` makes each one an optional chain.
+fn unpack_object_assign_calls(ast: &mut TypedAst, chained: bool) -> usize {
+    let mut unpacked = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::GenericMethodCall {
+            receiver,
+            iface,
+            member,
+            type_args,
+            args,
+            type_predicate,
+            private_name,
+            ..
+        } = expr.kind
+        else {
+            continue;
+        };
+        if iface != submilli_engine::mangle::prelude("ObjectConstructor")
+            || !member.key().is_named("assign")
+        {
+            continue;
+        }
+        let key = (expr.span.file.0, expr.span.start, expr.span.end);
+        assert!(ast.rest_packed_calls.remove(&key));
+        let TypedExprKind::ArrayLiteral { elements, .. } =
+            ast.try_expr(args[1].expr).unwrap().kind.clone()
+        else {
+            panic!("expected the packed rest array");
+        };
+        let mut args = vec![args[0].expr];
+        args.extend(elements.iter().map(TypedArrayElement::expr_id));
+        ast.try_expr_mut(id).unwrap().kind = if chained {
+            TypedExprKind::OptionalChain {
+                base: receiver,
+                parts: vec![submilli_engine::TypedChainPart::MethodCall {
+                    iface,
+                    member,
+                    type_args,
+                    args,
+                    optional: false,
+                    result_ty: expr.ty,
+                    span: expr.span,
+                }],
+            }
+        } else {
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                type_predicate,
+                private_name,
+            }
+        };
+        unpacked += 1;
+    }
+    unpacked
+}
+
+/// SUB-2694: a call of a fixed-arity `Object.assign` overload, or of
+/// `Array.from` without `mapFn`, adapts its arguments to the host ABI.
+#[test]
+fn overloaded_object_assign_and_array_from_adapt_to_host_abi() {
+    let assign_source = r#"
+        function main(): string {
+            const o1: { a: number } = { a: 1 };
+            const r1 = Object.assign(o1);
+            const o2: { a: number } = { a: 1 };
+            const r2 = Object.assign(o2, { b: 2 });
+            const o3: { a: number } = { a: 1 };
+            const r3 = Object.assign(o3, { b: 2 }, { c: 3 });
+            const o5: { a: number } = { a: 1 };
+            const r5 = Object.assign(o5, { b: 2 }, { c: 3 }, { d: 4 }, { e: 5 });
+            const arr: number[] = [1, 2];
+            Object.assign(arr, [9]);
+            return [r1.a, r2.b, r3.c, r5.e, arr[0], arr[1]].join("|");
+        }
+    "#;
+    let expected = "1|2|3|5|9|2";
+    assert_eq!(run(assign_source, |_| {}), expected);
+    for chained in [false, true] {
+        assert_eq!(
+            run(assign_source, move |ast| assert_eq!(
+                unpack_object_assign_calls(ast, chained),
+                5
+            )),
+            expected
+        );
+    }
+
+    let from_source = r#"
+        function main(): string {
+            return Array.from(new Set<string>(["x", "y"])).join(",");
+        }
+    "#;
+    assert_eq!(
+        run(from_source, |ast| {
+            let mut stripped = 0;
+            for id in ast.expr_ids().unwrap() {
+                let undefined =
+                    |ast: &TypedAst, id| ast.try_expr(id).unwrap().ty == Type::Undefined;
+                let kind = ast.try_expr(id).unwrap().kind.clone();
+                let omits = |iface: &submilli_engine::MangledName,
+                             member: &submilli_engine::Member| {
+                    *iface == submilli_engine::mangle::prelude("ArrayConstructor")
+                        && member.key().is_named("from")
+                };
+                match kind {
+                    TypedExprKind::GenericMethodCall {
+                        iface,
+                        member,
+                        args,
+                        ..
+                    } if omits(&iface, &member) && undefined(ast, args[1].expr) => {
+                        let TypedExprKind::GenericMethodCall { args, .. } =
+                            &mut ast.try_expr_mut(id).unwrap().kind
+                        else {
+                            unreachable!()
+                        };
+                        args.pop();
+                        stripped += 1;
+                    }
+                    TypedExprKind::MethodCall {
+                        iface,
+                        member,
+                        args,
+                        ..
+                    } if omits(&iface, &member) && undefined(ast, args[1]) => {
+                        let TypedExprKind::MethodCall { args, .. } =
+                            &mut ast.try_expr_mut(id).unwrap().kind
+                        else {
+                            unreachable!()
+                        };
+                        args.pop();
+                        stripped += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(stripped, 1);
+        }),
+        "x,y"
+    );
+
+    // Omitting a trailing `OmittedNumber` default (`Array#lastIndexOf` defaults
+    // to `Infinity` when omitted vs `0` when passed `undefined`) must emit the
+    // omitted value, and omitting a required non-defaulted parameter must fail
+    // codegen cleanly rather than fabricating `undefined`.
+    let omitted_default_source = r#"
+        function main(): string {
+            const xs: number[] = [1, 2, 1];
+            return String(xs.lastIndexOf(1));
+        }
+    "#;
+    assert_eq!(
+        run(omitted_default_source, |ast| {
+            let mut stripped = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr(id).unwrap().clone();
+                if let TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    type_args,
+                    mut args,
+                    return_cast,
+                    type_predicate,
+                    private_name,
+                } = expr.kind
+                    && iface == submilli_engine::mangle::prelude("Array")
+                    && member.key().is_named("lastIndexOf")
+                    && args.len() == 2
+                {
+                    args.pop();
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::GenericMethodCall {
+                        receiver,
+                        iface,
+                        member,
+                        type_args,
+                        args,
+                        return_cast,
+                        type_predicate,
+                        private_name,
+                    };
+                    stripped += 1;
+                }
+            }
+            assert_eq!(stripped, 1);
+        }),
+        "2"
+    );
+
+    let missing_required_source = r#"
+        function main(): string {
+            return String(Object.hasOwn({ a: 1 }, "a"));
+        }
+    "#;
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(missing_required_source, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let mut stripped = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap().clone();
+            if let TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member,
+                type_args,
+                mut args,
+                return_cast,
+                type_predicate,
+                private_name,
+            } = expr.kind
+                && iface == submilli_engine::mangle::prelude("ObjectConstructor")
+                && member.key().is_named("hasOwn")
+                && args.len() == 2
+            {
+                args.pop();
+                ast.try_expr_mut(id).unwrap().kind = TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    type_args,
+                    args,
+                    return_cast,
+                    type_predicate,
+                    private_name,
+                };
+                stripped += 1;
+            }
+        }
+        assert_eq!(stripped, 1);
+        let ast =
+            submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0)).unwrap();
+        let (prelude, host, internal) =
+            submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+        let dependencies: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+        let err = submilli_engine::codegen::codegen_with_type_info(
+            missing_required_source,
+            "missing-required.ts",
+            FileId(0),
+            &ast,
+            &dependencies,
+        )
+        .expect_err("omitting a required host parameter must fail codegen, not emit a trap");
+        assert!(
+            err.to_string().contains("call ABI argument count mismatch"),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // Omitting a trailing `OmittedString` default (`String()` defaults to `""`
+    // when omitted vs `"undefined"` when passed explicit `undefined`) must emit
+    // the empty string, not `"undefined"`.
+    let omitted_string_source = r#"
+        function main(): string {
+            return "[" + String() + "]";
+        }
+    "#;
+    assert_eq!(
+        run(omitted_string_source, |ast| {
+            let mut stripped = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr(id).unwrap().clone();
+                if let TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    type_args,
+                    mut args,
+                    return_cast,
+                    type_predicate,
+                    private_name,
+                } = expr.kind
+                    && iface == submilli_engine::mangle::prelude("StringConstructor")
+                    && member.is_call_signature()
+                    && args.len() == 1
+                {
+                    args.pop();
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::GenericMethodCall {
+                        receiver,
+                        iface,
+                        member,
+                        type_args,
+                        args,
+                        return_cast,
+                        type_predicate,
+                        private_name,
+                    };
+                    stripped += 1;
+                }
+            }
+            assert_eq!(stripped, 1);
+        }),
+        "[]"
+    );
+}
+
+/// Types an optional chain's `filter`, `find` or `findLast` call by its
+/// callback's type predicate, as TypeScript's predicate overloads do.
+fn narrow_chained_predicate_call(ast: &mut TypedAst) {
+    let mut narrowed = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::OptionalChain { base, mut parts } = expr.kind else {
+            continue;
+        };
+        let Some(submilli_engine::TypedChainPart::MethodCall {
+            member,
+            args,
+            result_ty,
+            ..
+        }) = parts.last_mut()
+        else {
+            continue;
+        };
+        let guard = ast.try_expr(args[0]).unwrap().ty.clone();
+        let Type::Function {
+            predicate: Some(predicate),
+            ..
+        } = guard.peel()
+        else {
+            panic!("expected a type guard");
+        };
+        let asserted = predicate.asserted_type.clone();
+        *result_ty = if member.key().is_named("filter") {
+            Type::Array(Box::new(asserted))
+        } else {
+            Type::union(vec![asserted, Type::Undefined])
+        };
+        let ty = Type::union(vec![result_ty.clone(), Type::Undefined]);
+        let node = ast.try_expr_mut(id).unwrap();
+        node.kind = TypedExprKind::OptionalChain { base, parts };
+        node.ty = ty;
+        narrowed += 1;
+    }
+    assert_eq!(narrowed, 1);
+}
+
+/// SUB-2694: an `Array#filter`, `#find` or `#findLast` call typed by a type
+/// predicate that lies must trap, also where the front end puts no cast around
+/// the call: on an optional chain, or as a bare method call.
+#[test]
+fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls() {
+    let make_guard_lie = |ast: &mut TypedAst| {
+        let mut rewritten = 0usize;
+        let bodies: Vec<_> = ast
+            .functions
+            .iter()
+            .filter(|func| func.name.name.starts_with("lie"))
+            .map(|func| func.body)
+            .collect();
+        for body_id in bodies {
+            let body = ast.try_stmt(body_id).unwrap().clone();
+            let TypedStmtKind::Block(stmts) = body.kind else {
+                continue;
+            };
+            for stmt_id in stmts {
+                if let TypedStmtKind::Return(Some(ret_expr)) = ast.try_stmt(stmt_id).unwrap().kind {
+                    ast.try_expr_mut(ret_expr).unwrap().kind = TypedExprKind::Boolean(true);
+                    rewritten += 1;
+                }
+            }
+        }
+        assert_eq!(rewritten, 1);
+    };
+
+    let assert_traps = |label: &str, source: &str, prepare: fn(&mut TypedAst)| {
+        let source = source.to_owned();
+        let Err(err) = std::thread::Builder::new()
+            .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+            .spawn(move || {
+                let (mut ast, diagnostics) =
+                    submilli_engine::compile::typecheck_to_typed_ast(&source, FileId(0));
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                make_guard_lie(&mut ast);
+                prepare(&mut ast);
+                let ast =
+                    submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                        .unwrap();
+                let (prelude, host, internal) =
+                    submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+                let dependencies: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    &source,
+                    "lying-guard.ts",
+                    FileId(0),
+                    &ast,
+                    &dependencies,
+                )
+                .unwrap();
+                let compiled = submilli_engine::CompiledScript {
+                    wasm: generated.wasm,
+                    type_info: generated.type_info,
+                    warnings: vec![],
+                    timings: Default::default(),
+                };
+                pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+        else {
+            panic!("{label}: lying predicate must trap at runtime");
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("expected") || msg.contains("TypeError") || msg.contains("cast"),
+            "{label}: unexpected runtime error: {msg}"
+        );
+        if label == "box_filter" {
+            assert!(
+                !msg.contains("expected unknown"),
+                "{label}: error should name narrowed type, not unknown: {msg}"
+            );
+        }
+    };
+
+    for (label, call) in [
+        (
+            "opt_filter",
+            "const ys = getArr()?.filter(lie); return String(ys?.length);",
+        ),
+        (
+            "opt_find",
+            "const y = getArr()?.find(lie); return String(y);",
+        ),
+        (
+            "opt_findLast",
+            "const z = getArr()?.findLast(lie); return String(z);",
+        ),
+        (
+            "box_filter",
+            "const ws = getBox()?.xs.filter(lie); return String(ws?.length);",
+        ),
+    ] {
+        let src = format!(
+            r#"
+            function lie(x: unknown): x is string {{ return typeof x === "string"; }}
+            function getArr(): (string | number)[] | undefined {{ return [1, 2]; }}
+            function getBox(): {{ xs: (string | number)[] }} | undefined {{ return {{ xs: [1, 2] }}; }}
+            function main(): string {{
+                {call}
+            }}
+            "#
+        );
+        assert_traps(label, &src, narrow_chained_predicate_call);
+    }
+
+    // Variadic tuple receiver `[string[], ...string[]]` (as an alternate front
+    // end emits) has element union `string[] | string`, so narrowing to
+    // `string[][]` must validate elements (rather than confusing `...string[]`'s
+    // array type with an element of type `string[]`).
+    let variadic_tuple_src = r#"
+        function lieArr(x: unknown): x is string[] { return false; }
+        function getTuple(): (string[] | string)[] | undefined { return [["ok"], "not-an-array"]; }
+        function main(): string {
+            const ys = getTuple()?.filter(lieArr);
+            return String(ys?.length);
+        }
+    "#;
+    assert_traps("variadic_tuple_opt_filter", variadic_tuple_src, |ast| {
+        narrow_chained_predicate_call(ast);
+        let variadic_tuple = Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::Array(Box::new(Type::String))],
+            optional: 0,
+            variadic: Some(submilli_engine::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::String))),
+            }),
+        });
+        let variadic_opt = Type::union(vec![variadic_tuple, Type::Undefined]);
+        let mut rewritten = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if matches!(
+                &expr.kind,
+                TypedExprKind::Call { mangled, .. } if mangled.as_str() == "main#getTuple"
+            ) {
+                expr.ty = variadic_opt.clone();
+                rewritten += 1;
+            }
+        }
+        assert_eq!(rewritten, 1);
+    });
+
+    // Plain non-predicate `filter` over a variadic tuple `[Box, ...Box[]]`
+    // computes element union `Box` (not `Box | Box[]`), so it compiles cleanly
+    // without spuriously forcing a predicate return check.
+    let plain_variadic_src = r#"
+        type Box = { unusedField: number };
+        function main(): string {
+            const xs: Box[] = [{ unusedField: 1 }, { unusedField: 2 }];
+            const ys: Box[] = xs.filter(() => true);
+            return String(ys.length);
+        }
+    "#;
+    assert_eq!(
+        run(plain_variadic_src, |ast| {
+            let mut box_ty = None;
+            for id in ast.expr_ids().unwrap() {
+                if let Type::Array(elem) = &ast.try_expr(id).unwrap().ty
+                    && matches!(elem.peel(), Type::Object { fields, .. } if fields.contains_key("unusedField"))
+                {
+                    box_ty = Some((**elem).clone());
+                    break;
+                }
+            }
+            let box_ty = box_ty.expect("Box element type");
+            let variadic_tuple = Type::Tuple(submilli_engine::TupleType {
+                elements: vec![box_ty.clone()],
+                optional: 0,
+                variadic: Some(submilli_engine::Variadic {
+                    at: 1,
+                    ty: Box::new(Type::Array(Box::new(box_ty))),
+                }),
+            });
+            let mut rewritten = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                if let TypedExprKind::MethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                }
+                | TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                } = &ast.try_expr(id).unwrap().kind
+                    && *iface == submilli_engine::mangle::prelude("Array")
+                    && member.key().is_named("filter")
+                {
+                    let receiver = *receiver;
+                    ast.try_expr_mut(receiver).unwrap().ty = variadic_tuple.clone();
+                    rewritten += 1;
+                }
+            }
+            assert_eq!(rewritten, 1);
+        }),
+        "2"
+    );
+
+    // Optional-chain predicate narrowing to recursive aliases and objects with
+    // template-literal fields must still prepare field names, accessor signatures,
+    // and recursive validators in codegen analysis/discovery.
+    let recursive_node_src = r#"
+        type Node = { next?: Node; tag: `n_${string}` };
+        function lieNode(x: unknown): x is Node { return false; }
+        function getArr(): (string | Node)[] | undefined { return ["not-a-node"]; }
+        function main(): string {
+            const ns = getArr()?.filter(lieNode);
+            return String(ns?.length);
+        }
+    "#;
+    assert_traps(
+        "opt_filter_recursive_node",
+        recursive_node_src,
+        narrow_chained_predicate_call,
+    );
+
+    let tagged_decoy_src = r#"
+        type Tagged = { value: number; tag: `a${string}` };
+        function lieTagged(x: unknown): x is Tagged { return false; }
+        function getArr(): (string | Tagged)[] | undefined { return ["not-tagged"]; }
+        function main(): string {
+            const decoy = { "get value": 1 };
+            const ys = getArr()?.filter(lieTagged);
+            return String(decoy["get value"]) + ":" + String(ys?.length);
+        }
+    "#;
+    assert_traps(
+        "opt_filter_tagged_decoy",
+        tagged_decoy_src,
+        narrow_chained_predicate_call,
+    );
+
+    // Enum target must validate enum member values via `record_runtime_type_test`,
+    // not merely check that the value is a string.
+    let enum_src = r#"
+        enum Color { Red = "r", Blue = "b" }
+        function lieColor(x: unknown): x is Color { return x === Color.Red || x === Color.Blue; }
+        function main(): string {
+            const xs: (Color | string)[] = ["not-a-color"];
+            const cs = xs.filter(lieColor);
+            return String(cs.length);
+        }
+    "#;
+    assert_traps("enum_filter", enum_src, |_| {});
+
+    // Alternate front end emitting an unwrapped `GenericMethodCall` for `filter`
+    // (without Submilli's outer `TypedExprKind::Cast`), including object and
+    // recursive-alias targets whose shapes have no `TypedExprKind::Cast` entry.
+    let unwrap_array_predicate = |ast: &mut TypedAst| {
+        let mut unwrapped = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap().clone();
+            if let TypedExprKind::Cast {
+                value, target_ty, ..
+            } = expr.kind
+            {
+                let inner = ast.try_expr(value).unwrap().clone();
+                if matches!(
+                    &inner.kind,
+                    TypedExprKind::MethodCall { iface, member, .. }
+                    | TypedExprKind::GenericMethodCall { iface, member, .. }
+                        if *iface == submilli_engine::mangle::prelude("Array")
+                            && matches!(
+                                member.key(),
+                                submilli_engine::MemberKey::Named("filter" | "find" | "findLast")
+                            )
+                ) {
+                    let node = ast.try_expr_mut(id).unwrap();
+                    node.kind = inner.kind;
+                    node.ty = target_ty;
+                    unwrapped += 1;
+                }
+            }
+        }
+        assert_eq!(unwrapped, 1);
+    };
+
+    let unwrapped_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const xs: (string | number)[] = [1, 2];
+            const ys = xs.filter(lie);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps("unwrapped_filter", unwrapped_src, unwrap_array_predicate);
+
+    let unwrapped_find_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const xs: (string | number)[] = [1, 2];
+            const y = xs.find(lie);
+            return String(y);
+        }
+    "#;
+    assert_traps("unwrapped_find", unwrapped_find_src, unwrap_array_predicate);
+
+    let unwrapped_find_last_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const xs: (string | number)[] = [1, 2];
+            const z = xs.findLast(lie);
+            return String(z);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_find_last",
+        unwrapped_find_last_src,
+        unwrap_array_predicate,
+    );
+
+    let unwrapped_wide_receiver_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const box: { xs: (string | number)[] } = { xs: [1, 2] };
+            const ys = box.xs.filter(lie);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_wide_receiver_filter",
+        unwrapped_wide_receiver_src,
+        unwrap_array_predicate,
+    );
+
+    let unwrapped_obj_src = r#"
+        type GuardOnly = { onlyInGuard: number };
+        function lieObj(x: unknown): x is GuardOnly { return false; }
+        function main(): string {
+            const xs: (string | GuardOnly)[] = ["nope"];
+            const ys = xs.filter(lieObj);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_filter_object",
+        unwrapped_obj_src,
+        unwrap_array_predicate,
+    );
+
+    let unwrapped_recursive_src = r#"
+        type Node = { next?: Node; val: number };
+        function lieRec(x: unknown): x is Node { return false; }
+        function main(): string {
+            const xs: (string | Node)[] = ["nope"];
+            const ys = xs.filter(lieRec);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_filter_recursive",
+        unwrapped_recursive_src,
+        unwrap_array_predicate,
+    );
+}
+
+/// Replaces each `utc(Number, ...fields)` marker call with the call a front end
+/// writes for `Date.UTC(...fields)`, and each other `Number` value with `Date`.
+fn replace_date_utc_calls(ast: &mut TypedAst) -> usize {
+    let prelude = submilli_engine::mangle::prelude;
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        match expr.kind {
+            TypedExprKind::GlobalRef { mangled, mut name } if mangled == prelude("Number") => {
+                name.name = "Date".into();
+                let expr = ast.try_expr_mut(id).unwrap();
+                expr.kind = TypedExprKind::GlobalRef {
+                    mangled: prelude("Date"),
+                    name,
+                };
+                expr.ty = Type::prelude_interface("DateConstructor", Vec::new());
+            }
+            TypedExprKind::Call { mangled, args, .. } if mangled.as_str() == "main#utc" => {
+                let TypedExprKind::ArrayLiteral { elements, .. } =
+                    ast.try_expr(args[1]).unwrap().kind.clone()
+                else {
+                    panic!("expected the packed rest array");
+                };
+                let span = expr.span;
+                assert!(
+                    ast.rest_packed_calls
+                        .remove(&(span.file.0, span.start, span.end))
+                );
+                ast.try_expr_mut(id).unwrap().kind = TypedExprKind::MethodCall {
+                    receiver: args[0],
+                    iface: prelude("DateConstructor"),
+                    member: submilli_engine::Member::Named(Ident {
+                        name: "UTC".into(),
+                        span,
+                    }),
+                    args: elements.iter().map(TypedArrayElement::expr_id).collect(),
+                    type_predicate: None,
+                    private_name: None,
+                };
+                replaced += 1;
+            }
+            _ => {}
+        }
+    }
+    replaced
+}
+
+/// The expected values are Node's for the same program.
+#[test]
+fn date_utc_gives_the_milliseconds_from_the_epoch() {
+    // The engine front end rejects `Date`, so `Number` stands for it.
+    let source = include_str!("typed_value_sources/date-utc.ts")
+        .replace("Date.UTC(", "utc(Number, ")
+        .replace("Date", "Number");
+    let source = format!(
+        "function utc(date: unknown, ...fields: (number | undefined)[]): number {{ return 0; }}
+         {source}"
+    );
+    assert_eq!(
+        run(&source, |ast| assert_eq!(replace_date_utc_calls(ast), 38)),
+        [
+            "1705321800000,1709251199999",
+            "1704067200000,1719792000000,0,-86400000",
+            "-2208988800000,915148800000,915148800000,-2208988800000",
+            "-59011459200000,-62198755200000",
+            "1735689600000,1703980800000,1703980800000",
+            "1677628800000,1704068971500",
+            "1706749261001",
+            "8640000000000000,NaN",
+            "-8640000000000000,NaN",
+            "0,-12681705600000",
+            "NaN,NaN,NaN",
+            "45184694400000,NaN",
+            "31859740800000,NaN",
+            "Infinity",
+            "NaN,NaN,NaN",
+            "NaN,NaN",
+            "1704153600000",
+            "year,month,date",
+            "function:function Date() { [native code] }:true",
+            "7,1706745600000,NaN",
+        ]
+        .join("|")
+    );
+}
+
+/// SUB-2690: a front end may write the `undefined` a read found no value for
+/// as the initializer of a maybe-missing local, and list it in
+/// `widened_missing_reads`. The local is then missing, so a use at `T` throws
+/// where a check takes `undefined`. An initializer it doesn't list is a value
+/// that is there, even an `undefined` one.
+#[test]
+fn a_written_missing_value_leaves_its_local_missing() {
+    // The engine's front end can't write the initializer, so each `vs[i]`
+    // stands for it.
+    let source = r#"
+        function use<T extends string | undefined>(vs: T[], i: number): T {
+            const held = vs[i];
+            return held;
+        }
+        function copy<T extends string | undefined>(vs: T[], i: number): T {
+            const held = vs[i];
+            const other = held;
+            return other;
+        }
+        function check<T extends string>(vs: T[], i: number): string {
+            const held = vs[i];
+            return held === undefined ? "missing" : held;
+        }
+        function outcome(read: () => string | undefined): string {
+            try {
+                return String(read());
+            } catch (e) {
+                return e.name;
+            }
+        }
+        function main(): string {
+            return [
+                outcome(() => use<string | undefined>(["a"], 0)),
+                outcome(() => copy<string | undefined>(["a"], 0)),
+                check(["a"], 0),
+            ].join("|");
+        }
+    "#;
+    let write_undefined = |ast: &mut TypedAst, listed: bool| {
+        let mut count = 0;
+        for stmt in ast.stmt_ids().unwrap() {
+            let TypedStmtKind::Const { name, value, .. } = ast.try_stmt(stmt).unwrap().kind.clone()
+            else {
+                continue;
+            };
+            if name.name != "held" {
+                continue;
+            }
+            assert!(ast.maybe_missing_locals.contains_key(&name.span));
+            let expr = ast.try_expr_mut(value).unwrap();
+            assert!(matches!(expr.kind, TypedExprKind::IndexAccess { .. }));
+            expr.kind = TypedExprKind::Undefined;
+            expr.ty = Type::Undefined;
+            if listed {
+                ast.widened_missing_reads.insert(value, Type::Undefined);
+                assert_eq!(ast.written_type(value).unwrap(), &Type::Undefined);
+            } else {
+                ast.widened_missing_reads.remove(&value);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 3);
+    };
+    assert_eq!(run(source, |_| {}), "a|a|a");
+    assert_eq!(
+        run(source, move |ast| write_undefined(ast, true)),
+        "MissingValueError|MissingValueError|missing"
+    );
+    assert_eq!(
+        run(source, move |ast| write_undefined(ast, false)),
+        "undefined|undefined|missing"
+    );
+}
+
+/// Give each `const` named `held…` the name of a front end's temporary, and
+/// every read of it, plain or narrowed. Returns how many it renamed.
+fn hold_in_temporaries(ast: &mut TypedAst) -> usize {
+    fn hidden(name: &str) -> Option<String> {
+        name.strip_prefix("held")
+            .map(|rest| format!("#chain_{rest}"))
+    }
+    fn rename_root(path: &mut submilli_front_end::narrowing::ReferencePath) {
+        if let submilli_front_end::narrowing::BindingId::Local { name, .. } = &mut path.root
+            && let Some(renamed) = hidden(name)
+        {
+            *name = renamed;
+        }
+    }
+    let mut renamed = 0;
+    for id in ast.stmt_ids().unwrap() {
+        match &mut ast.try_stmt_mut(id).unwrap().kind {
+            TypedStmtKind::Const { name, .. } => {
+                if let Some(temporary) = hidden(&name.name) {
+                    name.name = temporary;
+                    renamed += 1;
+                }
+            }
+            TypedStmtKind::NarrowRegion { path, .. } => rename_root(path),
+            _ => {}
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        match &mut ast.try_expr_mut(id).unwrap().kind {
+            TypedExprKind::LocalRef { ident, .. } => {
+                if let Some(temporary) = hidden(&ident.name) {
+                    ident.name = temporary;
+                }
+            }
+            TypedExprKind::LocalNarrowRef { path, .. } | TypedExprKind::Narrowed { path, .. } => {
+                rename_root(path);
+            }
+            _ => {}
+        }
+    }
+    renamed
+}
+
+/// ts-rust reads `b.maybe?.[4]` through a temporary, so a getter runs once. The
+/// error of a read that finds no value names what the temporary holds.
+#[test]
+fn an_index_read_names_the_value_a_temporary_holds() {
+    let source = r#"
+        interface Box { maybe?: number[]; inner: { maybe?: number[] }; }
+        function outcome(read: () => string): string {
+            try { return read(); } catch (e) { return e instanceof Error ? e.message : "?"; }
+        }
+        function member(b: Box): string {
+            const held0 = b.maybe;
+            return held0 === undefined ? "u" : held0[4].toFixed(0);
+        }
+        function nested(b: Box): string {
+            const held1 = b.inner;
+            return held1.maybe === undefined ? "u" : held1.maybe[4].toFixed(0);
+        }
+        function twice(b: Box): string {
+            const held2 = b.inner;
+            const held3 = held2.maybe;
+            return held3 === undefined ? "u" : held3[4].toFixed(0);
+        }
+        function called(b: Box): string {
+            const held4 = [b.inner][0].maybe;
+            return held4 === undefined ? "u" : held4[4].toFixed(0);
+        }
+        function shared(b: Box): string {
+            const held5 = b.maybe;
+            return held5 === undefined ? "u" : held5[4].toFixed(0);
+        }
+        function sharedToo(b: Box): string {
+            const held5 = b.inner.maybe;
+            return held5 === undefined ? "u" : held5[4].toFixed(0);
+        }
+        function main(): string {
+            const b: Box = { maybe: [1], inner: { maybe: [1] } };
+            return [member, nested, twice, called, shared, sharedToo]
+                .map((read) => outcome(() => read(b)))
+                .join("\n");
+        }
+    "#;
+    let named = |name: &str| {
+        format!(
+            "index 4 is out of range for `{name}` (length 1); \
+             use `{name}[4] ?? …` or `{name}.at(4)`"
+        )
+    };
+    let output = run(source, |ast| assert_eq!(hold_in_temporaries(ast), 7));
+    let messages: Vec<&str> = output.lines().collect();
+    assert_eq!(messages.len(), 6, "{output}");
+    assert_eq!(messages[0], named("b.maybe"));
+    assert_eq!(messages[1], named("b.inner.maybe"));
+    assert_eq!(messages[2], named("b.inner.maybe"));
+    // No source name says what these hold: an element of a literal, and two
+    // temporaries of one name.
+    for message in &messages[3..] {
+        assert!(
+            message.starts_with("index 4 is out of range") && !message.contains('#'),
+            "{message}"
+        );
+        assert!(!message.contains(" for "), "{message}");
+    }
 }

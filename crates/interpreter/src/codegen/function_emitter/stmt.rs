@@ -358,8 +358,7 @@ pub fn emit_statement(
                 if !super::expr::reads_maybe_missing_local(emitter, ctx, *source)? {
                     let shadow_val = ctx.symbols.value_type(&cast_info.to_ty)?;
                     let shadow = emitter.add_anonymous_local(shadow_val)?;
-                    emit_expr(emitter, ctx, *source)?;
-                    cast::emit_narrowing_cast(emitter, ctx, cast_info)?;
+                    super::expr::emit_narrowed_source(emitter, ctx, *source, cast_info)?;
                     emitter.instruction(Instruction::LocalSet(shadow));
                     emitter.install_narrow_shadow(&binding.name, shadow, shadow_val)?;
                 }
@@ -437,7 +436,7 @@ fn emit_assign_global(
     // JavaScript checks the binding only once the value is computed.
     let declares = init_guard::is_declaration(ctx, mangled, stmt);
     if !declares {
-        init_guard::emit_check(emitter, ctx, mangled);
+        init_guard::emit_write_check(emitter, ctx, mangled);
     }
     emitter.instruction(Instruction::GlobalSet(idx));
     if let Some((own_flag, _)) = ctx.symbols.inherited_static(mangled) {
@@ -1010,7 +1009,7 @@ fn emit_array_index_store(
         ctx,
         length,
         idx_f64_local,
-        &receiver_name(ctx.ta, receiver)?,
+        &receiver_name(ctx.ta, ctx.held_values, receiver)?,
         IndexAccess::Write,
     )?;
     emitter.instruction(Instruction::LocalGet(raw_arr_local));

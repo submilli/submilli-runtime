@@ -18,14 +18,16 @@ const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch:
 // `worked` proves the click did its job, so a broken control cannot pass as a fast one.
 const scenarios = [
 	// Plain text has no effect to check.
-	{ name: 'Click body text', path: '/docs/tutorials/connect-deepagents/', device: desktop, selector: '.sl-markdown-content p' },
-	{ name: 'Switch theme', path: '/docs/quickstart/', device: desktop, selector: '.theme-toggle',
+	{ name: 'Click body text', path: '/docs/runtime/tutorials/connect-deepagents/', device: desktop, selector: '.sl-markdown-content p' },
+	{ name: 'Switch theme', path: '/docs/runtime/quickstart/', device: desktop, selector: '.theme-toggle',
 		state: () => document.documentElement.dataset.theme, worked: (before, after) => before !== after },
-	{ name: 'Open search', path: '/docs/quickstart/', device: desktop, selector: 'button[data-open-modal]',
+	{ name: 'Open search', path: '/docs/runtime/quickstart/', device: desktop, selector: 'button[data-open-modal]',
 		state: () => Boolean(document.querySelector('dialog[open]')), worked: (_, open) => open },
-	{ name: 'Copy a code block', path: '/docs/quickstart/', device: desktop, selector: '.expressive-code .copy button',
+	{ name: 'Open search (Agents home)', path: '/docs/', device: desktop, selector: 'button[data-open-modal]',
+		state: () => Boolean(document.querySelector('dialog[open]')), worked: (_, open) => open },
+	{ name: 'Copy a code block', path: '/docs/runtime/quickstart/', device: desktop, selector: '.expressive-code .copy button',
 		state: () => Boolean(document.querySelector('.expressive-code .copy .feedback')), worked: (_, confirmed) => confirmed },
-	{ name: 'Open the menu on a phone', path: '/docs/quickstart/', device: phone, selector: 'starlight-menu-button button',
+	{ name: 'Open the menu on a phone', path: '/docs/runtime/quickstart/', device: phone, selector: 'starlight-menu-button button',
 		state: () => document.querySelector('starlight-menu-button')?.getAttribute('aria-expanded'), worked: (_, expanded) => expanded === 'true' },
 ];
 

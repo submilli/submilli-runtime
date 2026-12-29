@@ -148,8 +148,8 @@ pub struct VfsInfo {
     pub size_limit: Option<u64>,
 }
 
-/// The properties host-backed values show, by backing struct.
-pub(crate) type HostViews = Vec<(wasmtime::StructType, crate::stdlib::abi::HostProperties)>;
+/// The view of each host-backed interface, by its backing struct.
+pub(crate) type HostViews = Vec<(wasmtime::StructType, &'static crate::stdlib::abi::HostView)>;
 
 pub struct StoreData {
     #[cfg(test)]
@@ -283,8 +283,8 @@ pub struct StoreData {
     /// This store's intrinsic types, built on first use; see
     /// [`crate::runtime::intrinsic_types::intrinsic_types`].
     pub(crate) intrinsic_types: Option<Arc<crate::runtime::intrinsic_types::IntrinsicTypes>>,
-    /// The properties of each host-backed value's backing struct, built on
-    /// first use; see [`crate::stdlib::abi::host_properties`].
+    /// The interface of each host-backed value's backing struct, built on
+    /// first use; see [`crate::stdlib::abi::host_view`].
     pub(crate) host_views: Option<HostViews>,
     /// Bodies paired with the immutable host-owned vtable globals.
     pub(crate) host_vtable_bodies: Vec<prelude::vtable::HostVtableBodies>,
@@ -292,10 +292,10 @@ pub struct StoreData {
     pub(crate) undefined_value: Option<wasmtime::Global>,
     /// The bound-receiver closure environment type, built on first use for the
     /// same reason as [`Self::intrinsic_types`].
-    pub(crate) closure_receiver_type: Option<wasmtime::StructType>,
+    pub(crate) closure_receiver_type: Option<Arc<wasmtime::StructType>>,
     /// The call-metadata closure environment type, built on first use for the
     /// same reason as [`Self::intrinsic_types`].
-    pub(crate) call_metadata_type: Option<wasmtime::StructType>,
+    pub(crate) call_metadata_type: Option<Arc<wasmtime::StructType>>,
     pub(crate) iterator_functions: [Option<wasmtime::Func>; 14],
     pub(crate) iterator_constants: [Option<wasmtime::Global>; 6],
     /// One rooted function per declared native member; preserves method identity.

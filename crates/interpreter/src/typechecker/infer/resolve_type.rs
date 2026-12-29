@@ -1830,6 +1830,8 @@ mod tests {
                 doc: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
             },
         );
         methods.insert(
@@ -1844,6 +1846,8 @@ mod tests {
                 doc: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
+                reads_this: false,
             },
         );
         package.types.insert(
@@ -1853,6 +1857,7 @@ mod tests {
                 mangled_name: mangled,
                 declaration_span: Span::at(crate::FileId(0)),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),

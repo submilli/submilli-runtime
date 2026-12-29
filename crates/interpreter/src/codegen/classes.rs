@@ -2661,6 +2661,7 @@ pub(crate) fn extend_vtable_slots(
                 params: vec![erased_param; candidate.arity],
                 rest_function_params: Vec::new(),
                 has_rest: candidate.has_rest,
+                has_non_rest_overload: false,
                 ret: origin_ret,
                 ret_rest_function: origin_ret_rest,
                 types: active_types || candidate.generic,
@@ -2691,6 +2692,7 @@ pub(crate) fn extend_vtable_slots(
                 params: vec![erased_param; candidate.arity],
                 rest_function_params: Vec::new(),
                 has_rest: candidate.has_rest,
+                has_non_rest_overload: false,
                 ret: results.first().copied(),
                 ret_rest_function: candidate.accessor != Some(crate::AccessorKind::Get)
                     && super::closure_coercions::is_rest_function(candidate.ret_ty),
@@ -3849,6 +3851,7 @@ mod closure_adapter_invariant_tests {
             MethodSlotAbi {
                 types: false,
                 has_rest: false,
+                has_non_rest_overload: false,
                 params: vec![],
                 rest_function_params: vec![],
                 ret: Some(ValType::F64),

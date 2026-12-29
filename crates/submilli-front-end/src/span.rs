@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub struct FileId(pub u32);
 
 impl FileId {
-    pub const FIRST_RESERVED: u32 = u32::MAX - 29;
+    pub const FIRST_RESERVED: u32 = u32::MAX - 30;
     pub const COMPILER: FileId = FileId(u32::MAX - 27);
 
     pub const PRELUDE: FileId = FileId(u32::MAX);
@@ -46,6 +46,7 @@ impl FileId {
     pub const COST: FileId = FileId(u32::MAX - 26);
     pub const HUMAN: FileId = FileId(u32::MAX - 28);
     pub const WS: FileId = FileId(u32::MAX - 29);
+    pub const CSV: FileId = FileId(u32::MAX - 30);
 
     /// Virtual display path for a reserved (prelude/stdlib) id, e.g.
     /// `submilli:fs`. Returns `None` for ordinary user/script files, which
@@ -56,6 +57,7 @@ impl FileId {
             FileId::PRELUDE => "<prelude>",
             FileId::CODE => "submilli:code",
             FileId::COST => "submilli:cost",
+            FileId::CSV => "submilli:csv",
             FileId::EMBEDDING => "submilli:embedding",
             FileId::GIT => "submilli:git",
             FileId::HUMAN => "submilli:human",

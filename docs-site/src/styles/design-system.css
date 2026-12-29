@@ -4,6 +4,8 @@
 
 /* Colors */
 :root {
+  color-scheme: dark;
+
   /* Base neutrals */
   --black: #000000;
   --ink-900: #090a0a;
@@ -15,7 +17,9 @@
   --slate-700: #31415c;
   --slate-600: #4d6183;
 
+  --grey-550: #6f6f6f;
   --grey-500: #737373;
+  --grey-450: #8a8a8a;
   --grey-400: #929292;
   --grey-300: #b6b6b6;
 
@@ -30,30 +34,84 @@
   --cyan-300: #88e5ff;
   --blue-600: #6badda;
   --blue-700: #61a4d0;
+  --blue-800: #3075a2;
+  --blue-900: #25648c;
 
   /* Semantic */
   --danger: #ff8181;
   --danger-strong: #ff0000;
   --warn: #f5d632;
   --positive: #88e5ff;
+  /* Row and badge fills behind status text. */
+  --positive-soft: rgba(136, 229, 255, 0.08);
+  --danger-soft: rgba(255, 129, 129, 0.1);
+  --warn-soft: rgba(245, 214, 50, 0.1);
+
+  /* Status palette: the only source of status color in product UI. Four statuses, each with
+     -fill for marks with no text (dots, bars, rings; 3:1 on every surface), -text for words and
+     figures (4.5:1 on every surface and on its own -soft), -soft for the tint behind a row or
+     badge, -border for a tinted outline, and -solid with -on-solid for a filled badge and the
+     text on it. --danger, --warn and --positive above are the older names. */
+  --status-warn-fill: var(--warn);
+  --status-warn-text: var(--warn);
+  --status-warn-soft: var(--warn-soft);
+  --status-warn-border: rgba(245, 214, 50, 0.4);
+  --status-warn-solid: var(--status-warn-fill);
+  --status-warn-on-solid: var(--accent-ink);
+  --status-danger-fill: var(--danger);
+  --status-danger-text: var(--danger);
+  --status-danger-soft: var(--danger-soft);
+  --status-danger-border: rgba(255, 129, 129, 0.4);
+  --status-danger-solid: var(--status-danger-fill);
+  --status-danger-on-solid: var(--accent-ink);
+  /* Console state names for danger marks on runs and resources. */
+  --status-failed-fill: var(--status-danger-fill);
+  --status-invalid-fill: var(--status-danger-fill);
+  --status-positive-fill: var(--positive);
+  --status-positive-text: var(--positive);
+  --status-positive-soft: var(--positive-soft);
+  --status-positive-border: rgba(136, 229, 255, 0.4);
+  --status-positive-solid: var(--status-positive-fill);
+  --status-positive-on-solid: var(--accent-ink);
+  --status-neutral-fill: var(--grey-500);
+  --status-neutral-text: var(--text-secondary);
+  --status-neutral-soft: rgba(255, 255, 255, 0.06);
+  --status-neutral-border: var(--border-strong);
+  --status-neutral-solid: var(--grey-300);
+  --status-neutral-on-solid: var(--accent-ink);
 
   /* Semantic aliases — prefer these in components */
   --surface-canvas: var(--ink-850);
   --surface-raised: var(--ink-800);
+  /* The app navigation panel. */
+  --surface-nav: var(--ink-900);
   --surface-card: rgba(255, 255, 255, 0.04);
+  /* A decorative block that holds a value's place while it loads. It carries no meaning and needs no contrast. */
+  --surface-placeholder: rgba(255, 255, 255, 0.1);
   --surface-chip: var(--grey-800);
   --surface-inverse: var(--white);
+  --surface-code: var(--ink-900);
+  --surface-scrim: rgb(0 0 0 / 65%);
+  /* A selected or current row (a navigation item, a selected step). Always with --border-selected on every side,
+     never a side bar: a fill alone does not reach 3:1 against the surface around it. */
+  --surface-selected: var(--surface-raised);
 
   --text-primary: var(--white);
   --text-secondary: rgba(255, 255, 255, 0.64);
-  --text-muted: var(--grey-500);
+  --text-muted: var(--grey-450);
+  --text-form-help: var(--text-secondary);
   --text-on-light: var(--grey-900);
   --text-accent: var(--blue-300);
+  --focus-ring: var(--text-accent);
 
+  --border-control: var(--text-muted);
   --border-subtle: rgba(255, 255, 255, 0.1);
   --border-strong: rgba(255, 255, 255, 0.2);
   --border-accent: var(--blue-300);
   --border-danger: var(--danger);
+  /* The 1px ring on every side of a selected or current row: 3:1 against every surface it sits on. Neutral, so it
+     differs from the accent focus ring and keeps status words beside it on a neutral frame. */
+  --border-selected: var(--border-control);
 
   --accent: var(--blue-300);
   --accent-ink: #0c0c0c;
@@ -68,20 +126,73 @@
 }
 
 .theme-light {
-  --surface-canvas: var(--blue-100);
+  color-scheme: light;
+
+  /* Light status values are clean, saturated hues: an orange-amber, a red and the brand cyan,
+     darkened only as far as contrast needs and never mixed toward grey. */
+  --status-warn-fill: #dd6b00;
+  --status-warn-text: #a34b00;
+  --status-warn-soft: rgba(221, 107, 0, 0.12);
+  --status-warn-border: rgba(221, 107, 0, 0.45);
+  /* The warn text value reads brown as a filled area, so a solid warn badge is the bright fill with dark text. */
+  --status-warn-solid: var(--status-warn-fill);
+  --status-warn-on-solid: var(--grey-900);
+  --status-danger-fill: #e03131;
+  --status-danger-text: #c41d2a;
+  --status-danger-soft: rgba(224, 49, 49, 0.08);
+  --status-danger-border: rgba(224, 49, 49, 0.45);
+  --status-danger-solid: var(--status-danger-text);
+  --status-danger-on-solid: var(--white);
+  /* Console state names for danger marks on runs and resources. */
+  --status-failed-fill: var(--status-danger-fill);
+  --status-invalid-fill: var(--status-danger-fill);
+  --status-positive-fill: #0891b2;
+  --status-positive-text: #006f8b;
+  --status-positive-soft: rgba(8, 145, 178, 0.1);
+  --status-positive-border: rgba(8, 145, 178, 0.45);
+  --status-positive-solid: var(--status-positive-text);
+  --status-positive-on-solid: var(--white);
+  --status-neutral-fill: var(--grey-450);
+  --status-neutral-text: var(--text-secondary);
+  --status-neutral-soft: rgba(32, 32, 32, 0.06);
+  --status-neutral-border: var(--border-strong);
+  --status-neutral-solid: var(--grey-550);
+  --status-neutral-on-solid: var(--white);
+  /* The older names take the text value, which is legible as text and as a mark. */
+  --danger: var(--status-danger-text);
+  --warn: var(--status-warn-text);
+  --positive: var(--status-positive-text);
+  --danger-soft: var(--status-danger-soft);
+  --warn-soft: var(--status-warn-soft);
+  --positive-soft: var(--status-positive-soft);
+
+  /* A white centre beside a blue navigation panel. Cards are a neutral tint, never a blue wash,
+     so status figures and marks always sit on a neutral surface. */
+  --surface-canvas: var(--white);
   --surface-raised: var(--white);
-  --surface-card: rgba(255, 255, 255, 0.6);
+  --surface-nav: var(--blue-100);
+  --surface-card: rgba(32, 32, 32, 0.03);
+  --surface-placeholder: rgba(32, 32, 32, 0.08);
   --surface-chip: rgba(107, 173, 218, 0.18);
   --surface-inverse: var(--ink-850);
+  /* White on the blue panel; on the white canvas the --border-selected ring carries the selection. */
+  --surface-selected: var(--surface-raised);
 
   --text-primary: var(--grey-900);
   --text-secondary: rgba(32, 32, 32, 0.66);
-  --text-muted: var(--grey-400);
+  --text-muted: var(--grey-550);
+  --text-form-help: var(--text-secondary);
   --text-on-light: var(--grey-900);
-  --text-accent: var(--blue-700);
+  /* Deep enough to keep 4.5:1 on the blue navigation panel and on --accent-soft over every surface. */
+  --text-accent: var(--blue-900);
+  --focus-ring: var(--text-accent);
+  --accent-soft: rgba(107, 173, 218, 0.16);
 
+  --border-control: var(--text-muted);
   --border-subtle: rgba(32, 32, 32, 0.1);
   --border-strong: rgba(32, 32, 32, 0.2);
+  --border-danger: var(--danger);
+  --border-selected: var(--border-control);
 
   --scrollbar-thumb: rgba(32, 32, 32, 0.18);
   --scrollbar-thumb-hover: rgba(32, 32, 32, 0.32);
@@ -90,7 +201,7 @@
 
 /* Typography */
 :root {
-  --font-rounded: "SF Pro Rounded", "Nunito", -apple-system, BlinkMacSystemFont,
+  --font-rounded: "SF Pro Rounded", "Nunito Variable", "Nunito", -apple-system, BlinkMacSystemFont,
     "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
@@ -98,6 +209,14 @@
   --font-title: var(--font-rounded);
   --font-body: var(--font-rounded);
   --font-label: var(--font-mono);
+
+  /* Application forms: a clear title, rounded section/body copy, mono labels.
+     Keep helper text readable; hierarchy comes from scale, weight and spacing. */
+  --fs-form-title: var(--fs-title);
+  --fs-form-section: var(--fs-base);
+  --fs-form-body: var(--fs-sm);
+  --fs-form-label: var(--fs-caption);
+  --fs-form-help: var(--fs-caption);
 
   --fw-regular: 400;
   --fw-medium: 500;
@@ -128,11 +247,34 @@
   --ls-normal: 0em;
   --ls-label: 0.02em;
   --ls-caps: 0.08em;
+
+  /* Product type scale, for the console and other dense app UI. Each step is a number of
+     --unit, which is 1px up to a 1760px viewport and grows to 1.25px at 2200px, so wide monitors
+     get larger type without a breakpoint. --t-meta is the smallest text a product screen shows. */
+  --unit: clamp(1px, calc(100vw / 1760), 1.25px);
+  --t-figure: calc(28 * var(--unit));
+  --t-title: calc(20 * var(--unit));
+  --t-heading: calc(16 * var(--unit));
+  --t-body: calc(14 * var(--unit));
+  --t-meta: calc(12 * var(--unit));
+
+  /* Panel and drawer headers: a compact title, as in the submilli-agents console's assistant panel. */
+  --fs-panel-title: 15px;
+  --lh-panel-title: 1.3;
+
+  /* Marks centered on a line's capital letters (an icon or sparkle before the text); see the
+     README. --cap-height-estimate stands in for 1cap where a browser lacks the cap unit.
+     Text is painted a little above its outline and a plain shape is not, so the mark rises by
+     --cap-mark-lift, or --cap-mark-lift-low-dpr below 1.5dppx. Measured for a 15px bold title. */
+  --cap-height-estimate: 0.7em;
+  --cap-mark-lift: 0.12px;
+  --cap-mark-lift-low-dpr: 0.22px;
 }
 
 /* Spacing */
 :root {
   --space-0: 0;
+  --space-half: 2px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -152,6 +294,33 @@
   --pad-card: var(--space-6);
 
   --measure-prose: 46ch;
+  /* The smallest target on a touch screen (pointer: coarse): a control, a link or a row grows to at least this. */
+  --touch-target: 44px;
+  /* Shared form controls: fixed rhythm, with room reserved for select affordances. */
+  --control-height: 36px;
+  --control-padding-block: var(--space-2);
+  --control-padding-inline: var(--space-3);
+  --control-border-width: 1px;
+  --control-line-height: 18px;
+  --control-select-padding-end: calc(var(--control-padding-inline) + var(--control-arrow-inset) + var(--control-arrow-size));
+  --control-radius: var(--radius-sm);
+  --control-font-size: 12px;
+  --control-arrow-size: var(--space-2);
+  --control-arrow-inset: var(--space-3);
+  /* Custom select/listbox geometry. The native select contract remains available
+     when the browser or forced-colors mode must own the option menu. */
+  --control-menu-gap: var(--space-1);
+  --control-menu-viewport-margin: var(--space-3);
+  --control-menu-max-height: 240px;
+  --control-menu-padding-block: var(--space-1);
+  --control-menu-item-height: var(--control-height);
+  --control-menu-item-padding-inline: var(--control-padding-inline);
+  --control-menu-radius: var(--control-radius);
+  --control-menu-shadow: var(--shadow-md);
+  --measure-form-copy: 58ch;
+  --measure-form-help: 64ch;
+  --gap-form-section: var(--space-8);
+  --gap-form-field: var(--space-2);
 }
 
 /* Radius */
