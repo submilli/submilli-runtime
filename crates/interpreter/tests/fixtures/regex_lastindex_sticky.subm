@@ -1,9 +1,15 @@
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   const re: RegExp = new RegExp("abc", "y");
   assert(re.test("abcabc"), "sticky matches at lastIndex 0");
-  assert(re.lastIndex === 3, "sticky advances on match");
+  assert(current(re.lastIndex) === 3, "sticky advances on match");
   assert(re.test("abcabc"), "sticky matches at lastIndex 3");
-  assert(re.lastIndex === 6, "sticky advances again");
+  assert(current(re.lastIndex) === 6, "sticky advances again");
   assert(!re.test("abcabc"), "sticky no-match past end");
   assert(re.lastIndex === 0, "sticky resets to 0 on no-match");
 

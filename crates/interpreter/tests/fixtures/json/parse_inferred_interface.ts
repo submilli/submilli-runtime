@@ -14,8 +14,7 @@ function expectMessage(thunk: () => void): string {
   } catch (e: Error) {
     return e.message;
   }
-  assert(false, "expected JSON.parse to throw");
-  return "";
+  throw new Error("expected JSON.parse to throw");
 }
 
 function main(): void {

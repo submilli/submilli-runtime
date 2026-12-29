@@ -9,7 +9,8 @@ function main(): void {
   const a: number[] = [3, 1, 2];
   const alias = a;
   a.push(4);
-  assert(alias.length === 4 && alias[3] === 4, "push is visible through the alias");
+  const pushedLength: number = alias.length;
+  assert(pushedLength === 4 && alias[3] === 4, "push is visible through the alias");
   a.splice(0, 1);
   assert(alias.length === 3 && alias[0] === 1, "splice is visible through the alias");
   a.sort();

@@ -7,7 +7,9 @@ function earlier(a: number = next(), b: number = a + 1): number { return a + b; 
 function main(): void {
   assert(choose() === 1);
   assert(choose(undefined) === 2);
-  assert(choose(null) === null && count === 2);
+  assert(choose(null) === null);
+  const defaultCalls: number = count;
+  assert(defaultCalls === 2);
   const indirect = choose;
   assert(indirect() === 3 && indirect(undefined) === 4);
   const closure = (value: number = next()): number => value;

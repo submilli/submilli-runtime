@@ -59,6 +59,12 @@ class LateBase {
 
 class LateSub extends LateBase {}
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   assert(topBefore === 10);
   assert(topAfter === 11);
@@ -67,10 +73,10 @@ function main(): void {
   assert(lateThrew);
   assert(LateSub.v === 5);
 
-  assert(A.x === 1 && B.x === 1 && C.x === 1);
+  assert(A.x === 1 && current(B.x) === 1 && current(C.x) === 1);
 
   A.x = 2;
-  assert(A.x === 2 && B.x === 2 && C.x === 2);
+  assert(A.x === 2 && B.x === 2 && current(C.x) === 2);
 
   // Writing through a subclass creates its own property, leaving A.x alone
   // while unwritten descendants (C) inherit from B.
@@ -97,7 +103,8 @@ function main(): void {
   assert(C.x === 8);
 
   // Non-null reference inherited mutable static.
-  assert(A.label === "base" && B.label === "base" && C.label === "base");
+  const inheritedLabel: string = C.label;
+  assert(A.label === "base" && B.label === "base" && inheritedLabel === "base");
   B.label = "sub";
   assert(A.label === "base" && B.label === "sub" && C.label === "sub");
 

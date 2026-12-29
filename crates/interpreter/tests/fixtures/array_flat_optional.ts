@@ -19,7 +19,8 @@ function main(): void {
   assert(JSON.stringify(optionalCall([[[4]]])) === "[4]", "optional method call");
   const counter: Counter = { count: 0 };
   assert(skipped(undefined, counter) === undefined, "absent receiver skips call");
-  assert(counter.count === 0, "depth side effect skipped");
+  const skippedCount: number = counter.count;
+  assert(skippedCount === 0, "depth side effect skipped");
   assert(JSON.stringify(skipped([[6]], counter)) === "[6]", "present receiver calls");
   assert(counter.count === 1, "depth evaluated once");
 }

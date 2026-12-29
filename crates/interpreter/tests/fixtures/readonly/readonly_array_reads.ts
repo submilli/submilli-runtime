@@ -46,6 +46,12 @@ function lengthOf(value: readonly number[] | string): number {
   return -1;
 }
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   // A write of a mutable array into a union with a matching mutable member
   // leaves it mutable.
@@ -63,7 +69,7 @@ function main(): void {
   const ro: readonly number[] = mutable;
   assert(sum(ro) === 6, "readonly parameter");
   assert(sum(mutable) === 6, "a mutable array is assignable to a readonly one");
-  assert(ro.length === 3 && ro[1] === 1, "length and index reads");
+  assert(current(ro.length) === 3 && ro[1] === 1, "length and index reads");
   assert(ro.map((x) => x * 2).join(",") === "6,2,4", "map");
   assert(ro.filter((x) => x > 1).length === 2, "filter");
   assert(ro.slice(1).join(",") === "1,2", "slice");
@@ -86,7 +92,7 @@ function main(): void {
 
   const copy = [...ro];
   copy.push(4);
-  assert(copy.length === 4 && ro.length === 3, "a spread copy is mutable");
+  assert(copy.length === 4 && current(ro.length) === 3, "a spread copy is mutable");
   mutable.push(4);
   assert(ro.length === 4, "readonly is a view of the same array, not a copy");
 

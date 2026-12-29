@@ -1,3 +1,9 @@
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   let a: number[] = [1, 2, 3];
 
@@ -7,7 +13,7 @@ function main(): void {
   } else {
     assert(false, "shift on non-empty should not return undefined");
   }
-  assert(a.length === 2 && a[0] === 2, "remaining elements move forward");
+  assert(current(a.length) === 2 && current(a[0]) === 2, "remaining elements move forward");
 
   a.shift();
   a.shift();
@@ -15,7 +21,7 @@ function main(): void {
   assert(a.shift() === undefined, "shift on empty array returns undefined");
 
   let len = a.unshift(5);
-  assert(len === 1 && a[0] === 5, "unshift prepends and returns the new length");
+  assert(len === 1 && current(a[0]) === 5, "unshift prepends and returns the new length");
 
   let len2 = a.unshift(7, 8);
   assert(len2 === 3, "multi-element unshift returns the new length");

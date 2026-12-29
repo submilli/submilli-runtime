@@ -19,9 +19,10 @@ interface Repo {
 function main(): void {
   const arr: { tag: Side }[] = [{ tag: "left" }, { tag: "left" }];
 
+  // An index of its own for each check: in TypeScript, `assert` narrows the one it checks.
   assert(arr[5]?.tag === undefined, "`=== undefined` around the chain");
-  assert(!(arr[5]?.tag === "left"), "`===` with a value around the chain");
-  assert((arr[5]?.tag ?? "none").startsWith("none"), "`??` around the chain");
+  assert(!(arr[6]?.tag === "left"), "`===` with a value around the chain");
+  assert((arr[7]?.tag ?? "none").startsWith("none"), "`??` around the chain");
   let i = 0;
   while (arr[i]?.tag === "left") i += 1;
   assert(i === 2, "a loop that walks off the end stops");
@@ -29,7 +30,7 @@ function main(): void {
   const tag: Side = arr[1]?.tag;
   assert(tag === "left", "the chain has tsc's type");
   assert(
-    message(() => { const t = arr[5]?.tag; return t; }) === "`t` is missing: `arr[5]?.tag` on line 32 found no value",
+    message(() => { const t = arr[5]?.tag; return t; }) === "`t` is missing: `arr[5]?.tag` on line 33 found no value",
     "a local holds the chain maybe missing",
   );
   assert(message(() => { const t = arr[5]?.tag; return t ?? "none"; }) === "=none", "a check on that local");

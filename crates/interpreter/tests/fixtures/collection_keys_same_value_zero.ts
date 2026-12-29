@@ -6,7 +6,8 @@ function main(): void {
   const m = new Map<number, string>();
   m.set(nan, "first");
   m.set(nan, "second");
-  assert(m.size === 1 && m.get(nan) === "second" && m.has(nan), "NaN is one Map key");
+  const keyCount: number = m.size;
+  assert(keyCount === 1 && m.get(nan) === "second" && m.has(nan), "NaN is one Map key");
   assert(m.delete(nan) && m.size === 0, "a NaN key can be deleted");
 
   const s = new Set<number>([nan, nan, 1]);

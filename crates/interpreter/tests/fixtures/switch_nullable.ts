@@ -24,7 +24,7 @@ function main(): void {
   assert(strEnum(Str.A) === 1);
   assert(strEnum(Str.B) === 2);
   assert(strEnum(null) === 0);
-  switch (discriminant()) { case 1: assert(false); break; case 2: break; default: assert(false); }
+  switch (discriminant()) { case 1: throw new Error("took case 1"); case 2: break; default: throw new Error("took default"); }
   assert(evaluated === 1, "switch discriminant evaluated once");
 
   assert(classify("a") === 1);

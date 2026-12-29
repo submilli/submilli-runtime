@@ -17,7 +17,8 @@ function main(): void {
   let calls = 0;
   const bump = (): number => { calls++; return calls; };
   assert((void bump()) === undefined);
-  assert(calls === 1, "void evaluates exactly once");
+  const voidCalls: number = calls;
+  assert(voidCalls === 1, "void evaluates exactly once");
   assert(typeof bump() === "number");
   assert(calls === 2, "typeof evaluates exactly once");
 }

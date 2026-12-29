@@ -453,7 +453,9 @@ function main(): void {
     emptyCalls += 1;
     return ([] as unknown) as EmptyTuple;
   };
-  assert(BBuiltin(...emptyTuple()) === false && emptyCalls === 1);
+  assert(BBuiltin(...emptyTuple()) === false);
+  const firstEmptyCalls: number = emptyCalls;
+  assert(firstEmptyCalls === 1);
   const thunk: Thunk = () => 99;
   const maybeThunk = (present: boolean): Thunk | undefined => (present ? thunk : undefined);
   assert(

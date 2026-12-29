@@ -4,8 +4,7 @@ function main(): void {
   writeText("/hello.txt", "hello, fs");
   const back: string | undefined = readText("/hello.txt");
   if (back === undefined) {
-    assert(false, "readText returned null for a small file");
-    return;
+    throw new Error("readText returned null for a small file");
   }
   assert(back === "hello, fs", "round-trip preserves content");
 }

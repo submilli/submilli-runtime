@@ -6,8 +6,7 @@ function main(): void {
   appendText("/log.txt", "line3\n");
   const back: string | undefined = readText("/log.txt");
   if (back === undefined) {
-    assert(false, "readText returned null");
-    return;
+    throw new Error("readText returned null");
   }
   assert(back === "line1\nline2\nline3\n", "append preserves order");
 }

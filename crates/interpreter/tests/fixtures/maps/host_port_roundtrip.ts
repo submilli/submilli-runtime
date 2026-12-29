@@ -9,7 +9,8 @@ function main(): void {
   const b = { id: 2 };
   m.set(a, "a");
   m.set(b, "b");
-  assert(m.size === 2, "two object keys");
+  const keyCount: number = m.size;
+  assert(keyCount === 2, "two object keys");
   assert(m.has({ id: 1 }), "structural key lookup");
   const got: string | undefined = m.get({ id: 2 });
   assert(got === "b", "structural get");

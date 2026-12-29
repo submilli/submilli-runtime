@@ -4,11 +4,13 @@
 
 function main(): void {
   const m = new Map<string, number>();
-  assert(m.size === 0, "empty map");
+  const emptySize: number = m.size;
+  assert(emptySize === 0, "empty map");
   m.set("a", 1);
   m.set("b", 2);
   m.set("a", 3);
-  assert(m.size === 2, "set overwrites existing keys");
+  const twoKeys: number = m.size;
+  assert(twoKeys === 2, "set overwrites existing keys");
   assert(m.get("a") === 3, "get returns the latest value");
   assert(m.get("zz") === undefined, "missing key is undefined");
   assert(m.has("b") && !m.has("zz"), "has");

@@ -22,13 +22,15 @@ function main(): void {
   const c = new Cell("abc");
   assert(c.value.length === 3, "unboxed field read feeds string method");
   c.value = "wxyz";
-  assert(c.value === "wxyz", "external field write");
+  const written: string = c.value;
+  assert(written === "wxyz", "external field write");
   c.refresh();
   assert(c.value === "abc", "this-write inside method");
 
   const n = new Cell(5);
   n.value = n.value + 1;
-  assert(n.value === 6, "number field arithmetic");
+  const sum: number = n.value;
+  assert(sum === 6, "number field arithmetic");
   n.shadow = 50;
   assert(n.shadow === 50, "T-typed accessor round-trip");
   n.refresh();

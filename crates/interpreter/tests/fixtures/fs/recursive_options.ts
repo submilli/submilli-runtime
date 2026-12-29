@@ -9,10 +9,12 @@ class Refuse {
 function main(): void {
   const options = new Options();
   fs.mkdir("/nested/dir", options);
-  assert(options.reads === 1 && fs.exists("/nested/dir"));
+  const mkdirReads: number = options.reads;
+  assert(mkdirReads === 1 && fs.exists("/nested/dir"));
   fs.writeText("/nested/dir/file", "x");
   const entries = Array.from(fs.list("/nested", options));
-  assert(options.reads === 2 && entries.length === 2);
+  const listReads: number = options.reads;
+  assert(listReads === 2 && entries.length === 2);
   fs.remove("/nested", options);
   assert(options.reads === 3 && !fs.exists("/nested"));
   let thrown = false;

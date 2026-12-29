@@ -15,7 +15,8 @@ class Logger {
 function main(): void {
   const log = new Logger();
   log.message = "hello";
-  assert(log.recorded === "hello");
+  const firstMessage: string = log.recorded;
+  assert(firstMessage === "hello");
   log.message = "world";
   assert(log.recorded === "world");
 }

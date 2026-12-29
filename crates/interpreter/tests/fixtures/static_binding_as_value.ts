@@ -28,7 +28,8 @@ function main(): void {
   assert(JSON.stringify({ c: console, n: 1 }) === '{"c":{},"n":1}', "a binding nested in an object");
 
   const ctor: unknown = Number;
-  assert(typeof ctor === "function", "a constructor is a function");
+  const kind: string = typeof ctor;
+  assert(kind === "function", "a constructor is a function");
   assert(typeof value === "object", "console is an object");
   assert(JSON.stringify(ctor) === undefined, "serializing a constructor");
   assert(JSON.stringify(Number) === undefined, "serializing a constructor typed as itself");

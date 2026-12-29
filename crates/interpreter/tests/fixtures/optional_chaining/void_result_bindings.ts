@@ -9,7 +9,8 @@ function main(): void {
   const inferred = absent?.log("skipped");
   assert(annotated === undefined);
   assert(inferred === undefined);
-  assert(calls === 0);
+  const skippedCalls: number = calls;
+  assert(skippedCalls === 0);
   const completed = present?.log("called");
   assert(completed === undefined);
   assert(calls === 1);

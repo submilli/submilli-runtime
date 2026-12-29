@@ -1,3 +1,9 @@
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   const map = new Map<string, number>();
   const set = new Set<string>();
@@ -27,7 +33,7 @@ function main(): void {
   for (const key of set.values()) { setOrder += key + ","; }
   assert(mapOrder === "second,first,", "map reinsertion order");
   assert(setOrder === mapOrder, "set reinsertion order");
-  assert(map.size === 2 && set.size === 2, "live counts");
+  assert(current(map.size) === 2 && current(set.size) === 2, "live counts");
   assert(map.get("second") === 4, "overwrite keeps order");
   const mapCopy = new Map(map);
   const setCopy = new Set(set);

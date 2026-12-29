@@ -14,12 +14,19 @@ class Key {
 let index: number | Key = 0;
 function change(): boolean { index = new Key(); return false; }
 function rhs(): number { log += "r"; return 3; }
+
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   const values = [4, 10];
   if (typeof index === "number" && !change()) values[index] += rhs();
   assert(log === "srs");
-  assert(values[0] === 4);
-  assert(values[1] === 7);
+  assert(current(values[0]) === 4);
+  assert(current(values[1]) === 7);
   index = 0;
   log = "";
   if (typeof index === "number" && !change()) values[index] = rhs();

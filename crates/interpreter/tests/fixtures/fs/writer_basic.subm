@@ -10,8 +10,7 @@ function main(): void {
   assert(exists("/output.txt"), "writer output exists after close");
   const back: string | undefined = readText("/output.txt");
   if (back === undefined) {
-    assert(false, "readText returned null");
-    return;
+    throw new Error("readText returned null");
   }
   assert(back === "alpha\nbeta\ngamma\n", "writer preserved order with LF");
 }

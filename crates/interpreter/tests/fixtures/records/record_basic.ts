@@ -3,7 +3,8 @@ function main(): string {
   const key: string = "hello";
   assert(counts[key] === undefined);
   counts[key] = (counts[key] ?? 0) + 1;
-  assert(counts[key] === 1);
+  const counted: number = counts[key];
+  assert(counted === 1);
   counts.other = 2;
   assert(counts.other === 2);
   assert(key in counts);

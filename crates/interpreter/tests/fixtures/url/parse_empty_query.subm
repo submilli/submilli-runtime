@@ -2,7 +2,8 @@ import { parse, URL } from "submilli:url";
 
 function main(): void {
   const u: URL = parse("https://example.com/v1/widgets");
-  assert(u.query.size === 0, "absent query → empty Map");
+  const absentSize: number = u.query.size;
+  assert(absentSize === 0, "absent query → empty Map");
   const v: string | undefined = u.query.get("foo");
   assert(v === undefined, "absent key returns undefined on empty Map");
 

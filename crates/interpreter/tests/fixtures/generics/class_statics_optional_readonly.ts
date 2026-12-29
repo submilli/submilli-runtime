@@ -29,7 +29,7 @@ function main(): void {
 
   const b = new Box<string>(7);
   assert(b.created === 7, "readonly field on a generic class");
-  assert(b.v === undefined, "unassigned optional T field reads undefined");
+  assert(new Box<string>(8).v === undefined, "unassigned optional T field reads undefined");
   assert(b.note === undefined, "unassigned optional non-generic field reads undefined");
   b.put("q");
   assert(b.v !== undefined && b.v.length === 1, "optional T field narrows after assignment");

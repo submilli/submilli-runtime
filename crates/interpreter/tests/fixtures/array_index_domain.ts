@@ -27,7 +27,8 @@ function main(): void {
   assert(message(() => { a[-1] = a[-1] + 1; }) === "index -1 is out of range for `a` (length 2)", "compound write");
 
   // Nothing above reached storage.
-  assert(a[0] === 1, "slot 0 untouched by the rejected writes");
+  const untouched: number = a[0];
+  assert(untouched === 1, "slot 0 untouched by the rejected writes");
   assert(a[1] === 2, "slot 1 untouched by the rejected writes");
 
   // `-0` is a non-negative integer and indexes slot 0, as in JS.

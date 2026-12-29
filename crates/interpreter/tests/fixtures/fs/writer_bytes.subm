@@ -10,8 +10,7 @@ function main(): void {
 
   const back: Uint8Array | undefined = read("/bin.dat");
   if (back === undefined) {
-    assert(false, "read returned null");
-    return;
+    throw new Error("read returned null");
   }
   assert(back.length === 5, "five bytes round-tripped");
   assert(back.equals(payload), "bytes preserved");

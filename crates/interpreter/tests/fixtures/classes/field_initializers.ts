@@ -20,7 +20,8 @@ class WithCtor {
 
 function main(): void {
   const c = new Counter();
-  assert(c.count === 0);
+  const initialCount: number = c.count;
+  assert(initialCount === 0);
   assert(c.label === "n");
   assert(c.doubled === 0);
   c.bump();

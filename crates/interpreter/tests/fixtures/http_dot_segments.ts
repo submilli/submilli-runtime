@@ -80,7 +80,8 @@ function main(): void {
   assert(outcome(() => { head(url); }).startsWith("refused: "), "head");
   assert(outcome(() => { options(url); }).startsWith("refused: "), "options");
   assert(outcome(() => { request("POST", url, body); }).startsWith("refused: "), "request");
-  assert(serialized === 0, "a refused request does not serialize its body");
+  const refusedSerializations: number = serialized;
+  assert(refusedSerializations === 0, "a refused request does not serialize its body");
   assert(outcome(() => { post("https://example.com/a/b", body); }) === "policy", "accepted post");
   assert(serialized === 1, "an accepted request serializes its body before the policy check");
 

@@ -31,7 +31,8 @@ function main(): void {
   const assigned = Object.assign(array, [1]);
   assert(assigned.join(",") === "1,8,9");
   Object.assign(array, { length: 1 });
-  assert(array.length === 1 && array[0] === 1);
+  const truncated: number = array.length;
+  assert(truncated === 1 && array[0] === 1);
   const higher: Record<string, number> = { "2": 4 };
   Object.assign(array, higher);
   assert(array.length === 3 && array[1] === undefined && array[2] === 4);

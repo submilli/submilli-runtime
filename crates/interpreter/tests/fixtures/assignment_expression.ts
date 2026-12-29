@@ -37,6 +37,12 @@ function maybeName(present: boolean): string | null {
   return present ? "ok" : null;
 }
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   let a = 0;
   let b = 0;
@@ -63,7 +69,7 @@ function main(): void {
   // A field or index target's receiver is evaluated once, and the result is
   // the value assigned, not a read back through the target.
   const box = { f: 1 };
-  assert((counted(box).f = 7) === 7 && box.f === 7 && calls === 1, "field target");
+  assert((counted(box).f = 7) === 7 && current(box.f) === 7 && current(calls) === 1, "field target");
   assert((counted(box).f *= 2) === 14 && box.f === 14 && calls === 2, "compound field target");
   const list = [1, 2, 3];
   assert((list[1] += 5) === 7 && list.join(",") === "1,7,3", "index target");
@@ -82,7 +88,7 @@ function main(): void {
   const read = (): number => captured;
   const write = (): number => (captured = 9);
   assert((captured = 5) === 5 && read() === 5, "a captured binding is written");
-  assert(write() === 9 && captured === 9, "an arrow body can be an assignment");
+  assert(write() === 9 && current(captured) === 9, "an arrow body can be an assignment");
 
   let s = "a";
   assert(`${(s += "b")}` === "ab", "inside a template");

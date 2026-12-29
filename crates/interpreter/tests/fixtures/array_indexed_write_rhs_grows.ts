@@ -71,7 +71,8 @@ function main(): void {
   // A shrinking RHS can turn an overwrite into an append.
   const d: number[] = [1, 2, 3];
   d[2] = shrink(d);
-  assert(d.length === 3 && d[2] === 5, "append uses the post-pop length");
+  const appendedLength: number = d.length;
+  assert(appendedLength === 3 && d[2] === 5, "append uses the post-pop length");
   let threw = false;
   try {
     d[3] = shrink(d);

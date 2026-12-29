@@ -1,13 +1,19 @@
 // Map<string, number>: set / get / has / delete / size / clear.
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   const m = new Map<string, number>();
-  assert(m.size === 0, "fresh map is empty");
+  assert(current(m.size) === 0, "fresh map is empty");
 
   m.set("a", 1);
   m.set("b", 2);
   m.set("c", 3);
-  assert(m.size === 3, "three sets bring size to 3");
+  assert(current(m.size) === 3, "three sets bring size to 3");
 
   const a: number | undefined = m.get("a");
   const b: number | undefined = m.get("b");
@@ -25,17 +31,17 @@ function main(): void {
   m.set("a", 10);
   const a2: number | undefined = m.get("a");
   assert(a2 !== undefined && a2 === 10, "overwrite updates value");
-  assert(m.size === 3, "overwrite leaves size unchanged");
+  assert(current(m.size) === 3, "overwrite leaves size unchanged");
 
   const removed: boolean = m.delete("b");
   assert(removed, "delete returns true for present key");
-  assert(m.size === 2, "size drops to 2 after delete");
+  assert(current(m.size) === 2, "size drops to 2 after delete");
   assert(!m.has("b"), "deleted key no longer present");
   assert(m.get("b") === undefined, "deleted key gets undefined");
 
   const removedAgain: boolean = m.delete("b");
   assert(!removedAgain, "delete returns false for absent key");
-  assert(m.size === 2, "absent-delete leaves size unchanged");
+  assert(current(m.size) === 2, "absent-delete leaves size unchanged");
 
   m.clear();
   assert(m.size === 0, "clear resets size");

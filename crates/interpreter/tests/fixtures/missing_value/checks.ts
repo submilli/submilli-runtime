@@ -38,7 +38,9 @@ function main(): void {
   while (a[loops]) loops += 1;
   assert(loops === 1, "array while");
   assert((r[key] ? "yes" : "no") === "no", "record ?:");
-  assert((r[key] && r[key].length > 0 ? "yes" : "no") === "no", "&& in a test");
+  // A key and a match of their own: in TypeScript, the asserts above narrow `r[key]` and `m[1]`.
+  const otherAbsentKey = "other";
+  assert((r[otherAbsentKey] && r[otherAbsentKey].length > 0 ? "yes" : "no") === "no", "&& in a test");
 
   // `?.` and `typeof`
   const objects: { name: string }[] = [{ name: "n" }];
@@ -64,7 +66,7 @@ function main(): void {
   assert((nested[0]?.items[0]?.name ?? "none") === "none", "?. after a missing step");
 
   // The same checks through a local the read initializes.
-  const v = r[key];
+  const v = r[otherAbsentKey];
   assert((v ?? "d") === "d", "local ??");
   assert(v === undefined, "local ===");
   assert(!v, "local !");
@@ -73,6 +75,8 @@ function main(): void {
   assert((present ?? "d") === "v", "present local");
   const element = objects[i];
   assert((element?.name ?? "d") === "d", "local ?.");
-  const group = m[1];
+  const secondMatch = /(a)|(b)/.exec("b");
+  if (secondMatch === null) throw new Error("no match");
+  const group = secondMatch[1];
   assert((group || "or") === "or", "local group ||");
 }

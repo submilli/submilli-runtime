@@ -1,7 +1,8 @@
 function main(): void {
   const bytes = new Uint8Array([255, 0]);
   const old = bytes[0]++;
-  assert(old === 255 && bytes[0] === 0, "increment wraps");
+  const wrapped: number = bytes[0];
+  assert(old === 255 && wrapped === 0, "increment wraps");
   const zero = bytes[1]--;
   assert(zero === 0 && bytes[1] === 255, "decrement wraps");
   bytes[1] = 0;

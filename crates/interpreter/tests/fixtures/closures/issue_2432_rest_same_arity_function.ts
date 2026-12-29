@@ -149,7 +149,8 @@ function main(): void {
   };
   const voidFixed: (a: number) => void = voidRest;
   voidFixed(4);
-  assert(seen === 14, "void rest function packed at equal fixed arity");
+  const seenAfterFixedCall: number = seen;
+  assert(seenAfterFixedCall === 14, "void rest function packed at equal fixed arity");
   const voidAsUnknown = voidRest as (a: number) => unknown;
   assert(voidAsUnknown(5) === undefined && seen === 29, "void rest cast to unknown return");
 

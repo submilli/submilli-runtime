@@ -54,7 +54,8 @@ function main(): void {
   assert(stored.note === "v1", "data slot takes the write");
 
   const accessor: Bag = new Accessor();
-  assert(accessor.note === "init", "accessor read before the write");
+  const initial: string | undefined = accessor.note;
+  assert(initial === "init", "accessor read before the write");
   put(accessor);
   assert(accessor.note === "v2", "setter slot takes the write");
 
@@ -73,7 +74,8 @@ function main(): void {
     `the error says which property write failed and why, got: ${message}`,
   );
   assert(readOnly.note === "fixed", "and leaves the property alone");
-  assert(calls === 3, "the throwing branch still evaluated its value once");
+  const callsAfterThrow: number = calls;
+  assert(callsAfterThrow === 3, "the throwing branch still evaluated its value once");
 
   // Reaches `Bag` by width subtyping, so no `note` slot exists on the value.
   const raw = { tag: "raw" };

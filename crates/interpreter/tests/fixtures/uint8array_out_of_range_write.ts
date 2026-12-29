@@ -11,6 +11,12 @@ function writeGeneric<T extends {}, K extends keyof T>(value: T, key: K, next: T
   value[key] = next;
 }
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   const u = new Uint8Array(2);
   u[5] = 3;
@@ -44,14 +50,14 @@ function main(): void {
   writeGeneric(u, 1.5, 13);
   writeGeneric(u, NaN, 15);
   writeGeneric(u, Infinity, 16);
-  assert(u[0] === 7 && u[1] === 0, "dynamic out-of-range writes ignored");
+  assert(u[0] === 7 && current(u[1]) === 0, "dynamic out-of-range writes ignored");
   writeGeneric(u, 1, 258);
-  assert(u[1] === 2, "dynamic in-range write wraps modulo 256");
+  assert(current(u[1]) === 2, "dynamic in-range write wraps modulo 256");
 
   // Non-number values written through a generic `o[k] = v` coerce via JS
   // ToNumber rather than failing to unbox a number struct.
   writeGeneric<Uint8Array, number | "toString">(u, 5, () => "hi");
-  assert(u[0] === 7 && u[1] === 2, "dynamic non-number out-of-range write ignored");
+  assert(u[0] === 7 && current(u[1]) === 2, "dynamic non-number out-of-range write ignored");
   writeGeneric<Uint8Array, number | "toString">(u, 1, () => "hi");
   assert(u[1] === 0, "dynamic non-number in-range write coerces NaN to 0");
 

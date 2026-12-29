@@ -7,7 +7,8 @@ const ys = xs as number[]
 let z: number = 0;
 let calls: number = 0;
 function main(): void {
-  assert(seen.length === 2 && seen[1] === 1, "the `[` line is its own statement");
+  const visited: number = seen.length;
+  assert(visited === 2 && seen[1] === 1, "the `[` line is its own statement");
   z = ys.length as number
   (calls += 1);
   assert(z === 2 && calls === 1, "the `(` line is its own statement");

@@ -16,6 +16,13 @@ class GetterBase { get x(): string | number { return "base"; } }
 class GetterChild extends GetterBase { get x(): number { return 7; } }
 class VoidBase { run(): void {} }
 class NeverChild extends VoidBase { run(): never { throw new Error("boom"); } }
+
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   let caught = 0;
   const never = new NeverChild();
@@ -32,11 +39,11 @@ function main(): void {
   assert(shape.pick() === 42, "interface dispatch");
   assert(shape.flag() === true, "interface boolean dispatch");
   child.x = null;
-  assert(child.n === -1, "widened setter");
+  assert(current(child.n) === -1, "widened setter");
   base.x = 9;
-  assert(child.n === 9, "base setter");
+  assert(current(child.n) === 9, "base setter");
   child.put(null);
-  assert(child.n === -2, "widened method");
+  assert(current(child.n) === -2, "widened method");
   base.put("abc");
   assert(child.n === 3, "base method");
   assert(new GetterChild().x === 7, "narrowed getter");

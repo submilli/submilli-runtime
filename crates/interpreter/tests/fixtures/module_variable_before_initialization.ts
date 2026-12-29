@@ -57,7 +57,8 @@ function main(): void {
   assert(early[3] === number, "a write");
   assert(early[4] === number, "an increment");
   assert(early[5] === "ReferenceError: Cannot access 'Later' before initialization", "a static field read");
-  assert(laterNumber === 5, "the failed write left the initializer's value");
+  const initialized: number = laterNumber;
+  assert(initialized === 5, "the failed write left the initializer's value");
   assert(readNumber() === 5 && readString() === "s" && readObject().a === 1, "reads after initialization");
   assert(readStatic() === 7, "a static read after initialization");
   assert(SelfInit.sum === -9 && SelfInit.add() === 6, "a later static throws until its initializer runs");

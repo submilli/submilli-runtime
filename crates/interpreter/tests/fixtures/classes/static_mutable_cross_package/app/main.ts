@@ -3,18 +3,24 @@ import { Counter, SubCounter, readSub } from "@test/counters";
 class Local extends Counter {}
 class GrandSub extends SubCounter {}
 
+// Reads a value as a plain `number`. In TypeScript, `assert(x === 1)` narrows `x`
+// to `1`, so a later `assert(x === 2)` would not compile.
+function current(value: number): number {
+  return value;
+}
+
 function main(): void {
   Counter.count = 5;
   assert(Counter.read() === 5);
-  assert(Local.count === 5);
-  assert(SubCounter.count === 5);
-  assert(GrandSub.count === 5);
+  assert(current(Local.count) === 5);
+  assert(current(SubCounter.count) === 5);
+  assert(current(GrandSub.count) === 5);
 
   Counter.count += 2;
   assert(Counter.read() === 7);
   assert(Local.count === 7);
   assert(SubCounter.count === 7);
-  assert(GrandSub.count === 7);
+  assert(current(GrandSub.count) === 7);
 
   // Through a local subclass name: creates Local's own property and leaves Counter's alone.
   Local.count = 9;
