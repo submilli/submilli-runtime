@@ -393,7 +393,12 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                     ),
                 ],
                 ret: Type::Void,
-                type_predicate: None,
+                type_predicate: Some(crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::Unknown,
+                    kind: crate::PredicateKind::AssertsTruthy,
+                    subject: crate::PredicateSubject::Parameter,
+                }),
                 doc: doc(
                     "/** Throw `Error(message)` if `condition` is false. Compiler intrinsic — always in scope, not imported. */",
                 ),
@@ -830,13 +835,28 @@ mod tests {
             }
         ));
 
-        let ValueKind::Function { params, ret, .. } = &defs.values["assert"].kind else {
+        let ValueKind::Function {
+            params,
+            ret,
+            type_predicate,
+            ..
+        } = &defs.values["assert"].kind
+        else {
             panic!("assert is a function");
         };
         assert_eq!(params[0], Param::new("condition", Type::Boolean));
         assert!(params[1].optional);
         assert_eq!(params[1].ty, Type::String);
         assert_eq!(*ret, Type::Void);
+        assert_eq!(
+            *type_predicate,
+            Some(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type: Type::Unknown,
+                kind: crate::PredicateKind::AssertsTruthy,
+                subject: crate::PredicateSubject::Parameter,
+            })
+        );
 
         let TypeKind::Interface { methods, .. } = &defs.types["BigIntConstructor"].kind else {
             panic!("BigIntConstructor");
