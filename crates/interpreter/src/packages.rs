@@ -2793,7 +2793,7 @@ fn class_keyword(kind: &TypeKind) -> &'static str {
     }
 }
 
-fn is_value_bearing_type(kind: &TypeKind) -> bool {
+pub(crate) fn is_value_bearing_type(kind: &TypeKind) -> bool {
     matches!(
         kind,
         TypeKind::Class { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. }

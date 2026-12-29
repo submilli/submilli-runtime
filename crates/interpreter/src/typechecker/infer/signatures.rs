@@ -1090,13 +1090,12 @@ impl<'a> Inferer<'a> {
     ) -> Result<(), CompilerFailure> {
         if let Some(existing) = self.top_symbols.get(&name.name) {
             let prev_span = existing.declaration_span;
-            let message = if existing.package_name != self.package_name
-                && !self.imported_values.contains(&name.name)
-            {
-                // A module may declare the name in TypeScript.
-                format!("`{}` is a built-in and can't be declared again", name.name)
+            let message = if self.imported_values.contains(&name.name) {
+                ts::import_conflicts_with_local(&name.name)
+            } else if existing.package_name != self.package_name {
+                redeclared_builtin_message(&name.name)
             } else {
-                redeclared_value_message(&name.name, existing, &kind, self.package_name)
+                redeclared_value_message(&name.name, &existing.kind, &kind)
             };
             self.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
@@ -1180,22 +1179,20 @@ fn typed_interface_params(
         .collect()
 }
 
+/// The error for a top-level name that a built-in has. TypeScript lets a module
+/// declare or import the name, so the wording is Submilli's.
+pub(super) fn redeclared_builtin_message(name: &str) -> String {
+    format!("`{name}` is a built-in and can't be declared again")
+}
+
 /// TypeScript's sentence for a second top-level value of one name, which
 /// depends on what the two declarations are.
-fn redeclared_value_message(
-    name: &str,
-    existing: &ValueEntry,
-    kind: &ValueKind,
-    package_name: &str,
-) -> String {
-    if existing.package_name != package_name {
-        return ts::import_conflicts_with_local(name);
-    }
+fn redeclared_value_message(name: &str, existing: &ValueKind, kind: &ValueKind) -> String {
     let is_variable =
         |kind: &ValueKind| matches!(kind, ValueKind::Let { .. } | ValueKind::Const { .. });
-    if is_variable(&existing.kind) && is_variable(kind) {
+    if is_variable(existing) && is_variable(kind) {
         ts::cannot_redeclare_variable(name)
-    } else if is_variable(&existing.kind) || is_variable(kind) {
+    } else if is_variable(existing) || is_variable(kind) {
         ts::duplicate_identifier(name)
     } else {
         ts::duplicate_function_implementation()
