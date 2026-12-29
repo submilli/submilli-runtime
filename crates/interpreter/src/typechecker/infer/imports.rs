@@ -11,6 +11,7 @@ use crate::{
 };
 
 use super::module_symbols::{ModuleSymbols, NamespaceMembers, NamespaceSymbolSet};
+use super::signatures::redeclared_builtin_message;
 use super::type_namespace::TypeNamespace;
 use super::type_registry::TypeRegistry;
 use super::{Inferer, NamespaceBinding, ValueEntry};
@@ -480,14 +481,17 @@ impl<'a> Inferer<'a> {
         let imported = spec.imported_name.name.as_str();
         let local = &spec.local_name;
         let mut found = false;
+        // One error covers both meanings of a name exported as a value and a type.
+        let mut value_name_is_taken = false;
 
         if let Some(val_sym) = imported_module.exported_value(imported) {
             found = true;
             if let Some(existing) = self.top_symbols.get(&local.name) {
+                value_name_is_taken = true;
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: local.span,
-                    message: ts::import_conflicts_with_local(&local.name),
+                    message: self.taken_import_name_message(&local.name),
                     help: vec![],
                     notes: vec![(
                         existing.declaration_span,
@@ -512,11 +516,13 @@ impl<'a> Inferer<'a> {
         if let Some(type_sym) = imported_module.exported_type(imported) {
             found = true;
             if self.types.blocking_type(&local.name).is_some() {
-                self.error_with_help(
-                    local.span,
-                    ts::duplicate_identifier(&local.name),
-                    vec!["the import collides with an existing type".to_string()],
-                );
+                if !value_name_is_taken {
+                    self.error_with_help(
+                        local.span,
+                        ts::duplicate_identifier(&local.name),
+                        vec!["the import collides with an existing type".to_string()],
+                    );
+                }
             } else {
                 let mut sym = type_sym.clone();
                 sym.name = local.name.clone();
@@ -772,15 +778,18 @@ impl<'a> Inferer<'a> {
         let imported = spec.imported_name.name.as_str();
         let local = &spec.local_name;
         let mut found = false;
+        // One error covers both meanings of a name exported as a value and a type.
+        let mut value_name_is_taken = false;
 
         if let Some(val_sym) = pkg.values.get(imported) {
             found = true;
             if let Some(existing) = self.top_symbols.get(&local.name) {
+                value_name_is_taken = true;
                 let prev_span = existing.declaration_span;
                 self.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     span: local.span,
-                    message: ts::import_conflicts_with_local(&local.name),
+                    message: self.taken_import_name_message(&local.name),
                     help: vec![],
                     notes: vec![(prev_span, "previously declared here".to_string())],
                 });
@@ -810,11 +819,13 @@ impl<'a> Inferer<'a> {
         if let Some(type_sym) = pkg.types.get(imported) {
             found = true;
             if self.types.blocking_type(&local.name).is_some() {
-                self.error_with_help(
-                    local.span,
-                    ts::duplicate_identifier(&local.name),
-                    vec!["the import collides with an existing type".to_string()],
-                );
+                if !value_name_is_taken {
+                    self.error_with_help(
+                        local.span,
+                        ts::duplicate_identifier(&local.name),
+                        vec!["the import collides with an existing type".to_string()],
+                    );
+                }
             } else if local.name == imported {
                 self.types
                     .insert_borrowed(local.name.clone(), pkg.package_name.as_str(), type_sym);
@@ -844,6 +855,16 @@ impl<'a> Inferer<'a> {
                 ),
                 exports,
             );
+        }
+    }
+
+    /// The error for importing a value under a name that is taken. Imports bind
+    /// before the file's own declarations, so another import or a built-in has it.
+    fn taken_import_name_message(&self, name: &str) -> String {
+        if self.imported_values.contains(name) {
+            ts::duplicate_identifier(name)
+        } else {
+            redeclared_builtin_message(name)
         }
     }
 
@@ -973,7 +994,115 @@ fn test_relative_src_prefix(importer: &crate::ModulePath) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::run;
+    use super::super::test_support::{run, run_with_packages};
+    use crate::Severity;
+
+    #[test]
+    fn a_name_imported_twice_is_a_duplicate_identifier() {
+        let uuid = crate::stdlib::uuid::package_declaration();
+        for second in ["v4", "v7 as v4"] {
+            let source = format!(
+                "import {{ v4 }} from \"submilli:uuid\";\n\
+                 import {{ {second} }} from \"submilli:uuid\";\n\
+                 function main(): void {{}}"
+            );
+            let (_ta, diags) = run_with_packages(&source, &[&uuid]);
+            assert_eq!(diags.len(), 1, "{second}: {diags:?}");
+            assert_eq!(diags[0].message, "Duplicate identifier 'v4'.");
+        }
+    }
+
+    #[test]
+    fn an_import_under_a_built_ins_name_says_so() {
+        let uuid = crate::stdlib::uuid::package_declaration();
+        let (_ta, diags) = run_with_packages(
+            "import { v4 as isNaN } from \"submilli:uuid\";\nfunction main(): void {}",
+            &[&uuid],
+        );
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(
+            diags[0].message,
+            "`isNaN` is a built-in and can't be declared again"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_a_value_and_a_type_is_reported_once_when_imported_twice() {
+        let mut package = crate::stdlib::uuid::package_declaration();
+        package.types.insert(
+            "v4".into(),
+            crate::TypeSymbol {
+                name: "v4".into(),
+                mangled_name: crate::mangle::package_symbol("submilli:uuid", "v4"),
+                declaration_span: crate::Span::at(crate::FileId(0)),
+                kind: crate::TypeKind::Alias {
+                    generics: Default::default(),
+                    ty: crate::Type::String,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        let (_ta, diags) = run_with_packages(
+            "import { v4 } from \"submilli:uuid\";\n\
+             import { v4 } from \"submilli:uuid\";\n\
+             function main(): void {}",
+            &[&package],
+        );
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].message, "Duplicate identifier 'v4'.");
+    }
+
+    #[test]
+    fn a_relative_import_repeats_and_conflicts_as_a_package_import_does() {
+        for (second, message) in [
+            (
+                "import { id } from \"./util\";",
+                "Duplicate identifier 'id'.",
+            ),
+            (
+                "const id: string = \"\";",
+                "Import declaration conflicts with local declaration of 'id'.",
+            ),
+        ] {
+            let main = format!("import {{ id }} from \"./util\"; {second}");
+            let modules = [
+                ("util", "export const id: number = 1;"),
+                ("main", main.as_str()),
+            ]
+            .map(|(name, source)| crate::compile::PackageSourceModule {
+                path: name.into(),
+                source,
+            });
+            let (_ta, diags) = crate::compile::typecheck_package_to_typed_ast(
+                "@test/pkg",
+                "main".into(),
+                &modules,
+            );
+            let errors: Vec<_> = diags
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .map(|d| d.message.as_str())
+                .collect();
+            assert_eq!(errors, [message], "{second}");
+        }
+    }
+
+    #[test]
+    fn a_declaration_under_an_imported_name_conflicts_with_the_import() {
+        let uuid = crate::stdlib::uuid::package_declaration();
+        let (_ta, diags) = run_with_packages(
+            "import { v4 } from \"submilli:uuid\";\n\
+             const v4: number = 1;\n\
+             function main(): void {}",
+            &[&uuid],
+        );
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(
+            diags[0].message,
+            "Import declaration conflicts with local declaration of 'v4'."
+        );
+    }
 
     #[test]
     fn relative_import_in_single_file_is_rejected() {

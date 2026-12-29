@@ -1,9 +1,52 @@
-//! Validates source metadata before inference consumes a caller-supplied AST.
+//! Validates source metadata before inference consumes a caller-supplied AST, and
+//! finds the type names in one.
+
+use std::collections::HashSet;
 
 use crate::lower_local_types::display_type_name;
 use crate::{FileId, Span, ast::*, source::SourceError};
 
 pub(crate) fn validate(ast: &Ast, source: &str, file: FileId) -> Result<(), SourceError> {
+    validate_visiting_annotations(ast, source, file, &mut |_| {})
+}
+
+/// Where `ast` names a type that need not have a value: every type name except
+/// the class after `extends` and the one after `instanceof`.
+pub(crate) fn type_name_spans(
+    ast: &Ast,
+    source: &str,
+    file: FileId,
+) -> Result<HashSet<Span>, SourceError> {
+    let mut spans = HashSet::new();
+    validate_visiting_annotations(ast, source, file, &mut |annotation| {
+        if matches!(annotation.kind, TypeAnnotationKind::Name { .. }) {
+            spans.insert(annotation.span);
+        }
+    })?;
+    for expr in ast.source_expressions() {
+        if let ExprKind::InstanceOf { ty, .. } = &expr.kind {
+            spans.remove(&ty.span);
+        }
+    }
+    for stmt in ast.source_statements() {
+        if let StmtKind::ClassDecl {
+            extends: Some(parent),
+            ..
+        } = &stmt.kind
+        {
+            spans.remove(&parent.span);
+        }
+    }
+    Ok(spans)
+}
+
+/// Validates `ast` and calls `visit` with each type annotation in it.
+fn validate_visiting_annotations(
+    ast: &Ast,
+    source: &str,
+    file: FileId,
+    visit: &mut dyn FnMut(&TypeAnnotation),
+) -> Result<(), SourceError> {
     SourceError::check_source_len(source.len())?;
     let mut validator = Validator {
         source,
@@ -33,11 +76,13 @@ pub(crate) fn validate(ast: &Ast, source: &str, file: FileId) -> Result<(), Sour
             }
             ExprKind::FunctionExpression { this_type, .. } => validator.optional(this_type)?,
             ExprKind::Arrow {
+                generics,
                 params,
                 return_type,
                 type_predicate,
                 ..
             } => {
+                validator.type_parameters(generics)?;
                 validator.params(params)?;
                 validator.optional(return_type)?;
                 validator.predicate(type_predicate)?;
@@ -116,7 +161,7 @@ pub(crate) fn validate(ast: &Ast, source: &str, file: FileId) -> Result<(), Sour
             _ => {}
         }
     }
-    validator.validate_annotations()
+    validator.validate_annotations(visit)
 }
 
 struct Validator<'a> {
@@ -565,8 +610,12 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn validate_annotations(&mut self) -> Result<(), SourceError> {
+    fn validate_annotations(
+        &mut self,
+        visit: &mut dyn FnMut(&TypeAnnotation),
+    ) -> Result<(), SourceError> {
         while let Some(annotation) = self.annotations.pop() {
+            visit(annotation);
             self.span(annotation.span)?;
             match &annotation.kind {
                 TypeAnnotationKind::Name { name, args } => {
@@ -621,10 +670,11 @@ impl<'a> Validator<'a> {
                     }
                 }
                 TypeAnnotationKind::Function {
-                    generics: _,
+                    generics,
                     params,
                     return_type,
                 } => {
+                    self.type_parameters(generics)?;
                     for param in params {
                         self.span(param.name.span)?;
                         self.annotation(&param.ty)?;

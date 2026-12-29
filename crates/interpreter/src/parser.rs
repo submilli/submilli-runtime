@@ -461,7 +461,12 @@ impl<'a> Parser<'a> {
                 } else {
                     ts::declaration_needs_initializer(keyword)
                 };
-                let help = vec![format!("give it a value: `{keyword} name: T = value;`")];
+                let mut help = vec![format!("give it a value: `{keyword} name: T = value;`")];
+                if !is_const && binding.is_none() {
+                    help.push(
+                        "or declare one that starts empty: `let name: T | undefined;`".to_string(),
+                    );
+                }
                 self.error_at_peek_with_help(message, help);
                 return None;
             }
@@ -11304,6 +11309,23 @@ mod tests {
             })
             .collect();
         assert_eq!(spans, ["const a = 1", "b = 2;"]);
+    }
+
+    #[test]
+    fn only_a_named_let_is_offered_an_empty_start() {
+        let empty = "or declare one that starts empty: `let name: T | undefined;`";
+        for (source, offered) in [
+            ("let x: string 5;", true),
+            ("const x: string;", false),
+            ("let { x }: { x: string };", false),
+        ] {
+            let (_ast, diags) = parse_str(source);
+            assert_eq!(
+                diags[0].help.iter().any(|help| help == empty),
+                offered,
+                "{source}: {diags:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,12 +1,17 @@
 //! Import help can be enriched after compilation, when the embedder can lazily
 //! consult packages it deliberately left out of the compiler's import table.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::{Diagnostic, PackageDeclaration, Severity};
+use crate::compiler_thread::on_compiler_stack;
+use crate::front_end::parse_package_module;
+use crate::packages::is_value_bearing_type;
+use crate::source_validation::type_name_spans;
+use crate::{Diagnostic, FileId, PackageDeclaration, Severity, Span};
 
 #[derive(Default)]
 pub struct ImportSuggestions {
+    /// Every export a program can use as a value, classes and enums included.
     values: BTreeMap<String, BTreeSet<String>>,
     types: BTreeMap<String, BTreeSet<String>>,
     namespaces: BTreeMap<String, BTreeSet<String>>,
@@ -18,7 +23,13 @@ impl ImportSuggestions {
         if !module.starts_with("submilli:") && !module.starts_with('@') {
             return;
         }
-        for name in package.values.keys().filter(|name| *name != "finalizer") {
+        let values = package.values.keys().filter(|name| *name != "finalizer");
+        let types_with_a_value = package
+            .types
+            .iter()
+            .filter(|(_, symbol)| !symbol.type_only && is_value_bearing_type(&symbol.kind))
+            .map(|(name, _)| name);
+        for name in values.chain(types_with_a_value) {
             self.values
                 .entry(name.clone())
                 .or_default()
@@ -47,6 +58,16 @@ impl ImportSuggestions {
     }
 
     pub fn enrich(&self, source: &str, diagnostics: &mut [Diagnostic]) {
+        let Some(file) = diagnostics
+            .iter()
+            .find(|diagnostic| unresolved_name(diagnostic).is_some())
+            .map(|diagnostic| diagnostic.span.file)
+        else {
+            return;
+        };
+        // The sentence is the same for a missing value and a missing type, so
+        // the source tells which one the program names.
+        let type_spans = type_name_spans_in(source, file);
         for diagnostic in diagnostics {
             let Some(name) = unresolved_name(diagnostic) else {
                 continue;
@@ -55,15 +76,14 @@ impl ImportSuggestions {
                 .get(diagnostic.span.end as usize..)
                 .unwrap_or_default()
                 .trim_start();
+            let is_type = type_spans.contains(&diagnostic.span);
             let namespace = after.starts_with('.') || after.starts_with("?.");
             let namespaces = namespace.then(|| self.namespaces.get(name)).flatten();
-            // The sentence is the same for a missing value and a missing type.
-            // A called name is a value.
-            let exports = self.values.get(name).or_else(|| {
-                (!after.starts_with('('))
-                    .then(|| self.types.get(name))
-                    .flatten()
-            });
+            let exports = if is_type {
+                self.types.get(name)
+            } else {
+                self.values.get(name)
+            };
             let mut help = Vec::new();
             if let Some(packages) = namespaces {
                 for package in packages {
@@ -78,6 +98,19 @@ impl ImportSuggestions {
             diagnostic.help.extend(help);
         }
     }
+}
+
+/// Where `source` names a type. The compiler has already parsed a source with an
+/// unresolved name, so this fails only for want of resources, and then a type
+/// gets a value's hints.
+fn type_name_spans_in(source: &str, file: FileId) -> HashSet<Span> {
+    on_compiler_stack(|| {
+        let (ast, _) = parse_package_module(source, file).ok()?;
+        type_name_spans(&ast, source, file).ok()
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// The name of a "Cannot find name 'x'." error, with or without the "Did you
@@ -103,7 +136,7 @@ pub(crate) fn namespace_import_help(name: &str, package: &str) -> String {
 mod tests {
     use super::*;
     use crate::typescript_messages as ts;
-    use crate::{FileId, Span};
+    use crate::{TypeKind, TypeSymbol};
 
     fn unresolved(name: &str, source: &str) -> Diagnostic {
         let start = source.find(name).unwrap() as u32;
@@ -173,11 +206,95 @@ mod tests {
             diagnostics[0].help,
             vec![named_import_help("Response", "submilli:http")]
         );
+    }
 
-        let source = "Response()";
-        let mut diagnostics = vec![unresolved("Response", source)];
-        suggestions.enrich(source, &mut diagnostics);
-        assert!(diagnostics[0].help.is_empty());
+    #[test]
+    fn missing_import_hints_follow_whether_the_name_is_read_as_a_type() {
+        let alias = TypeKind::Alias {
+            generics: Default::default(),
+            ty: crate::Type::String,
+            doc: None,
+        };
+        let number_enum = TypeKind::NumberEnum {
+            variants: Default::default(),
+            doc: None,
+        };
+        let mut suggestions = ImportSuggestions::default();
+        for (package, name, kind, type_only) in [
+            ("@a/alias", "Foo", alias, false),
+            ("@b/enum", "Foo", number_enum.clone(), false),
+            ("@c/type-only", "Foo", number_enum, true),
+        ] {
+            suggestions.add_package(&package_with_type(package, name, kind, type_only));
+        }
+        let mut value = crate::stdlib::uuid::package_declaration();
+        value.package_name = "@d/value".into();
+        let v4 = value.values.remove("v4").unwrap();
+        value.values.insert("Foo".into(), v4);
+        suggestions.add_package(&value);
+
+        let types: &[&str] = &["@a/alias", "@b/enum", "@c/type-only"];
+        let values: &[&str] = &["@b/enum", "@d/value"];
+        for (source, packages) in [
+            ("const a: Foo = 1;", types),
+            ("const a: Foo<string>[] = [];", types),
+            ("const a: (Foo) = 1;", types),
+            ("const { a }: Foo = { a: 1 };", types),
+            ("function f(a: { b: Foo }): void {}", types),
+            ("function f<T>(): void {} f<Foo>();", types),
+            ("function f<T extends Foo>(a: T): void {}", types),
+            ("const f = <T extends Foo>(a: T): void => {};", types),
+            ("type F = <T extends Foo>(a: T) => void;", types),
+            ("type F = { m<T extends Foo>(a: T): void };", types),
+            ("const a = 1 as Foo;", types),
+            ("interface A extends Foo {}", types),
+            ("class A implements Foo {}", types),
+            ("const a = Foo;", values),
+            ("Foo();", values),
+            ("new Foo();", values),
+            ("Foo.Bar;", values),
+            ("const a = 1 < Foo;", values),
+            ("let a: typeof Foo;", values),
+            ("class B {} const a = new B() instanceof Foo;", values),
+            ("class A extends Foo {}", values),
+        ] {
+            let (_, mut diagnostics) = crate::compile::typecheck_to_typed_ast(source, FileId(0));
+            suggestions.enrich(source, &mut diagnostics);
+            let missing = diagnostics
+                .iter()
+                .find(|diagnostic| unresolved_name(diagnostic) == Some("Foo"))
+                .unwrap_or_else(|| panic!("{source}: {diagnostics:?}"));
+            let imports: Vec<&String> = missing
+                .help
+                .iter()
+                .filter(|help| help.contains("is exported by"))
+                .collect();
+            let expected: Vec<String> = packages
+                .iter()
+                .map(|package| named_import_help("Foo", package))
+                .collect();
+            assert_eq!(imports, expected.iter().collect::<Vec<_>>(), "{source}");
+        }
+    }
+
+    fn package_with_type(
+        package: &str,
+        name: &str,
+        kind: TypeKind,
+        type_only: bool,
+    ) -> PackageDeclaration {
+        let mut declaration = PackageDeclaration::with_package(package);
+        declaration.types.insert(
+            name.into(),
+            TypeSymbol {
+                name: name.into(),
+                mangled_name: crate::mangle::package_symbol(package, name),
+                declaration_span: Span::at(FileId(0)),
+                kind,
+                type_only,
+            },
+        );
+        declaration
     }
 
     #[test]
