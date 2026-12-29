@@ -9,7 +9,7 @@ sidebar:
   order: 4
 ---
 
-An agent starts working when something opens a session for it. People use a channel. A clock, an event or another system uses a trigger.
+An agent starts working when something opens a session for it. People and applications use a channel. A clock, an event or another system uses a trigger.
 
 ## Choose an entry point
 
@@ -18,17 +18,19 @@ An agent starts working when something opens a session for it. People use a chan
 | [Console chat](#console-chat-channel) | Signed-in workspace users | Chat |
 | [Slack](#slack-socket-mode-channel) | Mentions, threads and direct messages | Chat |
 | [Embedded `useChat`](#embedded-usechat-channel) | Users of your own web app | Chat |
+| [Embedded Pi](/docs/agents/embedded-pi/) | Your application opens an External Channel session and runs the model loop | External |
 | [Schedule](#cron-schedule-trigger) | A cron expression | Autonomous |
 | [Webhook](#webhook-triggers-linear-and-google-cloud-pubsub) | Linear or Google Cloud Pub/Sub | Autonomous |
 | [API trigger](#call-an-agent-from-your-backend-with-an-api-trigger) | Your backend, a CI job or another agent | Autonomous |
 
-Schedules, webhooks and API triggers can run a Function directly. Chat always starts with the agent's model. A Function is code an admin approved from an agent's earlier runs. See [How agents learn](/docs/agents/learning/). Triggers also start `type: learner` agents.
+An External Channel can bind one Function per named input. Opening pins a compatible Function. Pi invokes it before inference. Schedules, webhooks and API triggers can run a Function directly. Chat always starts with the agent's model. A Function can come from a reviewed learner proposal or an admin’s own code. See [How agents learn](/docs/agents/learning/). Triggers also start `type: learner` agents.
 
 ## Before you start
 
 Make sure you have these pieces in place:
 
-- A Space with an existing valid `Agent` (`type: chat` for channels, `type: autonomous` for triggers).
+- A Space with an existing valid `Agent` (`type: chat` for chat channels, `type: external` for External Channels, `type: autonomous` for triggers).
+- For an External Channel, grant the opener `external_controller` on the named Channel.
 - A Space `ServiceAccount` with a `SpaceRoleBinding` granting `user` or `admin`, so Slack channels and triggers can open sessions.
 - For API triggers, `trigger_runner` granted to the `User` or `ServiceAccount` that calls `POST /v1/spaces/{space}/triggers/{name}/runs`.
 - For immediate schedule runs (**Run now** or `POST .../run`), **Space admin**. `trigger_runner` does not grant this.
@@ -44,7 +46,9 @@ https://submilli.ai/docs/agents/reference/resources/ as the source.
 
 Ask me for my target space, existing agent name, service account name, and
 which entry point I want to add (Console channel, Slack channel, useChat
-channel, schedule trigger, webhook trigger, or API trigger). Do not invent
+channel, External Channel, schedule trigger, webhook trigger, or API trigger).
+For an External Channel, read https://submilli.ai/docs/agents/embedded-pi/
+and ask for input schemas and the controller identity. Do not invent
 names or ask me to paste secret tokens.
 
 Use describe_resource_kind for Channel or Trigger, draft the YAML document for
@@ -314,6 +318,7 @@ Verify that the entry point is valid and actually opens a session:
    - For Console chat, open **Agents** → your agent → **Chat** and send a test message.
    - For Slack, inspect `GET /v1/spaces/{space}/channels/{channel}/slack-status` (or the Console channel page) to confirm Socket Mode is connected, then mention the bot in an allowed channel.
    - For embedded `useChat`, open a session with `POST /v1/sessions` and stream a test message to `POST /v1/sessions/{id}/chat` using the returned `sct_` token from an origin listed in `allowed_origins`.
+   - For an External Channel, [send a fresh delivery](/docs/agents/embedded-pi/#verify-a-fresh-delivery) and check the entry decision, callback count and outcome.
    - For a schedule trigger, select **Run now** on the agent page (or `POST /v1/spaces/{space}/triggers/{name}/run`, which requires trigger-creation authority held by **Space admin**, not `trigger_runner`) and confirm a new session appears under **Activity** → **Run history**.
    - For a webhook trigger, send a real or test event from Linear or Google Cloud Pub/Sub to `{public_url}/v1/webhooks/{endpoint_id}`, then check `GET /v1/webhooks/{name}/history` (or the Console webhook page) and confirm a session starts under **Activity**.
    - For an API trigger, run the `POST .../runs` and `GET .../runs/{session}` `curl` commands and confirm `state` reaches `succeeded`, pauses with a pending `submilli:human` question in `questions`, or pauses on a permission approval visible in `GET /v1/approvals?space=<space>&status=pending`.

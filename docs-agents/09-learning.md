@@ -81,7 +81,9 @@ Agents opt in explicitly under `spec.functions` with no wildcards. At admission 
 
 ## How triggers run Functions and fall back to the model
 
-Chat channels always open on the model because free-form human messages require interpretation, though the model can still call listed Functions during a chat turn. Only a `Trigger` (schedule, webhook, or API trigger) binds a `Function` directly under `spec.run.function`:
+Chat channels always open on the model because free-form human messages require interpretation, though the model can still call listed Functions during a chat turn. An [External Channel](/docs/agents/embedded-pi/) can bind a Function to a named input. Pi invokes a compatible entry and reviews trials with the customer’s model. A denial or exhausted budget stops that path.
+
+A `Trigger` (schedule, webhook, or API trigger) binds a Function under `spec.run.function`.
 
 ```yaml
 run:
@@ -113,24 +115,24 @@ If the code throws an error, receives invalid arguments, hits a denied Capabilit
 
 ## Learners and Researchers
 
-Learning is turned on by default (`spec.learning`) for chat and autonomous agents you create. When you create an agent without setting `spec.learning: disabled`, the server attempts to align a companion Learner agent (`<agent>-learner`, `spec.type: learner`, `spec.subject: { agent: <agent> }`) on a daily UTC trigger. Companion Learner provisioning can be skipped with a server warning (`agent learns but has no learner`) if, for example, the Space grants no model or grants multiple models with no installation default, the agent's name cannot be used as a Memory name, that Memory is already curated by another agent or the agent itself, a Learner resource name is taken, or the edit would conflict with the agent's mounts. Setting `spec.learning: disabled` on the subject agent pauses its learner's triggers while keeping its history and configuration intact.
+Learning is turned on by default (`spec.learning`) for chat, autonomous and external agents you create. When you create an agent without setting `spec.learning: disabled`, the server attempts to align a companion Learner agent (`<agent>-learner`, `spec.type: learner`, `spec.subject: { agent: <agent> }`) on a daily UTC trigger. Companion Learner provisioning can be skipped with a server warning (`agent learns but has no learner`) if, for example, the Space grants no model or grants multiple models with no installation default, the agent's name cannot be used as a Memory name, that Memory is already curated by another agent or the agent itself, a Learner resource name is taken, or the edit would conflict with the agent's mounts. Setting `spec.learning: disabled` on the subject agent pauses its learner's triggers while keeping its history and configuration intact.
 
 The server supports two learner roles.
 
-- An agent Learner (`subject: { agent: <name> }`) watches one agent. For an autonomous agent, the server provisions a dedicated curated `Memory` (`remember` for the subject, `write` for the Learner), and the Learner commits Memory updates directly during its passes without waiting for Proposal approval. For a chat agent, the Learner proposes Functions and instruction edits and cannot write Memory (`a channel agent's learner may only read memory`). Agent Learners do not create new agents or Skills.
+- An agent Learner (`subject: { agent: <name> }`) watches one agent. For an autonomous agent, the server provisions a dedicated curated `Memory` (`remember` for the subject, `write` for the Learner), and the Learner commits Memory updates directly during its passes without waiting for Proposal approval. For a chat agent, the Learner proposes Functions and instruction edits and cannot write Memory (`a channel agent's learner may only read memory`). An external agent’s Learner has read-only Memory access and can propose a trial Function bound to a Channel input. Agent Learners do not create new agents or Skills.
 - A Space Researcher (`subject: { space: true }`) watches all agents in a Space against `SpaceProfile.spec.goal`. It must curate at least one Space `Memory` and can propose new agents, shared Skills, cross-agent Functions, promotions, and retirements.
 
-Learners run as normal agents inside your Space, so their own sessions and token spend appear beside the agents they watch. Inside code, a learner imports `@learning` (`facts`, `sessions`, `transcript`, `statistics`, `activate`, `check_function`, `propose`, `list_proposals`). A server-managed read watermark tracks which facts the learner has already processed (completed runs, Console or Slack emoji assessments, Function failures and fallbacks, Memory commits, and denied Proposals) and moves forward only after a pass completes. If a learner run fails, that bookmark stays put so the next pass sees the same facts, and human feedback recorded days later still reaches the learner.
+Learners run as normal agents inside your Space, so their own sessions and token spend appear beside the agents they watch. Inside code, a learner imports `@learning` (`facts`, `external_evidence`, `sessions`, `transcript`, `statistics`, `activate`, `check_function`, `propose`, `list_proposals`). A server-managed read watermark tracks which facts the learner has already processed (completed runs, Console or Slack emoji assessments, Function failures and fallbacks, Memory commits, and denied Proposals) and moves forward only after a pass completes. If a learner run fails, that bookmark stays put so the next pass sees the same facts, and human feedback recorded days later still reaches the learner.
 
 ## Admin review, `trial` graduation, and limits
 
-Learners commit Memory updates directly (for autonomous agents and Researchers), while code, agent, Skill, and trigger changes require an admin-approved `Proposal`. Proposals expire after 14 days, cap instruction edits at 20% of the current instruction length or 400 characters (whichever is larger), and reject unreferenced new Functions or Skills. See [Review learned Functions](/docs/agents/review-learned-functions/) for the step-by-step Console and Workspace MCP review workflow, **Track record**, **Side by side**, and **Revert run**.
+Learners commit Memory updates directly (for autonomous agents and Researchers), while code, agent, Skill, Channel and trigger changes require an admin-approved `Proposal`. Proposals expire after 14 days, cap instruction edits at 20% of the current instruction length or 400 characters (whichever is larger), and reject unreferenced new Functions or Skills. See [Review learned Functions](/docs/agents/review-learned-functions/) for the step-by-step Console and Workspace MCP review workflow, **Track record**, **Side by side**, and **Revert run**.
 
 A bound trigger runs the approved Function on real inputs during `trial`. The agent's model checks the result. The default learner instructions require at least three successful trials of the same revision, no failures or fallbacks, no human assessment of failure, and no unresolved review problems. The learner can then call `activate({ function, revision })` without another approval. The server checks the revision and stage but does not enforce the trial threshold.
 
 | Action or edit | Resulting stage | Notes |
 | --- | --- | --- |
-| New Function or changed `spec.source` | `trial` | Zeros per-revision invocation and fallback counters |
+| New Function or changed `spec.source` or required tool contracts | `trial` | Zeros per-revision invocation and fallback counters |
 | Changed `description` or `evidence` only (unchanged `source`) | Preserves `trial`, `active`, or `deprecated` | Resets `invalid` to `trial` once the revised document compiles cleanly |
 | Edit whose `spec.source` fails to compile | Rejected (no stage change) | Applying a non-compiling edit returns a compile error and leaves the current `trial` or `active` revision unchanged |
 | Unchanged operator-managed Function fails recompilation at startup | `invalid` | Recorded as `invalid` during startup declaration reconciliation and refused by both learner and admin activation until revised |
@@ -138,7 +140,7 @@ A bound trigger runs the approved Function on real inputs during `trial`. The ag
 | Admin **Activate** (`POST .../activate`) | `trial` or `deprecated` -> `active` (keeps `active`) | Acts on the current revision (`{"revision": "..."}` required, unknown fields rejected). Refuses `invalid` |
 | Admin **Deprecate** (`POST .../deprecate`) | `trial` or `active` -> `deprecated` (keeps `deprecated`) | Requires `{"revision": "..."}`. Refuses `invalid`. Remove `spec.run.function` from every bound trigger before deprecating (blocks new invocations while existing open sessions keep their pinned revision until closed) |
 
-To [take a Function off live traffic](/docs/agents/review-learned-functions/#remove-a-function-from-live-traffic), unbind its triggers first. Pausing a trigger keeps its binding.
+To [take a Function off live traffic](/docs/agents/review-learned-functions/#remove-a-function-from-live-traffic), unbind its triggers and Channel inputs first. Pausing a trigger keeps its binding.
 
 ## What ships and what is planned
 

@@ -3,6 +3,10 @@
 Submilli is the execution boundary, not the model loop. Keep the user's harness
 and provider. Do not introduce Submilli's own agent-server as a harness.
 
+For embedded TypeScript Pi with an Agents External Channel, follow the
+[Pi guide](pi.md) and stop here. The Blueprint, server credentials and session
+cleanup below apply to Runtime integrations.
+
 Choose just the relevant guide:
 
 - [Deep Agents](deepagents.md): in Python, the `langchain-submilli` middleware

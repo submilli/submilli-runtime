@@ -21,17 +21,17 @@ A workspace contains Spaces. Each Space brings together agents, people and the r
 
 ## Agents and sessions
 
-- **Agent.** A set of instructions, a model and access to selected tools. The agent writes code that runs in an isolated sandbox.
+- **Agent.** Instructions and access to selected tools. For external agents the application supplies the conversation model. Programs run in an isolated sandbox.
 - **Model.** The AI model an agent uses to interpret a task, write code or respond. A Space admin can select a model the workspace has granted to that Space.
 - **[Tools](/docs/agents/tools-and-mcp/).** Operations the agent can call, such as reading a record or sending a message. Packages, outbound MCP servers and HTTPS access connect agents to other systems.
-- **[Channels and triggers](/docs/agents/channels-and-triggers/).** A channel connects a conversation to an agent. A trigger starts a run from a schedule, webhook or API request.
-- **[Session](/docs/agents/security/#audit-evidence-and-session-transcripts).** One conversation or autonomous run. Its record includes the messages, executed programs, results and approval decisions.
+- **[Channels and triggers](/docs/agents/channels-and-triggers/).** A channel connects a conversation or an external delivery to an agent. A trigger starts a run from a schedule, webhook or API request.
+- **[Session](/docs/agents/security/#audit-evidence-and-session-transcripts).** A conversation, autonomous run or external delivery. For chat and autonomous runs, Agents records messages, programs, results and approval decisions. For an External Channel, Agents stores the opening request, executions and controller reports. The application owns the conversation transcript.
 
 ## Skills and reusable code
 
 - **[Skill](/docs/agents/learning/#skills).** Instructions in `SKILL.md` and supporting files an agent can load when it needs them. A team can share a procedure across agents.
 - **[Learner](/docs/agents/learning/).** A companion agent that reviews finished sessions and proposes improvements for an admin to review.
-- **[Function](/docs/agents/learning/#functions).** Code for a repeatable operation. After approval and live trials, a matching trigger can run the active Function directly. The code can still make permitted model calls.
+- **[Function](/docs/agents/learning/#functions).** Code for a repeatable operation. After approval and live trials, a matching trigger or an External Channel client can run the active Function directly. The code can still make permitted model calls.
 
 ## Inside a workspace
 
@@ -74,7 +74,7 @@ A [Space](/docs/agents/reference/resources/#space-cluster-user-group-and-cluster
 
 **What changes as the workflow grows?**
 
-- [Channels and triggers](/docs/agents/channels-and-triggers/) start sessions. Use a Channel for a conversation or a Trigger for a schedule, webhook or API call.
+- [Channels and triggers](/docs/agents/channels-and-triggers/) start sessions. Use a Channel for a conversation or external delivery and a Trigger for a schedule, webhook or API call.
 - [Packages](/docs/agents/tools-and-mcp/) supply reusable tools. Bind a [Secret](/docs/agents/tools-and-mcp/#wire-sealed-secrets-oauth-and-auth_proxy) by name to keep credentials in the vault. For approved HTTPS calls the auth proxy can add credentials outside the sandbox.
 - A Learner can propose a [Function](/docs/agents/review-learned-functions/) from successful sessions. Review the change and check trial results before relying on it for recurring work.
 - [Workspace MCP](/docs/agents/workspace-mcp/) lets a coding agent inspect [sessions](/docs/agents/security/#audit-evidence-and-session-transcripts) and preview configuration changes within the access you grant it.
@@ -89,20 +89,21 @@ From the Space home page you can see recent runs, spend, and open items needing 
 
 ### Channels and triggers
 
-Use a `Channel` for chat conversations and a `Trigger` for autonomous runs:
+Use a `Channel` for conversations or externally controlled jobs and a `Trigger` for autonomous runs.
 
 - Console chat for signed-in staff, supporting file uploads, pasted images, and browser takeover when a browser Package is attached.
 - Slack over outbound Socket Mode, supporting mentions, DMs, listen channels (`no_response`), Block Kit approval cards, private modals, and emoji ratings.
 - Embedded `useChat` streaming into your own web app over the Vercel AI SDK protocol with backend-issued `sct_` tokens and per-channel `allowed_origins`.
+- [External Channels](/docs/agents/embedded-pi/) for applications that own the conversation and invoke learned Functions on typed input.
 - Cron schedules, Linear or Google Cloud Pub/Sub webhooks, and HTTP API triggers for fresh autonomous runs.
 
 See [Channels and triggers](/docs/agents/channels-and-triggers/) for setup and verification.
 
 ### The learning loop
 
-New chat and autonomous agents start with learning enabled by default, and the server attempts to provision a companion Learner (provisioning can be skipped with a warning if, for example, the Space has no unambiguous default model or a resource name conflicts). Learner agents inspect finished transcripts, errors, and human ratings, commit notes directly to a Git-backed `Memory` for autonomous agents before any Proposal approval, and open `Proposal` diffs for new Functions, prompt edits, or trigger bindings. A Space-level Researcher looks across agents in a Space and can propose shared Skills, cross-agent Functions, or new agents.
+New user-managed chat, autonomous and external agents start with learning enabled by default, and the server attempts to provision a companion Learner (provisioning can be skipped with a warning if, for example, the Space has no unambiguous default model or a resource name conflicts). Learner agents inspect finished transcripts, errors, and human ratings, commit notes directly to a Git-backed `Memory` for autonomous agents before any Proposal approval, and open `Proposal` diffs for new Functions, prompt edits, trigger bindings or External Channel input bindings. A Space-level Researcher looks across agents in a Space and can propose shared Skills, cross-agent Functions, or new agents.
 
-A Space admin reviews proposed changes to code, agents, Skills, and triggers under **Proposals**. Memory commits are separate. [Revert run](/docs/agents/review-learned-functions/#roll-back-a-function-or-revert-a-learner-run) can undo the latest closed learner run under limited conditions. See [How agents learn](/docs/agents/learning/) for trial runs, activation, and fallback.
+A Space admin reviews proposed changes to code, agents, Skills, Channels and triggers under **Proposals**. Memory commits are separate. [Revert run](/docs/agents/review-learned-functions/#roll-back-a-function-or-revert-a-learner-run) can undo the latest closed learner run under limited conditions. See [How agents learn](/docs/agents/learning/) for trial runs, activation, and fallback.
 
 ### Isolation, permissions, and secrets
 
@@ -135,7 +136,7 @@ Submilli Agents embeds open-source [Submilli Runtime](/docs/runtime/) in the sam
 | Choose it when | You want a managed workspace with Console, channels, approvals, and learning | You keep your own agent framework and want WebAssembly sandboxing and Blueprint rules |
 | Models and tools | BYO providers (Anthropic, OpenAI, Bedrock, Gemini, xAI, or an OpenAI-compatible endpoint), Packages, outbound MCP | BYO model and harness (Vercel AI SDK, OpenAI Agents SDK, Claude Agent SDK, Mastra, Deep Agents, or custom) |
 | Where rules live | On each `Agent` (`spec.permissions`) inside Space grants | In a standalone Blueprint file (`blueprint.yaml`) |
-| Channels and control plane | Console chat, Slack, `useChat`, triggers, approvals queue, Workspace MCP | Not included (CLI, Rust crates, HTTP API, inbound `/mcp/<blueprint>`) |
+| Channels and control plane | Console chat, Slack, `useChat`, External Channels, triggers, approvals queue, Workspace MCP | Not included (CLI, Rust crates, HTTP API, inbound `/mcp/<blueprint>`) |
 | Learning loop | Memory, Skills, Functions, Learners, Researchers, Proposals | Not included |
 | Deployment | Submilli's cloud by default, or BYOC in your cloud account on the Enterprise plan | Self-hosted binary, container, or embedded Rust crate |
 | Durable execution | On by default | Off by default. [Turn it on](/docs/runtime/reference/run-recovery/) |
@@ -158,6 +159,6 @@ To call that workflow from an existing backend, expose it as an API trigger (`ki
 | Provisioning | Hosted workspaces provisioned by Submilli, plus BYOC container deployments ([Deploy BYOC](/docs/agents/deploy-byoc/)) | Self-serve workspace signup, Terraform modules and Helm charts |
 | Control plane and MCP | [YAML resources](/docs/agents/reference/resources/), immutable revisions, dry runs, Console, CLI, REST API, and [Workspace MCP tools](/docs/agents/reference/workspace-mcp/) | External IdP group claims in role bindings |
 | Models and tools | Anthropic, OpenAI, Bedrock, Gemini, xAI, OpenAI-compatible endpoints, GitHub Packages, and outbound Streamable HTTP MCP ([Tools](/docs/agents/tools-and-mcp/)) | Outbound `stdio` MCP, resources, sampling, and elicitation |
-| Channels and triggers | Console chat, Slack Socket Mode, `useChat`, cron schedules, Linear and Google Pub/Sub webhooks, and API triggers ([Channels](/docs/agents/channels-and-triggers/)) | `useChat` end-user JWT auth, webhook filters, signed callback delivery, email wait reminders |
+| Channels and triggers | Console chat, Slack Socket Mode, `useChat`, External Channels, cron schedules, Linear and Google Pub/Sub webhooks, and API triggers ([Channels](/docs/agents/channels-and-triggers/)) | `useChat` end-user JWT auth, webhook filters, signed callback delivery, email wait reminders |
 | Learning loop | Default-on learning, Git Memory, Skills, Functions, Learners, Researchers, Proposals, and revert ([Learning](/docs/agents/learning/)) | Per-space budgets, semantic Memory search, per-user Memory, remote Git mirror, offline replay |
 | Security and durability | Space grants, per-caller rules, XChaCha20-Poly1305 vault, `auth_proxy`, `submilli:human`, SQL transcripts, single-node crash recovery ([Security](/docs/agents/security/)) | Workspace audit view and SIEM sink, KMS key rotation, time-window limits, multi-node clustering, sagas |
