@@ -124,6 +124,29 @@ A run waiting on a permission approval still reports `state: "running"` with `qu
 | `GET` | `/v1/assistant/status` | Principal | Returns assistant readiness (`ready`, `unconfigured`, `unavailable`, or `forbidden`). |
 | `GET` | `/v1/assistant/setup` | Principal | Query `?model=<name>`. Prepares assistant setup documents for the chosen model. |
 
+## External Channel sessions
+
+Use a Principal with an explicit `external_controller` binding on the named Channel.
+Only the opener with a current grant can control the session or assess it through
+`POST /v1/console/sessions/{id}/assessments`. See [Embed Pi with External Channels](/docs/agents/embedded-pi/).
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `POST` | `/v1/spaces/{space}/channels/{channel}/sessions` | Open with `input: {type, data}`, a nonblank `prompt` or both, plus optional `tools`, `variables` and `secrets`. Returns `session_id`, `sequence` and `entry_decision`. Executes nothing. |
+| `GET` | `/v1/sessions/{id}/external` | Inspect pinned context, executions, pending calls, approvals, reports and completion. |
+| `POST` | `/v1/sessions/{id}/external/entry` | Invoke the selected entry as the first execution with only `expected_sequence`. Uses the original input and prompt. |
+| `POST` | `/v1/sessions/{id}/external/execute` | Submit TypeScript with `code` and `expected_sequence`. |
+| `GET` | `/v1/sessions/{id}/external/runs/{execution_id}` | Poll a running or suspended execution. |
+| `POST` | `/v1/sessions/{id}/external/runs/{execution_id}/resume` | Submit callback results by call ID. |
+| `POST` | `/v1/sessions/{id}/external/reports` | Record a customer activity with `expected_sequence` and `elapsed_ms`. |
+| `POST` | `/v1/sessions/{id}/external/finish` | Supply `expected_sequence`, `outcome` (`success`, `failure`, `inconclusive` or `cancelled`) and optional `customer_model_requests`. |
+
+Use a stable `Idempotency-Key` for each open, entry, execute, report and finish operation.
+Retry with the same body. Callback replies use the opaque call ID.
+For prompt conversion, send `input_type` with `prompt` and omit `input`. If conversion fails,
+a compatible Function can be `suggested` for model use. Only `selected` permits entry invocation.
+An `unbound` or `incompatible` decision starts no entry.
+
 ## Approvals and human questions
 
 | Method | Path | Auth | Request / Response |

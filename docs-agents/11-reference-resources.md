@@ -119,6 +119,7 @@ Workspace roles use `ClusterRoleBinding`. Space roles use `SpaceRoleBinding` and
 | Space admin | `admin` | Manage Space resources, inspect transcripts, and decide Proposals and approvals. |
 | Space user | `user` | Run agents, read Space resources and session metadata, and read own transcripts. |
 | Approver | `approver` | Review and decide approvals. |
+| External controller | `external_controller` | Open and control the caller’s own [External Channel sessions](/docs/agents/embedded-pi/) on the named Channel. |
 | Space improver | `space_improver` | Read sessions and transcripts across the Space. |
 | Session assessor | `session_assessor` | Record assessments. |
 | Trigger runner | `trigger_runner` | Start API triggers. |
@@ -164,10 +165,10 @@ spec:
 
 | Field | Required | Type and rules |
 | --- | --- | --- |
-| `spec.type` | No | `"chat"` (default), `"autonomous"`, or `"learner"`. |
+| `spec.type` | No | `"chat"` (default), `"autonomous"`, `"external"` or `"learner"`. External agents omit `model` and `model_settings`. |
 | `spec.subject` | Conditional | Required when `type: learner`, forbidden otherwise. Either `{ agent: "<name>" }` or `{ space: true }`. Immutable after creation. |
-| `spec.learning` | No | `"enabled"` or `"disabled"` (`chat` and `autonomous` only, forbidden on `learner`). When omitted, the server tries to create a missing companion learner. See [provisioning limits](/docs/agents/learning/#learners-and-researchers). |
-| `spec.model` | No | Granted `Model` name. Defaults to the installation default model list when omitted. |
+| `spec.learning` | No | `"enabled"` or `"disabled"` (`chat`, `autonomous` and `external`, forbidden on `learner`). When omitted, the server tries to create a missing companion learner. See [provisioning limits](/docs/agents/learning/#learners-and-researchers). |
+| `spec.model` | No | Granted `Model` name. Omit for external agents, which have no conversation model. Other agents use the installation default model list when omitted. |
 | `spec.instructions` | Yes | Prompt text, may interpolate `${vars.NAME}`. |
 | `spec.goal` | No | Hidden from the acting agent, read by learners and evaluators. |
 | `spec.variables` | No | Map of variable name to `{ required?: bool, identity?: bool, default?: string }`. At most one `identity: true` variable, which implies required and forbids `default`. |
@@ -183,7 +184,7 @@ spec:
 | `spec.git` | No | `{ identity: { name, email }, username? }`. Supports `${vars.NAME}`. Private remotes use a declared `GIT_TOKEN` secret. |
 | `spec.llm_models` | No | Granted `Model` names callable through `submilli:llm`. |
 | `spec.embedding_models` | No | Granted `EmbeddingModel` names callable through `submilli:embedding`. |
-| `spec.model_settings` | No | `{ max_output_tokens?: u64 }`. |
+| `spec.model_settings` | No | `{ max_output_tokens?: u64 }`. Omit for external agents. |
 | `spec.execution` | No | `{ approval_timeout?, max_duration?, max_memory?, max_fuel?, max_output?, max_llm_tokens? }`. Defaults: `approval_timeout` `86400s` (server default), `max_duration` `30s`, `max_memory` `256Mi`, `max_fuel` `1B`, `max_output` `1Mi`, `max_llm_tokens` `1M`. `max_duration` and `max_output` also accept `"unlimited"`. |
 | `spec.limits` | No | `{ max_session_state_bytes?, max_total_tokens?, max_model_calls_per_turn? }`. Defaults: 16 MiB state, no total token cap, 20 model calls per turn (accepts `"unlimited"`). |
 | `spec.root` | Yes | One-key map: `{ ephemeral: { size } }`, `{ per_session: { size } }`, or `{ volume: MountSpec }`. |
@@ -191,11 +192,12 @@ spec:
 
 ### `Channel`
 
-`spec` is a one-key map holding `console`, `use_chat`, or `slack`.
+`spec` is a one-key map holding `console`, `use_chat`, `external` or `slack`.
 
 | Key | Fields |
 | --- | --- |
 | `console` | `{ agent: string, instructions?: string }` |
+| `external` | `{ agent: string, instructions?: string, inputs: { <name>: { schema, function?: string } } }`. Each input uses JSON Schema 2020-12 with local references. A bound Function must be on trial or active and listed by the external Agent. |
 | `use_chat` | `{ agent: string, allowed_origins?: string[] }` |
 | `slack` | `{ enabled?: bool, service_account, app_token, bot_token, reactions?: { pass?, fail? }, channels?: { agent, instructions?, allowed_channels?, listen_channels? }, direct_messages?: { agent, instructions?, allowed_users?, principal?: "service_account" \| "user", on_unmatched_user?: "service_account" \| "deny" } }`. At least one of `channels` or `direct_messages` must be set. |
 
@@ -218,7 +220,8 @@ spec:
 | `metadata.name` | Yes | Lowercase kebab-case (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`), up to 64 ASCII bytes. |
 | `spec.description` | Yes | Single non-empty paragraph up to 2,048 UTF-8 bytes, no blank lines. |
 | `spec.source` | Yes | Synchronous Submilli TypeScript defining `export function run(...)`. Parameter and return types come from TypeScript directly (there are no YAML `parameters` or `result` schema fields). |
-| `spec.evidence` | No | List of distinct `{ session: string, sequence: u64 }` references (`sequence >= 1`). |
+| `spec.evidence` | No | List of distinct `{ session: string, sequence: u64 }` references (`sequence >= 1`) or `{ session: string, external_execution: u64 }` citations for verified external executions. |
+| `spec.external_tools` | No | Required tool contracts, each with `name`, `input_schema`, optional `output_schema` and optional `contract_version`. Omit tool descriptions. Changes to source or required contracts restart trial. |
 
 ### `Memory`
 
@@ -265,7 +268,7 @@ spec:
 | --- | --- |
 | `SpaceProfile` | Singleton per Space (`metadata.name: profile`), `spec: { description?: string, goal?: string }`. |
 | `ServiceAccount` | `spec: {}` (for `sma_` API tokens) or `spec: { subject: { provider: string, value: string } }` (OIDC workload identity). |
-| `SpaceRoleBinding` | One subject key (`user`, `group`, or `service_account`) plus `role` set to `admin`, `user`, `approver`, `space_improver`, `session_assessor`, `trigger_runner`, `console_user`, or `assistant_user`. |
+| `SpaceRoleBinding` | One subject key (`user`, `group`, or `service_account`) plus `role` set to `admin`, `user`, `approver`, `space_improver`, `session_assessor`, `trigger_runner`, `console_user`, `assistant_user` or `external_controller`. The last requires `spec.channel` naming one External Channel. |
 
 ## Global resources
 

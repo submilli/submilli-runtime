@@ -147,6 +147,7 @@ export default defineConfig({
               items: [
                 { label: "Workspace MCP", slug: "agents/workspace-mcp" },
                 { label: "Channels and triggers", slug: "agents/channels-and-triggers" },
+                { label: "Embed Pi with External Channels", slug: "agents/embedded-pi" },
                 { label: "Packages, outbound MCP, and secrets", slug: "agents/tools-and-mcp" },
                 { label: "Permissions and approvals", slug: "agents/permissions-and-approvals" },
                 { label: "Review learned Functions", slug: "agents/review-learned-functions" },

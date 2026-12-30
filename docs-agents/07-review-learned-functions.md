@@ -9,7 +9,9 @@ sidebar:
   order: 7
 ---
 
-In Submilli Agents, chat and autonomous agents you create ship with learning turned on by default (`spec.learning`). As an agent finishes real runs, its Learner inspects transcripts, failures, and feedback, then opens a `Proposal` when a repeating task can move into tested TypeScript code (`kind: Function`) or sharper instructions. Nothing in a Proposal changes your agent or trigger until a **Space admin** approves it.
+In Submilli Agents, chat, autonomous and external agents you create ship with learning turned on by default (`spec.learning`). As an agent finishes real runs, its Learner inspects transcripts, failures, and feedback, then opens a `Proposal` when a repeating task can move into tested TypeScript code (`kind: Function`) or sharper instructions. Nothing in a Proposal changes your agent or trigger until a **Space admin** approves it.
+
+For an [External Channel](/docs/agents/embedded-pi/#review-the-proposal), review the Function, Agent adoption and one input binding together. Pi handles trial review in the same session. The trigger examples below use the agent’s model.
 
 Before you review a Proposal, confirm that you have:
 
@@ -44,7 +46,7 @@ Click **Review** to open a Proposal and check four things before you decide:
 
 1. Check the header status and warning banners. The Console dry-runs the change set against current revisions right away. If a target resource changed after the learner opened the Proposal, **This proposal is outdated** appears and **Approve** is hidden. Watch as well for **Dry run failed** or **Not tested**.
 2. Check **What it can save**. This is a projection for one trigger based on recent runs. **Cost per run** compares the average of recent fully priced model runs with the estimated cost of using the Function. The monthly estimate accounts for trigger frequency and the share of runs the Function covers.
-3. Read **Why this change** and **Check before you approve**. Expand **Read full reasoning** or **Open the learner session**. For a new Function, use [`get_proposal` and `read_transcript`](/docs/agents/reference/workspace-mcp/) to inspect the cited sessions before approval. **Evidence** links appear on the Function page after application.
+3. Read **Why this change** and **Check before you approve**. Expand **Read full reasoning** or **Open the learner session**. Use [`get_proposal`](/docs/agents/reference/workspace-mcp/) to inspect the citations. For transcript sequences, use `read_transcript`. For an external execution, the opener with a live controller grant can [read the external session](/docs/agents/reference/api/#external-channel-sessions) with `GET /v1/sessions/{id}/external` and match `executions[].turn` to `external_execution`.
 4. Read the expanded **Changes** list. Proposals bundle related YAML documents in dependency order, such as a new `Function`, the `Agent` edit adding it to `spec.functions`, and the `Trigger` update setting `spec.run.function`. Inspect the TypeScript (`export function run(...)`) and each YAML diff.
 
 ## Approve or deny the Proposal
@@ -64,23 +66,23 @@ To check individual sessions, switch to **Side by side** and select one **Before
 
 ## Monitor trial runs, activation, and fallbacks
 
-New Functions and edits that change `spec.source` start in `trial`, where each bound trigger run executes the Function code first and hands the output to the agent's model to verify. Under **Learning** → **Functions**, click the Function to check `Invocations`, `Failures`, `Fallbacks`, recent runs, and **Evidence** links (`<session-id> · #12`, which can be empty for manually authored Functions) back to cited source transcripts.
+New Functions and edits that change `spec.source` or required tool contracts start in `trial`, where each bound trigger run executes the Function code first and hands the output to the agent's model to verify. Under **Learning** → **Functions**, click the Function to check `Invocations`, `Failures`, `Fallbacks`, recent runs and **Evidence**. Transcript citations link to a sequence such as `<session-id> · #12`. External citations show `<session-id> · Execution 1` without a transcript link. Manually authored Functions can have no citations.
 
 The default learner instructions require at least three successful trial runs on the same revision, no failures or fallbacks, no human assessment of failure, and no unresolved review problems. The server does not enforce that threshold. It enforces these stage transitions:
 
 | Action or edit | Resulting stage | Notes |
 | --- | --- | --- |
-| Create Function or change `spec.source` | `trial` | Resets per-revision counters to zero |
+| Create Function or change `spec.source` or required tool contracts | `trial` | Resets per-revision counters to zero |
 | Edit `description` or `evidence` only (same `source`) | Preserves `trial`, `active`, or `deprecated` | Resets `invalid` to `trial` once the revised document compiles cleanly |
 | Edit whose `spec.source` fails to compile | Rejected (no stage change) | Applying a non-compiling revision returns a compile error and leaves the existing `trial` or `active` revision unchanged |
 | Unchanged operator-managed Function fails recompilation at startup | `invalid` | Recorded as `invalid` during startup declaration reconciliation and refused by both learner and admin activation until revised |
-| Learner `activate({ function, revision })` | `trial` -> `active` (keeps `active`) | Requires the current revision. Refuses `deprecated` and `invalid`. |
+| Learner `activate({ function, revision })` | `trial` -> `active` (keeps `active`) | Requires the current revision and authority over the subject. Refuses `deprecated` and `invalid`. |
 | Admin **Activate** (`POST .../activate`) | `trial` or `deprecated` -> `active` (keeps `active`) | Acts on the current revision (`{"revision": "..."}` required, unknown fields rejected). Refuses `invalid` |
 | Admin **Deprecate** (`POST .../deprecate`) | `trial` or `active` -> `deprecated` (keeps `deprecated`) | Requires `{"revision": "..."}`. Refuses `invalid`. Blocks new invocations (existing open sessions retain their pinned Function revision until closed) |
 
 An `active` Function can finish matching trigger runs without asking the agent's model to review the result. The code can still make permitted model calls. To test [human escalation](/docs/agents/learning/#decide-who-handles-an-exception), return a review result from code that makes no model calls. Check that your application receives it and that `Fallbacks` stays unchanged.
 
-Any thrown error, bad argument, denied Capability, or `escalate(reason)` increments `Fallbacks` and lets the agent's model finish the turn.
+On a Trigger, a thrown error, bad argument, denied Capability or `escalate(reason)` increments `Fallbacks` and lets the agent's model finish the turn. On an External Channel, Pi stops on denial or budget exhaustion. Reconcile uncertain effects before continuing.
 
 Realized savings appear under **Saved so far** on the Function and Proposal pages (separate from projected monthly savings). **Saved so far** sums `(baseline - measured cost)` across closed runs served by the Function, including `trial` runs at their real model-review cost (which can be negative until the Function graduates to `active`). Failed runs, active runs that fell back to the agent's model, and runs with missing price or usage data are excluded.
 
@@ -98,8 +100,8 @@ To pause learning, turn **Learning** off under **Agents** → `<your-agent>` →
 
 ### Remove a Function from live traffic
 
-1. Remove `spec.run.function` from every bound trigger. Pausing a trigger leaves the binding in place and still allows manual **Run now** for schedules.
-2. Run an enabled, unbound trigger and check that the agent completes the task through its model.
+1. Remove `spec.external.inputs.<type>.function` from every bound Channel input and `spec.run.function` from every bound trigger. Pausing a trigger leaves the binding in place and still allows manual **Run now** for schedules.
+2. For an External Channel, open a fresh session and check for `unbound`. For a Trigger, run an enabled, unbound trigger and check that the agent completes the task through its model.
 3. Under **Learning** → **Functions** → `<function-name>` → **More actions**, select **Deprecate function**. Learners cannot reactivate a deprecated Function.
 4. For immediate cutoff, inspect [open sessions](/docs/agents/reference/api/#sessions-usechat-console-chat-and-executions) for pinned copies of the Function. Cancel active turns and close affected sessions. Filtering by Function alone misses sessions that have not called it.
 
