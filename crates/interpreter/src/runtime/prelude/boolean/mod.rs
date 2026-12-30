@@ -204,6 +204,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `Boolean` constructor — call `Boolean(x)` to convert any value to a boolean by its truthiness. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

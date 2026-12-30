@@ -1415,6 +1415,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 type_predicate: None,
                 doc: doc("/** Internal: concatenate two strings. */"),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -1431,6 +1432,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 type_predicate: None,
                 doc: doc("/** Internal: structural string equality. */"),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -1447,6 +1449,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 type_predicate: None,
                 doc: doc("/** Internal: UTF-16 code-unit length. */"),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -1463,6 +1466,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 type_predicate: None,
                 doc: doc("/** Internal: `s[index]`, throwing `RangeError` out of range. */"),
             },
+            type_only: false,
         },
     );
     // `ret: Boolean` only to get an i32 result; the value is a comparison sign,
@@ -1481,6 +1485,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 type_predicate: None,
                 doc: doc("/** Internal: lexicographic compare; i32 sign result. */"),
             },
+            type_only: false,
         },
     );
 
@@ -1502,6 +1507,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ty: Type::String,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }
@@ -2389,6 +2395,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `String` constructor — call `String(x)` to convert any value to a string via its `toString()` method. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

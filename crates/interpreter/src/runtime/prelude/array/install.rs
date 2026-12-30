@@ -2164,6 +2164,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `Array` constructor — call `Array.isArray(x)` to runtime-check whether a value is an array. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

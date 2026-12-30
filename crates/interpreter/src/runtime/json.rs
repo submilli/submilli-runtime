@@ -1161,6 +1161,7 @@ pub(super) fn json_module_definitions() -> PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
     insert_json_host_fn(&mut defs, "parse", vec![Param::new("text", Type::String)]);
@@ -1212,6 +1213,7 @@ fn insert_json_host_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Pa
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
 }

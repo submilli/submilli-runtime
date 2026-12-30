@@ -134,7 +134,12 @@ pub fn project_declaration(
     let callable_statics = CallableStatics::collect(defs);
     let mut gated = Gated::default();
     let mut non_callable_gated = Gated::default();
-    retain_values(&mut declaration.values, availability, &mut gated);
+    retain_values(
+        &mut declaration.values,
+        availability,
+        &mut gated,
+        &mut non_callable_gated,
+    );
     for symbol in declaration.types.values_mut() {
         retain_members(
             symbol,
@@ -146,7 +151,12 @@ pub fn project_declaration(
     }
     let mut pending: Vec<&mut NamespaceSymbol> = declaration.namespaces.values_mut().collect();
     while let Some(namespace) = pending.pop() {
-        retain_values(&mut namespace.values, availability, &mut gated);
+        retain_values(
+            &mut namespace.values,
+            availability,
+            &mut gated,
+            &mut non_callable_gated,
+        );
         for symbol in namespace.types.values_mut() {
             retain_members(
                 symbol,
@@ -189,9 +199,17 @@ fn retain_values(
     values: &mut BTreeMap<String, ValueSymbol>,
     availability: &dyn DocAvailability,
     gated: &mut Gated,
+    non_callable_gated: &mut Gated,
 ) {
     values.retain(|_, symbol| match &mut symbol.kind {
-        ValueKind::Function { doc, .. } => keep_callable(doc, availability, gated),
+        ValueKind::Function { doc, .. } => {
+            let target = if symbol.type_only {
+                &mut *non_callable_gated
+            } else {
+                &mut *gated
+            };
+            keep_callable(doc, availability, target)
+        }
         ValueKind::Let { .. } | ValueKind::Const { .. } => true,
     });
 }
@@ -512,7 +530,8 @@ fn reached_types(declaration: &PackageDeclaration, roots: Vec<String>) -> BTreeS
     reached
 }
 
-/// Function names and complete descriptions in an already scoped declaration.
+/// Names and complete descriptions of the functions a program can call in an
+/// already scoped declaration.
 pub fn function_index(declaration: &PackageDeclaration) -> String {
     let mut lines = BTreeMap::new();
     for (name, value) in &declaration.values {
@@ -538,6 +557,9 @@ pub fn function_index(declaration: &PackageDeclaration) -> String {
 }
 
 fn index_function(lines: &mut BTreeMap<String, String>, name: String, value: &ValueSymbol) {
+    if value.type_only {
+        return;
+    }
     if let ValueKind::Function { doc, .. } = &value.kind {
         let description = doc
             .as_ref()
@@ -1284,6 +1306,34 @@ mod tests {
         );
         assert!(!denied_public.usable);
         assert!(!denied_public.declaration.types.contains_key("Store"));
+    }
+
+    #[test]
+    fn a_type_only_function_does_not_drive_projection_usability() {
+        let mut defs = declaration(SOURCE);
+        defs.types.remove("Client");
+        defs.values.get_mut("listIssues").unwrap().type_only = true;
+
+        assert!(!function_index(&defs).contains("listIssues"));
+        assert!(function_index(&defs).contains("createIssue"));
+        assert!(select_documentation(&defs, &["listIssues".into()]).is_ok());
+
+        let deny_write = Fixed {
+            denied: &["acme.test/write"],
+            noted: &[],
+        };
+        let projection = project_declaration(&defs, &deny_write);
+        assert!(!projection.usable, "nothing gated is left to call");
+        assert!(projection.declaration.values.contains_key("listIssues"));
+
+        let deny_read = Fixed {
+            denied: &["acme.test/read"],
+            noted: &[],
+        };
+        let projection = project_declaration(&defs, &deny_read);
+        assert!(projection.usable);
+        assert!(!projection.declaration.values.contains_key("listIssues"));
+        assert!(!projection.declaration.types.contains_key("Team"));
     }
 
     #[test]

@@ -2009,3 +2009,31 @@ fn temporal_decoder_rejects_before_run_and_preserves_plain_validation() {
         assert_eq!(http.call_count(), 1);
     });
 }
+
+#[test]
+fn a_type_only_run_is_not_a_run_export() {
+    let source = "export function run(): number { return 1; }";
+    let mut declaration = compile_package(
+        "@functions/typed",
+        ModulePath::from("lib"),
+        &[PackageSourceModule {
+            path: ModulePath::from("lib"),
+            source,
+        }],
+        &[],
+    )
+    .unwrap()
+    .declaration;
+    let plan = FunctionInvokePlan {
+        arguments: Vec::new(),
+        return_type: crate::Type::Number,
+    };
+    assert!(build_runtime_invoke_plan("typed", source, &declaration, Some(&plan)).is_ok());
+
+    // As a front end declares `export type { run }`.
+    declaration.values.get_mut("run").unwrap().type_only = true;
+    assert!(matches!(
+        build_runtime_invoke_plan("typed", source, &declaration, Some(&plan)),
+        Err(FunctionCompileFailure::MissingRunExport { .. })
+    ));
+}

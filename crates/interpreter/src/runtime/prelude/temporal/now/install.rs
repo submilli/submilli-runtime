@@ -271,6 +271,7 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     };
     let now = NamespaceSymbol {
         name: "Now".to_string(),
@@ -306,6 +307,7 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
                         type_predicate: None,
                         doc: None,
                     },
+                    type_only: false,
                 },
             ),
         ]),

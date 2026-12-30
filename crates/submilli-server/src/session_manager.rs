@@ -3125,7 +3125,7 @@ impl SessionManager {
     ) -> Result<Arc<dyn interpreter::runtime::session_finalizers::SessionFinalizers>, String> {
         let mut package_versions = std::collections::BTreeMap::new();
         for module in &packages.modules {
-            if !module.declaration.values.contains_key("finalizer") {
+            if module.declaration.exported_value("finalizer").is_none() {
                 continue;
             }
             let required =

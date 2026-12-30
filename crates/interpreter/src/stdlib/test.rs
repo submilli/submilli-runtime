@@ -54,6 +54,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/**\n * Start a new named test segment. Everything between this call and the next `label` (or the end of `main`) is reported under `description`; the segment passes if execution reaches the next boundary without throwing. A test file with no `label` calls is reported as a single anonymous test.\n * @param description Human-readable name for the segment.\n */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -91,6 +92,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/**\n * Run `fn` and assert that it throws an `Error`, returning the caught error for inspection. Fails the test if `fn` returns without throwing. When `errorType` is given, also asserts the caught error's `name` equals it.\n * @param fn The closure expected to throw.\n * @param errorType Optional expected value of the caught error's `name`.\n */",
                 ),
             },
+            type_only: false,
         },
     );
     defs

@@ -1024,6 +1024,7 @@ mod tests {
                         predicate: None,
                     }],
                 },
+                type_only: false,
             },
         );
         pkg.values.insert(
@@ -1045,6 +1046,7 @@ mod tests {
                         predicate: None,
                     }],
                 },
+                type_only: false,
             },
         );
 

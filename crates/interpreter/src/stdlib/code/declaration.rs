@@ -205,6 +205,7 @@ fn insert(defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret: Ty
                 type_predicate: None,
                 doc: crate::doc(FileId::CODE, doc),
             },
+            type_only: false,
         },
     );
 }

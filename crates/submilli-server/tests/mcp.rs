@@ -397,6 +397,7 @@ fn test_package_declaration(name: &str) -> PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
     defs

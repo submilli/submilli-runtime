@@ -93,6 +93,7 @@ pub(crate) fn namespace_symbol() -> NamespaceSymbol {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }
@@ -111,6 +112,7 @@ pub(crate) fn namespace_symbol() -> NamespaceSymbol {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }
@@ -131,6 +133,7 @@ pub(crate) fn namespace_symbol() -> NamespaceSymbol {
                     "/** Pseudo-random number in `[0, 1)`. Not suitable for cryptographic use — reach for `submilli:crypto.randomBytes` instead. */",
                 ),
             },
+            type_only: false,
         },
     );
     for (name, _) in BINARY {
@@ -157,6 +160,7 @@ pub(crate) fn namespace_symbol() -> NamespaceSymbol {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }
@@ -175,6 +179,7 @@ pub(crate) fn namespace_symbol() -> NamespaceSymbol {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }

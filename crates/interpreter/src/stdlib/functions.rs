@@ -64,6 +64,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/**\n * Abort the current function run and hand control back to the host with `reason`.\n *\n * Call `escalate` before performing external side effects (such as HTTP writes, messages, or state mutations): an escalated function run terminates immediately and will not be resumed.\n * @param reason Why the function cannot safely complete without host or model intervention.\n */",
                 ),
             },
+            type_only: false,
         },
     );
     defs

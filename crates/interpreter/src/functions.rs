@@ -1131,7 +1131,7 @@ fn build_runtime_invoke_plan(
     declaration: &PackageDeclaration,
     invoke_plan: Option<&FunctionInvokePlan>,
 ) -> Result<RuntimeInvokePlan, FunctionCompileFailure> {
-    let Some(run_symbol) = declaration.values.get("run") else {
+    let Some(run_symbol) = declaration.exported_value("run") else {
         return Err(FunctionCompileFailure::MissingRunExport {
             function: function_name.to_string(),
             line: 1,

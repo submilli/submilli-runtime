@@ -96,6 +96,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/**\n * Perform one atomic WebSocket RPC exchange: connect, send `messages` in order, wait for the first (or `matchJson`-matching) reply frame, close cleanly, and return it. Recorded atomically for durable replay. Blueprint `auth_proxy` rules are never injected into WebSocket handshakes, and `auth_proxy` hosts always require `wss://`.\n * @param url Absolute `wss://` (or `ws://` when permitted by transport policy) URL without dot segments, fragments, port 0, or userinfo.\n * @param messages One frame or an ordered array of 0–16 frames to send after handshake.\n * @param options Optional plain object with headers, subprotocols, declarative JSON reply matcher, and bounds.\n * @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol, message_count: number, payload_bytes: number, timeout_ms: number }\n */",
                 ),
             },
+            type_only: false,
         },
     );
 

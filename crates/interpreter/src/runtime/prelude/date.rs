@@ -93,6 +93,7 @@ pub(super) fn declare_types(defs: &mut PackageDeclaration) {
                 ty: Type::prelude_interface("DateConstructor".to_string(), Vec::new()),
                 doc: doc("/** Only `Date.UTC(...)`. Use `Temporal` for everything else. */"),
             },
+            type_only: false,
         },
     );
 }

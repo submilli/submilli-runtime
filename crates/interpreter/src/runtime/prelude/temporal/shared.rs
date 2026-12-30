@@ -1817,6 +1817,7 @@ pub(super) fn declare_direct_fn(
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
 }
@@ -2976,6 +2977,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: temporal_ref("InstantConstructor"),
                 doc: doc("/** The `Temporal.Instant` constructor. */"),
             },
+            type_only: false,
         },
     );
 
@@ -3637,6 +3639,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: temporal_ref("DurationConstructor"),
                 doc: doc("/** The `Temporal.Duration` constructor. */"),
             },
+            type_only: false,
         },
     );
 
@@ -4079,6 +4082,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: temporal_ref("ZonedDateTimeConstructor"),
                 doc: doc("/** The `Temporal.ZonedDateTime` constructor. */"),
             },
+            type_only: false,
         },
     );
 
@@ -4558,6 +4562,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The current wall-clock instant. Non-deterministic — reads the system clock. */",
                 ),
             },
+            type_only: false,
         },
     );
     now.values.insert(
@@ -4576,6 +4581,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The system IANA time-zone id (or `\"UTC\"` if the system zone can't be detected). Non-deterministic. */",
                 ),
             },
+            type_only: false,
         },
     );
     now.values.insert(
@@ -4598,6 +4604,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The current ZonedDateTime in `tz`, or the system zone if `tz` is omitted / undefined. Non-deterministic. */",
                 ),
             },
+            type_only: false,
         },
     );
     let mut insert_now_plain = |name: &str, ret: Type, doc_text: &'static str| {
@@ -4619,6 +4626,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     type_predicate: None,
                     doc: doc(doc_text),
                 },
+                type_only: false,
             },
         );
     };
@@ -4657,6 +4665,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The current ZonedDateTime in `tz`, or the system zone if `tz` is undefined. Non-deterministic. Alias of `zonedDateTimeISO` (our subset has no calendar argument). */",
                 ),
             },
+            type_only: false,
         },
     );
     temporal.namespaces.insert("Now".to_string(), now);

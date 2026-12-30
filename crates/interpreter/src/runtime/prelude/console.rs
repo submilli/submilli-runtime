@@ -239,6 +239,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: Type::prelude_interface("Console".to_string(), Vec::new()),
                 doc: doc("/** The global console used for diagnostic output. */"),
             },
+            type_only: false,
         },
     );
 }

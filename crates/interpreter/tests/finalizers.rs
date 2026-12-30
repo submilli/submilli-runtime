@@ -591,3 +591,84 @@ export function finalizer(key: string, value: Lease): void { console.log(value.o
     };
     assert!(message.contains(r#"$["owner"]["name"]"#), "{message}");
 }
+
+/// Compiles as the engine's front end does, with `finalizer` exported as
+/// `export type { finalizer }`.
+struct TypeOnlyFinalizer;
+
+impl submilli_engine::FrontEnd for TypeOnlyFinalizer {
+    fn parse_script(
+        &self,
+        source: String,
+        file: submilli_engine::FileId,
+    ) -> Box<dyn submilli_engine::ParsedScript> {
+        submilli_engine::EngineFrontEnd.parse_script(source, file)
+    }
+
+    fn check_package(
+        &self,
+        request: &submilli_engine::PackageRequest<'_>,
+    ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+        let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+        let finalizer = checked.declaration.values.get_mut("finalizer").unwrap();
+        finalizer.type_only = true;
+        Ok(checked)
+    }
+}
+
+#[tokio::test]
+async fn a_type_only_finalizer_is_unavailable() {
+    let mut packages = cleanup(RECORDING);
+    let finalizer = packages[0].declaration.values.get_mut("finalizer").unwrap();
+    finalizer.type_only = true;
+    let outcome = invoke(&packages, r#"{"id":"l-1"}"#).await;
+    assert!(
+        matches!(outcome.result, Err(FinalizerError::Unavailable(_))),
+        "{:?}",
+        outcome.result
+    );
+    assert_eq!(outcome.console, "");
+}
+
+#[test]
+fn a_type_only_finalizer_cannot_be_registered() {
+    let modules = [PackageSourceModule {
+        path: ModulePath::from("lib"),
+        source: r#"import session from "submilli:session";
+export function finalizer(key: string, value: string): void {}
+export function open(): void { session.registerFinalizer("k", "v"); }"#,
+    }];
+    // Exported as a value, the same finalizer can be registered.
+    package(CLEANUP, modules[0].source, &[]);
+
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let package_modules = submilli_engine::compile::package_modules(&sources);
+    let runtime = submilli_engine::runtime_declarations();
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib_refs: Vec<_> = stdlib.iter().collect();
+    let config = std::collections::BTreeMap::new();
+    let error = submilli_engine::compile::compile_package_request(
+        &TypeOnlyFinalizer,
+        &submilli_engine::PackageRequest {
+            name: CLEANUP,
+            root_module: &ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib_refs,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect_err("a type-only finalizer has no value to call");
+    assert!(
+        error.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("requires this package to export finalizer")),
+        "{:#?}",
+        error.diagnostics
+    );
+}

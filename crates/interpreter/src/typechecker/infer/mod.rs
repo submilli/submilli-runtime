@@ -1480,6 +1480,7 @@ impl<'a> Inferer<'a> {
                         doc: global.doc.clone(),
                     },
                 },
+                type_only: false,
             };
             self.current_module_symbols
                 .values
@@ -1513,6 +1514,7 @@ impl<'a> Inferer<'a> {
                     type_predicate: function.type_predicate.clone(),
                     doc: function.doc.clone(),
                 },
+                type_only: false,
             };
             self.current_module_symbols
                 .values

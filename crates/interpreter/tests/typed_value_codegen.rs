@@ -11182,10 +11182,10 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
 }
 
 #[test]
-fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
+fn type_only_exports_survive_codegen_and_package_declaration() {
     // Exercise the full `compile_checked_package` pipeline (rules, authority,
     // codegen) with `type_only = true` coming from a front end (as ts-rust does
-    // for `export type { Handle, Mode, Tag }`).
+    // for `export type { Handle, Mode, Tag, scale, limit }`).
     struct TypeOnlyFrontEnd;
     impl submilli_engine::FrontEnd for TypeOnlyFrontEnd {
         fn parse_script(
@@ -11207,6 +11207,14 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
                     .types
                     .get_mut(name)
                     .unwrap_or_else(|| panic!("missing exported type `{name}`"))
+                    .type_only = true;
+            }
+            for name in ["scale", "limit"] {
+                checked
+                    .declaration
+                    .values
+                    .get_mut(name)
+                    .unwrap_or_else(|| panic!("missing exported value `{name}`"))
                     .type_only = true;
             }
             Ok(checked)
@@ -11251,6 +11259,12 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
         export function describe(handle: Handle, mode: Mode, tag: Tag): string {
             return String(handle.value) + ":" + String(mode) + ":" + tag;
         }
+
+        export function scale(value: number): number {
+            return value * 2;
+        }
+
+        export const limit: number = 3;
     "#;
     let modules = [submilli_engine::compile::PackageSourceModule {
         path: submilli_engine::ModulePath::from("lib"),
@@ -11290,6 +11304,12 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
             "type_only should round-trip for `{name}`"
         );
     }
+    for name in ["scale", "limit"] {
+        assert!(
+            decoded.values[name].type_only,
+            "type_only should round-trip for `{name}`"
+        );
+    }
 
     let d_ts = submilli_engine::packages::render_packages_d_ts(&[&decoded], &[]);
     assert!(d_ts.contains("  class Handle {\n"), "{d_ts}");
@@ -11307,11 +11327,11 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
     assert!(docs.contains("export type { Mode };"), "{docs}");
     assert!(docs.contains("export type { Tag };"), "{docs}");
 
-    // Consumer uses `Handle`, `Mode`, and `Tag` only in type positions (via
+    // Consumer uses the type-only exports only in type positions (via
     // `import type`), never as runtime values (`new Handle()`, `Handle.label`,
-    // `Mode.Active`, `Tag.Ok`).
+    // `Mode.Active`, `Tag.Ok`, `scale(1)`).
     let consumer = r#"
-        import type { Handle, Mode, Tag } from "@test/typeonly";
+        import type { Handle, Mode, Tag, scale, limit } from "@test/typeonly";
         import {
             makeHandle,
             currentMode,
@@ -11327,7 +11347,9 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
             const handle: Handle = makeHandle(21);
             const mode: Mode = currentMode();
             const tag: Tag = currentTag();
-            return inspect(handle, mode, tag);
+            const triple: typeof scale = (value) => value * 3;
+            const most: typeof limit = 4;
+            return inspect(handle, mode, tag) + "|" + String(triple(most));
         }
     "#;
     let output = std::thread::Builder::new()
@@ -11402,8 +11424,8 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
         .unwrap()
         .join()
         .unwrap();
-    // Node: `21|42|21:1:ok`.
-    assert_eq!(output, "21|42|21:1:ok");
+    // Node: `21|42|21:1:ok|12`.
+    assert_eq!(output, "21|42|21:1:ok|12");
 }
 
 #[test]
@@ -12832,6 +12854,7 @@ fn overloaded_package_function_value_and_calls() {
                 )],
             ),
             declaration_span: submilli_engine::Span::at(FileId(0)),
+            type_only: false,
         },
     );
     let host_src = r#"

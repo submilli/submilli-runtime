@@ -69,6 +69,7 @@ pub fn package_declaration() -> PackageDeclaration {
                      against rules. Serialized to JSON at the host boundary.\n */",
                 ),
             },
+            type_only: false,
         },
     );
     defs

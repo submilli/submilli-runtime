@@ -156,6 +156,7 @@ pub(crate) fn declare_method(
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
 }

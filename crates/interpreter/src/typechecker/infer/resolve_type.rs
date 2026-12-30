@@ -1418,6 +1418,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         package

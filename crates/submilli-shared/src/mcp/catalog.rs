@@ -157,6 +157,7 @@ fn register_tool(
                 type_predicate: None,
                 doc: Some(tool_doc(tool.description.as_deref(), resolved)),
             },
+            type_only: false,
         },
     );
 }

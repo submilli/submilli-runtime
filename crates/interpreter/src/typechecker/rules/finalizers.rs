@@ -36,7 +36,7 @@ pub(super) fn run(
     resolver: TypeResolver<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), CompilerFailure> {
-    let finalizer = declaration.values.get("finalizer");
+    let finalizer = declaration.exported_value("finalizer");
     let value_type = finalizer.and_then(|symbol| {
         let ty = value_type(&symbol.kind);
         if ty.is_none() {

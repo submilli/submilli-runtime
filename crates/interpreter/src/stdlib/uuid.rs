@@ -56,6 +56,7 @@ fn insert_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret:
                 type_predicate: None,
                 doc: crate::doc(crate::FileId::UUID, doc),
             },
+            type_only: false,
         },
     );
 }

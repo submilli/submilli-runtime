@@ -26,6 +26,7 @@ fn declaring(ty: Type) -> PackageDeclaration {
             mangled_name: submilli_engine::mangle::package_symbol("dep", "value"),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Const { ty, doc: None },
+            type_only: false,
         },
     );
     declaration
