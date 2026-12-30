@@ -77,8 +77,9 @@ In the first comment block of a case:
 - `// expect-error: <substring>` — pins a **by-design compile error**
   (documented divergence). Compilation must fail, and some diagnostic's
   message must contain each substring.
-- `// expect-help: <substring>` — beside an `expect-error`: some
-  diagnostic's help or notes must contain the substring.
+- `// expect-help: <substring>` — belongs to the closest `expect-error`
+  above it: the help or notes of an error that line matches must contain the
+  substring.
 - `// expect-fail: <reason>` — **known gap**: the standard says this should
   work and it currently doesn't. The ported case keeps asserting the
   *standard* behavior; the runner requires it to fail (compile error or

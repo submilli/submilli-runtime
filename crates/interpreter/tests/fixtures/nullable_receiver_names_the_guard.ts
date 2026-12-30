@@ -9,13 +9,10 @@
 // than the generic message it replaces, and costs the reader that message's
 // type dump as well.
 // expect-error: 'x' is possibly 'null'.
+// expect-help: guard first — `if (x !== null) { … x.f … }` — or read it as `x?.f`, or assert non-null with `x!.f`
 // expect-error: Object is possibly 'null'.
 // expect-help: cannot read field `f` on `A | null`: the receiver can be `null`
-// expect-help: guard first — `if (x !== null) { … x.f … }` — or read it as `x?.f`, or assert non-null with `x!.f`
 // expect-error: 'y' is possibly 'null'.
-// expect-error: 'c' is possibly 'null'.
-// expect-error: 'd' is possibly 'null'.
-// expect-help: cannot assign to field `f` of `A | null`: the receiver can be `null`
 // expect-help: guard first — `if (y !== null) { y.f = … }` — or assert non-null with `y!.f = …`
 // A nullable *interface* receiver reaches the same pair.
 // expect-error: 'i' is possibly 'null'.
@@ -23,13 +20,18 @@
 // A read-modify-write names its own operator: `p!.f = …` is a different edit
 // from `p.f++`, and a rewrite that compiles but is not the edit still costs a
 // round trip.
+// expect-error: 'c' is possibly 'null'.
 // expect-help: guard first — `if (c !== null) { c.f += … }` — or assert non-null with `c!.f += …`
+// expect-error: 'd' is possibly 'null'.
+// expect-help: cannot assign to field `f` of `A | null`: the receiver can be `null`
 // expect-help: guard first — `if (d !== null) { d.f++ }` — or assert non-null with `d!.f++`
 // A method is read through a call, so its rewrites carry it — `x?.m` alone is a
 // method reference, which is not a value here. The arity rides along: a method
 // that takes arguments gets `(…)`, because `a!.map()` is a fix that does not
 // compile and would silently drop the arguments the reader already wrote.
+// expect-error: 'm' is possibly 'null'.
 // expect-help: guard first — `if (m !== null) { … m.go() … }` — or read it as `m?.go()`, or assert non-null with `m!.go()`
+// expect-error: 'arr' is possibly 'null'.
 // expect-help: guard first — `if (arr !== null) { … arr.map(…) … }` — or read it as `arr?.map(…)`, or assert non-null with `arr!.map(…)`
 // An array, a string and a `Map` are the commonest nullable receivers in
 // generated code, and their members are properties rather than fields.
@@ -61,10 +63,9 @@
 
 // --- a guard needs a place to live on ---
 
+// expect-error: Object is possibly 'null'.
 // expect-help: an element is not a place a guard can narrow — bind `elems[0]` to a `const` first and guard that, or assert non-null with `elems[0]!.f = …`
 // expect-help: bind `(maybeA(true))` to a `const` first and guard that, or read it as `(maybeA(true))?.f`, or assert non-null with `(maybeA(true))!.f`
-// expect-error: 'm' is possibly 'null'.
-// expect-error: 'arr' is possibly 'null'.
 // expect-error: 'wide' is possibly 'null'.
 
 class A { f: number = 1; }

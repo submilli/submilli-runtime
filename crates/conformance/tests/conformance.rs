@@ -6,8 +6,8 @@
 //! - `// expect-error: <substring>` — the case pins a *by-design* compile
 //!   error (documented divergence); compilation must fail and every needle
 //!   must match a diagnostic's message.
-//! - `// expect-help: <substring>` — beside an `expect-error`: the needle must
-//!   match a diagnostic's help or notes.
+//! - `// expect-help: <substring>` — belongs to the closest `expect-error` above
+//!   it: the needle must match the help or notes of an error that line matches.
 //! - `// expect-fail: <reason>` — known gap: the standard says this should
 //!   work and it currently doesn't. The case must fail to compile or trap;
 //!   if it passes, the runner errors so a fixed gap gets its directive
@@ -255,8 +255,8 @@ fn rejected_cases_carry_reasons() {
 }
 
 #[test]
-fn expect_help_reads_the_help_beside_an_error() {
-    let source = "const n: number = \"a\".length();";
+fn expect_help_reads_the_help_of_the_error_above_it() {
+    let source = "const n: number = \"a\".length();\nconst s: string = missing;";
     let diags = compile_script(source, "case.ts", interpreter::FileId(0), &[], &[])
         .expect_err("the call is rejected");
     let help = diags[0].help[0].clone();
@@ -266,9 +266,13 @@ fn expect_help_reads_the_help_beside_an_error() {
     };
     let error = format!("// expect-error: {}", diags[0].message);
     assert_eq!(check(&format!("{error}\n// expect-help: {help}")), Ok(()));
-    // The message isn't help, and help alone states no error.
+    // The message isn't help, help needs an error above it, and another
+    // error's help doesn't count.
     assert!(check(&format!("{error}\n// expect-help: {}", diags[0].message)).is_err());
-    assert!(check(&format!("// expect-help: {help}")).is_err());
+    assert!(check(&format!("// expect-help: {help}\n{error}")).is_err());
+    let other = format!("// expect-error: {}", diags[1].message);
+    assert_eq!(check(&format!("{error}\n{other}")), Ok(()));
+    assert!(check(&format!("{error}\n{other}\n// expect-help: {help}")).is_err());
 }
 
 enum CaseOutcome {
@@ -302,10 +306,16 @@ fn run_case(
             assert_diagnostics(&diags, &directives, &filename, &src)?;
             Ok(CaseOutcome::Passed)
         }
-        Ok(_) if !directives.expect_errors.is_empty() => Err(format!(
-            "expected compile error(s) {:?}, but compilation succeeded",
-            directives.expect_errors,
-        )),
+        Ok(_) if !directives.expect_errors.is_empty() => {
+            let messages: Vec<_> = directives
+                .expect_errors
+                .iter()
+                .map(|e| &e.message)
+                .collect();
+            Err(format!(
+                "expected compile error(s) {messages:?}, but compilation succeeded"
+            ))
+        }
         Ok(compiled) => {
             let outcome = tokio.block_on(runtime.run(&compiled));
             match (outcome, directives.expect_fail) {
@@ -330,10 +340,14 @@ fn run_case(
     }
 }
 
+struct ExpectedError {
+    message: String,
+    help: Vec<String>,
+}
+
 #[derive(Default)]
 struct Directives {
-    expect_errors: Vec<String>,
-    expect_help: Vec<String>,
+    expect_errors: Vec<ExpectedError>,
     expect_fail: Option<String>,
 }
 
@@ -344,16 +358,16 @@ fn parse_directives(src: &str) -> Result<Directives, String> {
         t.is_empty() || t.starts_with("//")
     }) {
         if let Some((_, s)) = line.split_once("// expect-error:") {
-            let needle = s.trim();
-            if !needle.is_empty() {
-                directives.expect_errors.push(needle.to_string());
-            }
+            directives.expect_errors.push(ExpectedError {
+                message: needle(s)?,
+                help: Vec::new(),
+            });
         }
         if let Some((_, s)) = line.split_once("// expect-help:") {
-            let needle = s.trim();
-            if !needle.is_empty() {
-                directives.expect_help.push(needle.to_string());
-            }
+            let Some(error) = directives.expect_errors.last_mut() else {
+                return Err("`expect-help` needs an `expect-error` above it".into());
+            };
+            error.help.push(needle(s)?);
         }
         if let Some((_, s)) = line.split_once("// expect-fail:") {
             let reason = s.trim();
@@ -365,10 +379,14 @@ fn parse_directives(src: &str) -> Result<Directives, String> {
     if !directives.expect_errors.is_empty() && directives.expect_fail.is_some() {
         return Err("a case can carry `expect-error` or `expect-fail`, not both".into());
     }
-    if directives.expect_errors.is_empty() && !directives.expect_help.is_empty() {
-        return Err("`expect-help` needs an `expect-error` beside it".into());
-    }
     Ok(directives)
+}
+
+fn needle(text: &str) -> Result<String, String> {
+    match text.trim() {
+        "" => Err("an `expect-error` or `expect-help` states no text".into()),
+        text => Ok(text.to_string()),
+    }
 }
 
 fn assert_diagnostics(
@@ -383,18 +401,24 @@ fn assert_diagnostics(
             render_diags(diags, filename, src),
         ))
     };
-    for needle in &directives.expect_errors {
-        if !diags.iter().any(|d| d.message.contains(needle)) {
-            return fail(format!("no diagnostic's message contains {needle:?}"));
+    for ExpectedError { message, help } in &directives.expect_errors {
+        let matched: Vec<_> = diags
+            .iter()
+            .filter(|d| d.message.contains(message))
+            .collect();
+        if matched.is_empty() {
+            return fail(format!("no diagnostic's message contains {message:?}"));
         }
-    }
-    for needle in &directives.expect_help {
-        let matched = diags.iter().any(|d| {
-            d.help.iter().any(|h| h.contains(needle))
-                || d.notes.iter().any(|(_, text)| text.contains(needle))
-        });
-        if !matched {
-            return fail(format!("no diagnostic's help or notes contain {needle:?}"));
+        for needle in help {
+            let offered = matched.iter().any(|d| {
+                d.help.iter().any(|h| h.contains(needle))
+                    || d.notes.iter().any(|(_, text)| text.contains(needle))
+            });
+            if !offered {
+                return fail(format!(
+                    "no help or note of {message:?} contains {needle:?}"
+                ));
+            }
         }
     }
     Ok(())

@@ -13,9 +13,9 @@
 // expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ a: number } | { b: string } | null'.
 // expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ a: number } | { b: string }'.
 // expect-error: Object literal may only specify known properties, and 'z' does not exist in type '{ id: number } | Named'.
+// expect-help: valid fields: `id`, `name`
 // expect-error: Object literal may only specify known properties, and 'w' does not exist in type '{ a: number } | { b: string }'.
 // expect-help: remove `w` or rename it to `a`
-// expect-help: valid fields: `id`, `name`
 // expect-error: Type '{ a: number }' is not assignable to type 'number | string'.
 // expect-error-count: 10
 type AB = { a: number } | { b: string };

@@ -1,8 +1,8 @@
 // expect-error: 'v' is possibly 'null'.
 // expect-help: unary `-` not defined for `number | null`
+// expect-help: cannot read field `toString` on `number | null`
 // expect-error: 'g' is possibly 'null'.
 // expect-help: cannot read field `toString` on `string | null`
-// expect-help: cannot read field `toString` on `number | null`
 // expect-error: 's' is possibly 'null'.
 // expect-help: cannot read field `length` on `string | null`
 // A reassignment whose RHS type *equals* the binding's declared type establishes

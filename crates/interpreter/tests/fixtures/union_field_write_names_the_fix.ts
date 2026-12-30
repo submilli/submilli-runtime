@@ -16,8 +16,8 @@
 // expect-error: `m` is a method on `A`; methods are fixed at their declaration
 // expect-error: cannot assign to `size` through `A | Map<string, number>`: a union receiver has no single field layout to write
 // expect-help: narrow to one member first — `if (hosted instanceof A) { hosted.size = … }`
-// expect-help: `ro` is readonly on every member; no narrowing makes it writable
 // expect-error: cannot assign to `ro` through `A | B`: a union receiver has no single field layout to write
+// expect-help: `ro` is readonly on every member; no narrowing makes it writable
 
 class A {
     f: number = 1;

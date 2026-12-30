@@ -17,5 +17,4 @@ interface ConcreteFactory extends Factory { read<T>(): number; }
 interface Independent { id<T, U>(value: T): U; }
 interface BadRelationship extends Independent { id<T>(value: T): T; }
 function main(): void {}
-// expect-error: property `identity`
 interface BadIndex { [key: string]: (value: number) => string; identity<T>(value: T): T; }

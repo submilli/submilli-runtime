@@ -407,9 +407,12 @@ those citing a bug it fixes; see [After a change to the compiler](crates/conform
 
 Use focused tests while iterating. Interpreter fixtures use assertions to verify
 runtime behavior; compile-error fixtures use `// expect-error: <substring>` for the
-message and `// expect-help: <substring>` for its help and notes. An error TypeScript has
-too opens with TypeScript's sentence (`typescript_messages.rs`), with the facts and repairs
-in `help`; a rule only Submilli has keeps its own words.
+message and, below it, `// expect-help: <substring>` for the help and notes of that
+error. An error TypeScript has too opens with TypeScript's sentence
+(`typescript_messages.rs`), with the facts and repairs in `help`; a rule only Submilli
+has keeps its own words. When diagnostics change, `SUBMILLI_UPDATE_FIXTURES=1` with a
+`SUBMILLI_FIXTURE_FILTER` rewrites the lines that no longer match. Compare each old and
+new line it prints: a new hint can lack a fact that the old one stated.
 Keep snapshots when the rendered diagnostic or declaration is the contract under test.
 
 ### Conditional HTTP tests

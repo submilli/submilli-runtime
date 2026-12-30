@@ -1,6 +1,6 @@
 // expect-error-count: 1
-// expect-help: narrowing on `label` was dropped because a call may run a function
 // expect-error: 'label' is possibly 'null'.
+// expect-help: narrowing on `label` was dropped because a call may run a function
 // The read after clear() must re-check the nullable module binding.
 let label: string | null = "a";
 let value: string | number = "s";

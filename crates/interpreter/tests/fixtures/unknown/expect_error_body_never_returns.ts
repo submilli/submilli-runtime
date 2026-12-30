@@ -3,10 +3,10 @@
 // expect-help: function `inner` returns `unknown` but has no `return`
 // expect-help: function `Box.make` returns `unknown` but has no `return`
 // expect-help: method `Box.peek` returns `unknown` but has no `return`
-// expect-error: A 'get' accessor must return a value.
-// expect-help: getter `Box.label` has no `return`; a getter must return a value
 // expect-help: arrow function returns `unknown` but has no `return`
 // expect-help: add a `return` with a value, or a bare `return;`, which yields `undefined`
+// expect-error: A 'get' accessor must return a value.
+// expect-help: getter `Box.label` has no `return`; a getter must return a value
 // `unknown` lets a body that returns somewhere fall off the end, but one with
 // no `return` of its own is a mistake, as in TypeScript; a `return` in a
 // nested closure does not count.

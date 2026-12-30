@@ -1,6 +1,6 @@
 // expect-error-count: 2
-// expect-help: narrowing on `current` was dropped by the write
 // expect-error: 'current' is possibly 'null'.
+// expect-help: narrowing on `current` was dropped by the write
 // expect-error: 'nullableValues' is possibly 'null'.
 // A call in the condition invalidates the preceding module-variable guard.
 let current: number | null = 3;
