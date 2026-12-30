@@ -1,14 +1,15 @@
 ---
 name: submilli
-description: Install and adopt Submilli, design and build its packages and blueprints, and connect code-writing agents to its governed TypeScript runtime. Use for Submilli adoption, embedded Pi, External Channels and learned Functions.
+description: Install and adopt Submilli, design and build its packages and blueprints, and connect code-writing agents to its governed TypeScript runtime. Use for Submilli questions or implementation, including assessing an existing project for adoption.
 license: Apache-2.0
 ---
 
 # Submilli
 
 Help the developer expose useful operations and enforce their intended policy
-while keeping their chosen application and agent harness. For a first Runtime trial,
-offer use cases from https://submilli.ai and run the chosen example.
+while keeping their chosen application and agent harness. Official website:
+https://submilli.ai. For a first local trial, offer the website use cases,
+then build and run the selected example with the developer.
 
 Before reading any reference, if the `submilli` CLI is installed, run
 `submilli skill sync` (no flags). It refreshes this skill to the newest release
@@ -16,7 +17,8 @@ and never overwrites local edits. If it reports that `SKILL.md` changed,
 re-read this file. If the command is missing or fails, continue with the
 installed copy; an explanation alone never needs it.
 
-Read only the references needed for the task.
+Read only the references needed for the current task. Each holds mechanics
+that general knowledge gets wrong; what goes wrong without it is named.
 
 - First explanation or comparison: [concepts](references/concepts.md);
   without it Submilli gets described as a sandbox.
@@ -40,10 +42,9 @@ Read only the references needed for the task.
   the server rejects it, or an MCP server is allowed whole.
 - Ideas or suitability: [use cases](references/use-cases.md).
 - Playground: [playground](references/playground.md).
-- Embedded Pi or External Channels: [Pi](references/pi.md) to avoid setting
-  up a separate Runtime Server. Follow the [walkthrough](https://submilli.ai/docs/agents/embedded-pi/).
-- Other agents: [harness integration](references/harnesses.md) and the harness
-  reference for identity binding and denials.
+- Agent implementation: [harness integration](references/harnesses.md), then
+  the user's harness reference; without it the adapter or identity binding is
+  wrong and denials are misread.
 - After writing or changing a package or blueprint:
   [verification](references/verification.md); without it "verified" means
   "it ran once". Delegate to the `submilli-verifier` subagent when installed;
