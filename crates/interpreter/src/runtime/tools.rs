@@ -229,6 +229,7 @@ pub fn tools_call_package_declaration() -> PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
     defs
@@ -284,6 +285,7 @@ mod tests {
                         type_predicate: None,
                         doc: None,
                     },
+                    type_only: false,
                 },
             );
         };

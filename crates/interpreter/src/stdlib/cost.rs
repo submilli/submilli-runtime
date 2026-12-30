@@ -75,6 +75,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/**\n * Report what one of this package's calls cost, so the run's cost includes it. Packages only; the main module is always refused. The host records which package reported.\n * @param entry `usd` is the amount in US dollars. `usage` holds the counts behind it, keyed by unit, such as `input_tokens`. `label` names what was called, such as a model id. Give `usd`, `usage`, or both; a report without `usd` is listed as unpriced.\n * @capability cost.report\n */",
                 ),
             },
+            type_only: false,
         },
     );
     defs

@@ -2396,6 +2396,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `Object` namespace — `Object.keys(o)`, `Object.values(o)`, `Object.entries(o)`, `Object.assign(target, ...sources)`, `Object.fromEntries(entries)`, `Object.groupBy(items, callback)`, `Object.hasOwn(o, k)`, `Object.is(a, b)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

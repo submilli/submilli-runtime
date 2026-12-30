@@ -5260,6 +5260,7 @@ function main(): string {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         defs.values.insert(
@@ -5272,6 +5273,7 @@ function main(): string {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         defs

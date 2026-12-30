@@ -218,6 +218,7 @@ pub(crate) fn insert_temporal_plain_type(
                 ty: temporal_ref(&ctor_local),
                 doc: doc(type_doc),
             },
+            type_only: false,
         },
     );
 }
@@ -373,6 +374,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                 ty: Type::prelude_interface("JSON".to_string(), Vec::new()),
                 doc: doc("/** `JSON.parse` and `JSON.stringify`. Call them directly. */"),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -403,6 +405,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                     "/** Throw `Error(message)` if `condition` is false. Compiler intrinsic — always in scope, not imported. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

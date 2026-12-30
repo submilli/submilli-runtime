@@ -217,6 +217,7 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
                     type_predicate: None,
                     doc: crate::doc(crate::FileId::URI, doc_text),
                 },
+                type_only: false,
             },
         );
     };

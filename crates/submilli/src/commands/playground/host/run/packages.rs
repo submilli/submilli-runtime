@@ -241,7 +241,7 @@ pub(crate) fn finalizer_package_versions(
 ) -> Result<BTreeMap<String, String>, String> {
     let mut package_versions = BTreeMap::new();
     for module in &packages.modules {
-        if !module.declaration.values.contains_key("finalizer") {
+        if module.declaration.exported_value("finalizer").is_none() {
             continue;
         }
         let required = dependency_names(packages, &module.metadata.package_name)?;

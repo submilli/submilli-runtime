@@ -369,6 +369,7 @@ fn declare_const(defs: &mut PackageDeclaration, name: &str, mangled: MangledName
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
 }
@@ -856,6 +857,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `Number` constructor — call `Number(x)` to convert a `number`, `string` or `bigint` to a number. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -870,6 +872,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Not-a-Number. Compares unequal to everything including itself — test with `isNaN(x)`. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -882,6 +885,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: Type::Number,
                 doc: doc("/** Positive infinity. Negate (`-Infinity`) for negative infinity. */"),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -898,6 +902,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 type_predicate: None,
                 doc: doc("/** Returns `true` when `value` is `NaN`. */"),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -916,6 +921,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Returns `true` when `value` is an ordinary number — neither `NaN` nor ±`Infinity`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

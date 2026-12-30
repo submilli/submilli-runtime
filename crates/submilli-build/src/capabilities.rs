@@ -145,14 +145,19 @@ struct Provider<'a> {
 
 /// Exported functions in name order, then each exported class in name order:
 /// its public statics, then the public instance methods it declares or
-/// inherits from a class of this package.
+/// inherits from a class of this package. A type-only export has no value to
+/// call, so a type-only function and a type-only class's statics are left out.
 fn providers(declaration: &PackageDeclaration) -> Vec<Provider<'_>> {
-    let functions = declaration.values.values().filter_map(|value| {
-        let ValueKind::Function { params, doc, .. } = &value.kind else {
-            return None;
-        };
-        doc.as_ref().map(|doc| Provider { params, doc })
-    });
+    let functions = declaration
+        .values
+        .values()
+        .filter(|value| !value.type_only)
+        .filter_map(|value| {
+            let ValueKind::Function { params, doc, .. } = &value.kind else {
+                return None;
+            };
+            doc.as_ref().map(|doc| Provider { params, doc })
+        });
     let mut providers: Vec<_> = functions.collect();
     let by_mangled = interpreter::packages::type_symbols_by_mangled(declaration, true);
     for class in declaration.types.values() {
@@ -327,6 +332,7 @@ mod tests {
                         "/** Charge a customer.\n * @param amount Amount in cents.\n * @capability stripe.com/charge { amount, currency }\n */",
                     ),
                 },
+                type_only: false,
             },
         );
 
@@ -372,6 +378,7 @@ mod tests {
                         type_predicate: None,
                         doc: doc(FileId(0), comment),
                     },
+                    type_only: false,
                 },
             );
         }
@@ -421,11 +428,17 @@ mod tests {
                         "/** Get an issue.\n * @capability pied-piper.example/getIssue { id }\n */",
                     ),
                 },
+                type_only: false,
             },
         );
 
         let schema = derive_capability_schema(&declaration, &[], &[]);
         assert_eq!(schema.provides[0].fields["id"].ty, "string");
+
+        // `export type { getIssue }`: no caller can reach it.
+        declaration.values.get_mut("getIssue").unwrap().type_only = true;
+        let schema = derive_capability_schema(&declaration, &[], &[]);
+        assert!(schema.provides.is_empty(), "{:?}", schema.provides);
     }
 
     #[test]
@@ -448,6 +461,7 @@ mod tests {
                         "/** Send mail.\n * @capability pied-piper.example/send { recipients: string[] }\n */",
                     ),
                 },
+                type_only: false,
             },
         );
 
@@ -490,6 +504,7 @@ mod tests {
                         type_predicate: None,
                         doc: doc(FileId(0), comment),
                     },
+                    type_only: false,
                 },
             );
         }

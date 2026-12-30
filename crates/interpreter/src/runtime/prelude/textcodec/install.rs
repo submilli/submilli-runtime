@@ -343,6 +343,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ty: Type::prelude_interface(constructor, Vec::new()),
                     doc: doc(&format!("/** The `{name}` constructor. */")),
                 },
+                type_only: false,
             },
         );
     }

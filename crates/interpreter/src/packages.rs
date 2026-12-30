@@ -1225,6 +1225,9 @@ pub fn render_declarations_for(defs: &PackageDeclaration, audience: DocAudience)
     let mut out = String::new();
     for (name, sym) in &defs.values {
         render_value_with_doc(&mut out, name, &sym.kind, "", audience);
+        if sym.type_only {
+            let _ = writeln!(out, "export type {{ {name} }};\n");
+        }
     }
     for (name, sym) in &defs.types {
         push_doc_for(&mut out, type_doc(&sym.kind), "", audience);
@@ -2055,10 +2058,12 @@ fn render_declare_module(out: &mut String, defs: &PackageDeclaration) {
 /// Prepared module view for `.d.ts` rendering: holds collision-free local
 /// names for `type_only` exports whose public names TypeScript forbids on
 /// `class`/`enum` declarations, secondary `type_only` aliases that re-export
-/// an already-declared local class/enum, and the occupied identifier set.
+/// an already-declared local class/enum, local names for type-only values that
+/// share a name with an import, and the occupied identifier set.
 struct PreparedTsModule<'a> {
     defs: Cow<'a, PackageDeclaration>,
     local_type_names: BTreeMap<String, String>,
+    local_value_names: BTreeMap<String, String>,
     reexported_aliases: BTreeMap<String, String>,
     occupied: BTreeSet<String>,
 }
@@ -2073,6 +2078,7 @@ impl<'a> PreparedTsModule<'a> {
         Self {
             defs: Cow::Borrowed(defs),
             local_type_names: BTreeMap::new(),
+            local_value_names: BTreeMap::new(),
             reexported_aliases: BTreeMap::new(),
             occupied,
         }
@@ -2095,7 +2101,20 @@ impl<'a> PreparedTsModule<'a> {
         imported_names: impl Iterator<Item = &'b str>,
         imported_renames: &BTreeMap<String, String>,
     ) -> Self {
-        let mut occupied = module_occupied_names(defs, imported_names);
+        let imported_names: BTreeSet<&str> = imported_names.collect();
+        let mut occupied = module_occupied_names(defs, imported_names.iter().copied());
+
+        // `export type { f }` exports every meaning of `f` in the block, so a
+        // value declared under an imported type's name would export that type.
+        let mut local_value_names = BTreeMap::new();
+        for (name, sym) in &defs.values {
+            if sym.type_only && imported_names.contains(name.as_str()) && !is_ts_reserved_word(name)
+            {
+                let local = free_declared_name(name, &occupied);
+                occupied.insert(local.clone());
+                local_value_names.insert(name.clone(), local);
+            }
+        }
 
         // Pick one canonical declaration per mangled value-bearing type so dual
         // exports (`export class Base` + `export type { Base as default }`) emit
@@ -2142,6 +2161,7 @@ impl<'a> PreparedTsModule<'a> {
             return Self {
                 defs: Cow::Borrowed(defs),
                 local_type_names,
+                local_value_names,
                 reexported_aliases,
                 occupied,
             };
@@ -2182,6 +2202,7 @@ impl<'a> PreparedTsModule<'a> {
         Self {
             defs: rewritten,
             local_type_names,
+            local_value_names,
             reexported_aliases,
             occupied,
         }
@@ -2220,7 +2241,8 @@ fn render_ts_declarations(
             continue;
         }
         push_doc(out, value_doc(&sym.kind), indent);
-        render_ts_value(out, name, &sym.kind, indent, export_prefix);
+        let local_name = prepared.local_value_names.get(name).cloned();
+        render_ts_value(out, name, local_name, sym, indent, export_prefix);
     }
     // Only the runtime's own modules pair a type with an `XConstructor`
     // interface for its static side; in a package they're two ordinary types.
@@ -2335,20 +2357,29 @@ fn is_hidden_prelude_type(package_name: &str, name: &str) -> bool {
     package_name == crate::mangle::PRELUDE_PACKAGE && name.contains('#')
 }
 
+/// `local_name` is the name to declare the value under, when it can't be
+/// `name`. A reserved word gets one here.
 fn render_ts_value(
     out: &mut String,
     name: &str,
-    kind: &ValueKind,
+    local_name: Option<String>,
+    sym: &crate::ValueSymbol,
     indent: &str,
     export_prefix: &str,
 ) {
-    let reserved_export = export_prefix == "export " && is_ts_reserved_word(name);
-    let declared_name = if reserved_export {
-        format!("{name}_")
+    let kind = &sym.kind;
+    let exported = export_prefix == "export ";
+    let local_name =
+        local_name.or_else(|| (exported && is_ts_reserved_word(name)).then(|| format!("{name}_")));
+    // As for a class, `export type { name }` gives consumers `typeof name`
+    // without the value.
+    let type_only_export = exported && sym.type_only;
+    let declared_name = local_name.as_deref().unwrap_or(name);
+    let decl_export_prefix = if local_name.is_some() || type_only_export {
+        ""
     } else {
-        name.to_string()
+        export_prefix
     };
-    let decl_export_prefix = if reserved_export { "" } else { export_prefix };
     match kind {
         ValueKind::Function { .. } => {
             let doc = value_doc(kind).as_ref();
@@ -2377,8 +2408,18 @@ fn render_ts_value(
             );
         }
     }
-    if reserved_export {
-        let _ = writeln!(out, "{indent}export {{ {declared_name} as {name} }};");
+    let export_keyword = if type_only_export {
+        "export type"
+    } else {
+        "export"
+    };
+    if local_name.is_some() {
+        let _ = writeln!(
+            out,
+            "{indent}{export_keyword} {{ {declared_name} as {name} }};"
+        );
+    } else if type_only_export {
+        let _ = writeln!(out, "{indent}{export_keyword} {{ {name} }};");
     }
     out.push('\n');
 }
@@ -3017,7 +3058,7 @@ fn render_ts_namespace(
     let inner = format!("{indent}  ");
     for (vname, sym) in &ns.values {
         push_doc(out, value_doc(&sym.kind), &inner);
-        render_ts_value(out, vname, &sym.kind, &inner, "");
+        render_ts_value(out, vname, None, sym, &inner, "");
     }
     let occupied: std::collections::BTreeSet<_> = ns
         .types
@@ -4926,6 +4967,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol(package, name),
             declaration_span: crate::Span::at(crate::FileId(0)),
             kind: ValueKind::Const { ty, doc: None },
+            type_only: false,
         }
     }
 
@@ -7641,6 +7683,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         defs.values.insert(
@@ -7664,6 +7707,7 @@ mod tests {
                     },
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -8008,6 +8052,189 @@ mod tests {
     }
 
     #[test]
+    fn type_only_function_and_variable_render_with_export_type() {
+        use crate::{
+            FileId, GenericParameters, MethodOverload, Package, Param, Span, TypeKind, TypeSymbol,
+            ValueKind, ValueSymbol, mangle,
+        };
+
+        let span = Span::at(FileId(0));
+        let function = |overloads| ValueKind::Function {
+            overloads,
+            generics: GenericParameters::default(),
+            params: Vec::new(),
+            ret: Type::Number,
+            type_predicate: None,
+            doc: None,
+        };
+        let by_text = MethodOverload {
+            generics: GenericParameters::default(),
+            params: vec![Param::new("text", Type::String)],
+            ret: Type::String,
+            predicate: None,
+        };
+        let constant = ValueKind::Const {
+            ty: Type::Number,
+            doc: None,
+        };
+        let variable = ValueKind::Let {
+            ty: Type::Number,
+            doc: None,
+        };
+        let mut defs = PackageDeclaration::with_package("@test/typeonly");
+        for (name, kind, type_only) in [
+            ("f", function(vec![by_text]), true),
+            ("limit", constant.clone(), true),
+            ("count", variable, true),
+            ("default", function(Vec::new()), true),
+            ("both", function(Vec::new()), true),
+            ("live", function(Vec::new()), false),
+            ("delete", constant, false),
+        ] {
+            defs.values.insert(
+                name.into(),
+                ValueSymbol {
+                    name: name.into(),
+                    mangled_name: mangle::package_symbol("@test/typeonly", name),
+                    declaration_span: span,
+                    kind,
+                    type_only,
+                },
+            );
+        }
+        // One `export type { both }` exports the function and the type.
+        defs.types.insert(
+            "both".into(),
+            TypeSymbol {
+                name: "both".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "both"),
+                declaration_span: span,
+                kind: TypeKind::Alias {
+                    generics: GenericParameters::default(),
+                    ty: Type::String,
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+
+        // tsc accepts this module, and reports TS1362 for a use of `f`,
+        // `limit`, `count`, `default` or `both` as a value.
+        assert_eq!(
+            render_packages_d_ts(&[&defs], &[]),
+            r#"declare module "@test/typeonly" {
+  function both(): number;
+  export type { both };
+
+  let count: number;
+  export type { count };
+
+  function default_(): number;
+  export type { default_ as default };
+
+  const delete_: number;
+  export { delete_ as delete };
+
+  function f(): number;
+  function f(text: string): string;
+  export type { f };
+
+  const limit: number;
+  export type { limit };
+
+  export function live(): number;
+
+  export type both = string;
+
+}"#
+        );
+
+        // `live` borrows `@test/other`'s `f` and `Free`. The type-only `f` of this
+        // package moves to a local name, or it would export the borrowed `f` too.
+        let mut other = PackageDeclaration::with_package("@test/other");
+        let borrowed = |name: &str| {
+            Type::alias_ty(
+                Package("@test/other".into()),
+                name,
+                mangle::package_symbol("@test/other", name),
+                Vec::new(),
+                Box::new(Type::String),
+            )
+        };
+        for name in ["f", "Free"] {
+            other.types.insert(
+                name.into(),
+                TypeSymbol {
+                    name: name.into(),
+                    mangled_name: mangle::package_symbol("@test/other", name),
+                    declaration_span: span,
+                    kind: TypeKind::Alias {
+                        generics: GenericParameters::default(),
+                        ty: Type::String,
+                        doc: None,
+                    },
+                    type_only: false,
+                },
+            );
+        }
+        let mut borrower = defs.clone();
+        let ValueKind::Function { params, ret, .. } =
+            &mut borrower.values.get_mut("live").unwrap().kind
+        else {
+            panic!("`live` is a function");
+        };
+        params.push(Param::new("free", borrowed("Free")));
+        *ret = borrowed("f");
+        let d_ts = render_packages_d_ts(&[&borrower], &[&other]);
+        assert!(
+            d_ts.contains("  import type { f } from \"@test/other\";\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains(
+                "  function f_(): number;\n  function f_(text: string): string;\n  export type { f_ as f };\n"
+            ),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("  export function live(free: Free): f;\n"),
+            "{d_ts}"
+        );
+        assert!(d_ts.contains("  export type { limit };\n"), "{d_ts}");
+
+        assert_eq!(
+            render_declarations(&defs),
+            "function both(): number;
+
+export type { both };
+
+let count: number;
+
+export type { count };
+
+function default(): number;
+
+export type { default };
+
+const delete: number;
+
+function f(): number;
+
+function f(text: string): string;
+
+export type { f };
+
+const limit: number;
+
+export type { limit };
+
+function live(): number;
+
+type both = string;"
+        );
+    }
+
+    #[test]
     fn type_only_class_and_enum_render_with_export_type() {
         use crate::{
             ClassExtends, Dispatch, FieldSig, FileId, GenericParameters, NamespaceSymbol, Package,
@@ -8188,6 +8415,7 @@ mod tests {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         defs.types.insert(
@@ -8239,6 +8467,7 @@ mod tests {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         consumer.values.insert(
@@ -8263,6 +8492,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -8407,6 +8637,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let contextual_dts = render_packages_d_ts(&[&contextual], &[]);
@@ -8452,6 +8683,7 @@ mod tests {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         pkg.types.insert(
@@ -8556,6 +8788,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         pkg.values.insert(
@@ -8577,6 +8810,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         pkg.values.insert(
@@ -8602,6 +8836,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -8726,6 +8961,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let mut dual_consumer = PackageDeclaration::with_package("@test/dual-consumer");
@@ -8813,6 +9049,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let mut two_consumer = PackageDeclaration::with_package("@test/two-consumer");
@@ -8835,6 +9072,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let mut inferred_consumer = PackageDeclaration::with_package("@test/inferred-consumer");
@@ -8857,6 +9095,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let two_dts =
@@ -8938,6 +9177,7 @@ mod tests {
                         type_predicate: None,
                         doc: None,
                     },
+                    type_only: false,
                 },
             );
             let kw_dts = render_packages_d_ts(&[&kw_pkg], &[]);
@@ -8994,6 +9234,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let mut reexporter = PackageDeclaration::with_package("@test/reexporter");
@@ -9041,6 +9282,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let mut colliding_local = class_symbol("@test/res-val", "default_", None);
@@ -9100,6 +9342,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         order_consumer.values.insert(
@@ -9121,6 +9364,7 @@ mod tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let order_dts = render_packages_d_ts(&[&order_consumer], &[&mod_a, &mod_b]);

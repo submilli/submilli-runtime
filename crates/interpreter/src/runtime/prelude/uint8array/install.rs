@@ -759,6 +759,7 @@ pub fn declare(defs: &mut PackageDeclaration) {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
     // A callback's slot is erased (see `install`); its type for checking calls
@@ -1936,6 +1937,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `Uint8Array` constructor — call `new Uint8Array([...])` or `Uint8Array.alloc(n)` to make instances. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

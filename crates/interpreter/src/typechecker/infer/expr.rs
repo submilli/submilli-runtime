@@ -21063,6 +21063,7 @@ function main(): void { if (result < 10) { } }
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             }
         }
 

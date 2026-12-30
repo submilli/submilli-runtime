@@ -289,8 +289,8 @@ impl<'a> Builder<'a> {
     }
 
     fn index_local(&mut self) -> Result<(), CompilerFailure> {
-        let exported_functions = exports(self.ta, ExportKind::Function);
-        let exported_globals = exports(self.ta, ExportKind::Global);
+        let exported_functions = value_exports(self.ta, self.declaration, ExportKind::Function);
+        let exported_globals = value_exports(self.ta, self.declaration, ExportKind::Global);
         let exported_classes = exports(self.ta, ExportKind::Type);
         let public_statics = public_static_functions(self.declaration, &exported_classes);
         let local_class_names: BTreeSet<&'a str> = self
@@ -2661,6 +2661,34 @@ fn exports(ta: &TypedAst, kind: ExportKind) -> BTreeSet<MangledName> {
         .collect()
 }
 
+/// The functions or globals `ta` exports, except one exported only as a type
+/// (`export type { f }`), which a consumer can't call or read. A name
+/// `declaration.values` doesn't hold, such as a class static's, stays.
+fn value_exports(
+    ta: &TypedAst,
+    declaration: &PackageDeclaration,
+    kind: ExportKind,
+) -> BTreeSet<MangledName> {
+    let (type_only, values): (Vec<_>, Vec<_>) = declaration
+        .values
+        .values()
+        .partition(|symbol| symbol.type_only);
+    let mut only_types: BTreeSet<&MangledName> = type_only
+        .iter()
+        .map(|symbol| &symbol.mangled_name)
+        .collect();
+    // Two exported names may share a mangled name. One value export among them
+    // is enough to reach it.
+    for symbol in values {
+        only_types.remove(&symbol.mangled_name);
+    }
+    ta.exports
+        .iter()
+        .filter(|entry| entry.kind == kind && !only_types.contains(&entry.public_name))
+        .map(|entry| entry.target.clone())
+        .collect()
+}
+
 /// Matches `{class}#static#{rest}` against `local_class_names`, scanning
 /// `#static#` boundaries from right to left so both `static.ts` classes
 /// (`mod:@pkg#static#Class#static#member`) and quoted members containing
@@ -3555,6 +3583,7 @@ export function unchecked(): void { get("https://example.com"); }
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -4600,6 +4629,91 @@ export function unchecked(): void { get("https://example.com"); }
                         .any(|e| e.effect.capability.as_deref() == Some("ext.token"))
             }),
             "quoted static method must not suppress ExtBase.token: {map:#?}"
+        );
+    }
+
+    #[test]
+    fn a_type_only_value_is_private_unless_it_is_also_exported_as_a_value() {
+        let modules = [
+            crate::compile::PackageSourceModule {
+                path: crate::ModulePath::from("keys"),
+                source: r#"
+                    import { get } from "submilli:secrets";
+                    export function read(): void { get("FUNCTION_SECRET"); }
+                    export const readConst = (): void => { get("CONST_SECRET"); };
+                "#,
+            },
+            crate::compile::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: r#"
+                    export { read, readConst, read as readAgain, readConst as readConstAgain } from "./keys";
+                "#,
+            },
+        ];
+        let stdlib = crate::Stdlib::core().package_declarations();
+        let stdlib_refs: Vec<_> = stdlib.iter().collect();
+        let sources = crate::compile::package_sources(&modules).unwrap();
+        let package_modules = crate::compile::package_modules(&sources);
+        let runtime = crate::runtime_declarations();
+        let config = BTreeMap::new();
+        let mut checked = crate::FrontEnd::check_package(
+            &crate::EngineFrontEnd,
+            &crate::PackageRequest {
+                name: "@acme/typeonly",
+                root_module: &crate::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib_refs,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: crate::PackageSurface::Public,
+            },
+        )
+        .unwrap();
+        assert!(
+            !checked
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == crate::Severity::Error),
+            "{:#?}",
+            checked.diagnostics
+        );
+        let mut public_secrets = |type_only: &[&str]| {
+            for (name, symbol) in &mut checked.declaration.values {
+                symbol.type_only = type_only.contains(&name.as_str());
+            }
+            let map = analyse(
+                &checked.declaration,
+                &checked.typed_ast,
+                &sources,
+                stdlib_refs.iter().copied(),
+            )
+            .unwrap();
+            let public: BTreeSet<&str> = map
+                .callables
+                .iter()
+                .filter(|callable| callable.exposure == AuthorityExposure::Public)
+                .map(|callable| callable.id.as_str())
+                .collect();
+            map.routes
+                .iter()
+                .filter(|route| public.contains(route.callable.as_str()))
+                .flat_map(|route| &route.effects)
+                .filter_map(|effect| effect.effect.known_bindings.get("name").cloned())
+                .collect::<BTreeSet<String>>()
+        };
+        let both = BTreeSet::from([
+            "\"CONST_SECRET\"".to_string(),
+            "\"FUNCTION_SECRET\"".to_string(),
+        ]);
+        assert_eq!(public_secrets(&[]), both);
+        assert_eq!(public_secrets(&["read", "readConst"]), both);
+        assert_eq!(
+            public_secrets(&["read", "readConst", "readAgain", "readConstAgain"]),
+            BTreeSet::new()
         );
     }
 

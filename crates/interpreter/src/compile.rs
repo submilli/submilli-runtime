@@ -1094,6 +1094,7 @@ mod importless_library_tests {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         };
         defs.values.insert(
             "makeWidget".to_string(),
@@ -1151,6 +1152,7 @@ mod importless_library_tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         defs
@@ -1660,6 +1662,7 @@ mod alias_reference_value_tests {
                     mangled_name: package_symbol(KIT, name),
                     declaration_span: Span::at(crate::FileId(0)),
                     kind,
+                    type_only: false,
                 },
             );
         }

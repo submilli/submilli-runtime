@@ -2405,6 +2405,7 @@ fn insert_number_function(
                 type_predicate: None,
                 doc,
             },
+            type_only: false,
         },
     );
 }

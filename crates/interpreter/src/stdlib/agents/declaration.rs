@@ -192,6 +192,7 @@ fn insert_fn(
                 type_predicate: None,
                 doc: crate::doc(crate::FileId::AGENTS, doc),
             },
+            type_only: false,
         },
     );
 }

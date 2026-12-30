@@ -37,6 +37,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/**\n * Read immutable Blueprint/session configuration. Packages only; main-module reads are always denied. Authorized missing names return undefined.\n * @param name Variable name declared in the Blueprint variables block.\n * @capability variables.get { name: $name }\n */",
                 ),
             },
+            type_only: false,
         },
     );
     defs

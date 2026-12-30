@@ -93,7 +93,7 @@ pub async fn invoke_finalizer_async(
         .ok_or_else(|| {
             FinalizerError::Unavailable(format!("package `{}` is not linked", call.package))
         })?;
-    if !declaration.values.contains_key("finalizer") {
+    if declaration.exported_value("finalizer").is_none() {
         return Err(FinalizerError::Unavailable(format!(
             "package `{}` exports no finalizer",
             call.package

@@ -288,6 +288,7 @@ fn insert_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret:
                 type_predicate: None,
                 doc: crate::doc(crate::FileId::EMBEDDING, doc),
             },
+            type_only: false,
         },
     );
 }

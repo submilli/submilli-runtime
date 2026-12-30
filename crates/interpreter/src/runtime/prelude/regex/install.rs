@@ -750,6 +750,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: Type::prelude_interface("RegExpConstructor".to_string(), Vec::new()),
                 doc: doc("/** The `RegExp` constructor. */"),
             },
+            type_only: false,
         },
     );
 }

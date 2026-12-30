@@ -133,6 +133,13 @@ impl PackageDeclaration {
         self
     }
 
+    /// The function or variable exported as `name`, unless it is exported as a
+    /// type alone, which leaves nothing to call or read.
+    #[doc(hidden)]
+    pub fn exported_value(&self, name: &str) -> Option<&ValueSymbol> {
+        self.values.get(name).filter(|symbol| !symbol.type_only)
+    }
+
     /// First-occurrence wins on duplicate names — typecheck has already emitted the diagnostic.
     pub fn from_typed_ast(ast: &TypedAst) -> Self {
         let mut defs = PackageDeclaration::with_package(ast.package_name.clone());
@@ -154,6 +161,7 @@ impl PackageDeclaration {
                         type_predicate: f.type_predicate.clone(),
                         doc: f.doc.clone(),
                     },
+                    type_only: false,
                 });
         }
         for g in &ast.globals {
@@ -173,6 +181,7 @@ impl PackageDeclaration {
                             doc: g.doc.clone(),
                         },
                     },
+                    type_only: false,
                 });
         }
         // Only aliases here; interfaces and enums are consumed from ast.types directly.
@@ -915,6 +924,12 @@ pub struct ValueSymbol {
     pub mangled_name: crate::MangledName,
     pub declaration_span: Span,
     pub kind: ValueKind,
+    /// Exported as a type alone (`export type { f }`, `export { type f }`,
+    /// `export type * from …`): `true` when every export of the name is a
+    /// type-only one. Consumers may name the value in a type (`typeof f`), but
+    /// cannot use it (`f()`, `const g = f`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub type_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2463,6 +2478,7 @@ mod field_sig_tests {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         assert_eq!(fn_decl.check_type_limits(), Err(TypeTooLarge::Depth));
@@ -2946,6 +2962,39 @@ mod field_sig_tests {
             );
             assert_eq!(oversized_decl.check_type_limits(), Err(TypeTooLarge::Depth));
         }
+    }
+
+    /// `ValueSymbol.type_only` omits itself when `false`, defaults to `false`
+    /// on older serialized payloads, and round-trips when `true`.
+    #[test]
+    fn value_symbol_type_only_defaults_and_round_trips() {
+        use super::{ValueKind, ValueSymbol};
+        use crate::{FileId, Span, Type, mangle};
+
+        let value = ValueSymbol {
+            name: "limit".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "limit"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const {
+                ty: Type::Number,
+                doc: None,
+            },
+            type_only: false,
+        };
+        let json = serde_json::to_string(&value).unwrap();
+        assert!(!json.contains("type_only"), "{json}");
+        assert_eq!(serde_json::from_str::<ValueSymbol>(&json).unwrap(), value);
+
+        let type_only = ValueSymbol {
+            type_only: true,
+            ..value
+        };
+        let json = serde_json::to_string(&type_only).unwrap();
+        assert!(json.contains(r#""type_only":true"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ValueSymbol>(&json).unwrap(),
+            type_only
+        );
     }
 
     /// SUB-2644: `TypeSymbol.type_only` omits itself when `false`, defaults to

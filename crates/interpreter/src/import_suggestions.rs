@@ -23,7 +23,11 @@ impl ImportSuggestions {
         if !module.starts_with("submilli:") && !module.starts_with('@') {
             return;
         }
-        let values = package.values.keys().filter(|name| *name != "finalizer");
+        let values = package
+            .values
+            .iter()
+            .filter(|(name, symbol)| !symbol.type_only && *name != "finalizer")
+            .map(|(name, _)| name);
         let types_with_a_value = package
             .types
             .iter()
@@ -231,6 +235,9 @@ mod tests {
         value.package_name = "@d/value".into();
         let v4 = value.values.remove("v4").unwrap();
         value.values.insert("Foo".into(), v4);
+        suggestions.add_package(&value);
+        value.package_name = "@e/type-only-value".into();
+        value.values.get_mut("Foo").unwrap().type_only = true;
         suggestions.add_package(&value);
 
         let types: &[&str] = &["@a/alias", "@b/enum", "@c/type-only"];

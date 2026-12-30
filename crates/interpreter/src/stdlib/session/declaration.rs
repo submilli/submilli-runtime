@@ -292,6 +292,7 @@ fn insert_generic_fn(
                 type_predicate: None,
                 doc: crate::doc(crate::FileId::SESSION, doc),
             },
+            type_only: false,
         },
     );
 }

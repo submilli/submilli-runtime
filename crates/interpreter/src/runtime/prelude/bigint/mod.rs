@@ -307,6 +307,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The `BigInt` constructor — call `BigInt(n)` to convert an integer-valued number to a bigint. Use `BigInt.fromString(s)` for string parsing. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

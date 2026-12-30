@@ -97,6 +97,7 @@ fn insert_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret:
                 type_predicate: None,
                 doc: csv_doc(doc),
             },
+            type_only: false,
         },
     );
 }

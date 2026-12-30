@@ -819,6 +819,7 @@ mod tests {
                     }),
                     doc: doc(file, "/** Greet someone. @param name who */"),
                 },
+                type_only: false,
             },
         );
 
@@ -886,6 +887,7 @@ mod tests {
                     ty: Type::StringLiteral("1.0.0".to_string()),
                     doc: doc(file, "/** Current version. */"),
                 },
+                type_only: false,
             },
         );
         defs.namespaces.insert(
