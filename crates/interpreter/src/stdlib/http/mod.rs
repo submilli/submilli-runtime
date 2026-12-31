@@ -10,7 +10,7 @@
 use crate::runtime::effects;
 use crate::runtime::host::{
     abi_arg, abi_result, read_boxed_number, read_string_arg, read_uint8_array_arg,
-    register_host_fn, register_host_value_async, write_submilli_string_struct,
+    register_host_fn, register_host_value_async, type_error, write_submilli_string_struct,
 };
 pub(crate) mod declaration;
 pub mod policy;
@@ -32,6 +32,7 @@ use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types, int
 use crate::runtime::metrics::{HttpMetric, MetricsSink};
 use crate::runtime::prelude::collection::{is_a, object_field, unbox_bool};
 use crate::runtime::prelude::map;
+use crate::runtime::prelude::value::is_callable;
 use crate::runtime::prelude::vtable::dispatch_vtable_slot;
 use crate::stdlib::abi::{
     self, HostView, backing_receiver, backing_struct, f64_field, i32_field,
@@ -259,9 +260,11 @@ impl RequestBody {
     }
 }
 
-/// Discriminate the `string | Uint8Array | object | Array | null | undefined` body union.
+/// Discriminate the `string | Uint8Array | object | null | undefined` body union.
 /// Objects and arrays serialize through their `toJson` vtable slot (which may
-/// re-enter the guest for user classes).
+/// re-enter the guest for user classes). A function is an `object` too, but its
+/// slot returns `null`, as `JSON.stringify` writes a function inside an array, so
+/// it is refused here instead of silently sending `null`.
 async fn read_request_body(
     caller: &mut Caller<'_, StoreData>,
     val: &Val,
@@ -283,6 +286,11 @@ async fn read_request_body(
             val,
             "http (body)",
         )?));
+    }
+    if is_callable(caller, val)? {
+        return Err(type_error(
+            "http (body): a function has no JSON text; pass the data instead of the function",
+        ));
     }
     let json_val = dispatch_vtable_slot(caller, val, TO_JSON_SLOT, &[]).await?;
     let json = read_string_arg(caller, &json_val, "http (body json)")?;
@@ -2531,6 +2539,100 @@ function main(): void {
             Some("application/json"),
             "array body must default Content-Type to application/json"
         );
+    }
+
+    #[tokio::test]
+    async fn every_verb_takes_an_interface_body() {
+        let source = r#"
+            import { post, put, patch, request } from "submilli:http";
+            interface Draft { subject: string; to?: string; tags: string[] }
+            function main(): void {
+                const draft: Draft = { subject: "s", tags: [] };
+                post("https://example.test/p", draft);
+                put("https://example.test/p", draft);
+                patch("https://example.test/p", draft);
+                request("POST", "https://example.test/p", draft);
+            }
+        "#;
+        let mock = run_with_mock(source, vec![ok_response(200, ""); 4]).await;
+        let seen = mock.seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        for req in seen.iter() {
+            assert_eq!(req.body, br#"{"subject":"s","tags":[]}"#, "{}", req.method);
+            assert!(
+                req.headers
+                    .iter()
+                    .any(|(name, value)| name == "content-type" && value == "application/json"),
+                "{} must default Content-Type to application/json",
+                req.method
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn any_object_is_a_json_body() {
+        let cases = [
+            ("a class instance", "named", r#"{"name":"ada"}"#),
+            ("a readonly array", "names", r#"["a","b"]"#),
+            ("a record", "record", r#"{"a":[1,"b",null]}"#),
+            ("a union with a string", "either", r#"{"a":1}"#),
+            ("a type parameter", "generic", r#"{"a":1}"#),
+            (
+                "a literal",
+                r#"{ items: [], gone: undefined, mixed: [1, "a", { z: [] }] }"#,
+                r#"{"items":[],"mixed":[1,"a",{"z":[]}]}"#,
+            ),
+            ("an empty array", "[]", "[]"),
+            (
+                "a Map",
+                r#"new Map<string, number>([["a", 1]])"#,
+                r#"{"a":1}"#,
+            ),
+        ];
+        for (kind, body, expected) in cases {
+            let source = format!(
+                r#"
+                import {{ post }} from "submilli:http";
+                interface Named {{ name: string; greet(): string }}
+                class Person {{ name: string = "ada"; greet(): string {{ return "hi"; }} }}
+                function send<T extends object>(generic: T, either: string | object): void {{
+                    const named: Named = new Person();
+                    const names: readonly string[] = ["a", "b"];
+                    const record: Record<string, unknown> = {{ a: [1, "b", null] }};
+                    post("https://example.test/p", {body});
+                }}
+                function main(): void {{ send({{ a: 1 }}, {{ a: 1 }}); }}
+            "#
+            );
+            let mock = run_with_mock(&source, vec![ok_response(200, "")]).await;
+            let seen = mock.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "{kind}");
+            assert_eq!(std::str::from_utf8(&seen[0].body), Ok(expected), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_with_no_json_is_a_type_error_and_sends_nothing() {
+        let source = r#"
+            import { post } from "submilli:http";
+            function refusal(body: object): string {
+                try {
+                    post("https://example.test/p", body);
+                } catch (e: TypeError) {
+                    return e.message;
+                }
+                return "sent";
+            }
+            function main(): void {
+                const noText = "a function has no JSON text";
+                assert(refusal((): number => 1).includes(noText), "closure");
+                assert(refusal(Object.assign((): number => 1, { a: 1 })).includes(noText), "hybrid");
+                assert(refusal(Number).includes(noText), "constructor");
+                assert(refusal(new Set<number>([1])).includes("no JSON representation"), "Set");
+            }
+        "#;
+        let mock = run_with_mock(source, Vec::new()).await;
+        assert!(mock.seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ import { check } from "submilli:security";
 import * as kv from "submilli:session";
 import { get as getVariable } from "submilli:variables";
 import { encodeComponent } from "submilli:url";
-import { ExchangeResult, exchange } from "submilli:ws";
+import { ExchangeOptions, ExchangeResult, exchange } from "submilli:ws";
 import {
     ActOptions,
     ActResult,
@@ -571,7 +571,7 @@ function browserbaseSessionGetIdempotent(suffix: string): Response {
 function stagehandCdpExchange(region: string, key: string, sessionId: string, payload: string, timeoutMs: number): ExchangeResult {
     const validRegion = requireStagehandRegion(region);
     const query = "?apiKey=" + encodeComponent(key) + "&sessionId=" + encodeComponent(sessionId);
-    const options = { matchJson: { id: 1 }, timeoutMs: timeoutMs };
+    const options: ExchangeOptions = { matchJson: { id: 1 }, timeoutMs: timeoutMs };
     try {
         if (validRegion === "us-west-2") return exchange(CDP_US_WEST + query, payload, options);
         if (validRegion === "us-east-1") return exchange(CDP_US_EAST + query, payload, options);

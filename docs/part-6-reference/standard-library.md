@@ -630,10 +630,10 @@ Outbound HTTP requests, and downloads into the filesystem.
 | `get(url: string, headers?: Headers): Response` | `http.get { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP GET. |
 | `head(url: string, headers?: Headers): Response` | `http.head { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP HEAD. |
 | `options(url: string, headers?: Headers): Response` | `http.options { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP OPTIONS. |
-| `patch(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.patch { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PATCH. |
-| `post(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.post { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP POST. |
-| `put(url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.put { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PUT. |
-| `request(method: string, url: string, body?: string \| Uint8Array \| { [key: string]: unknown } \| readonly unknown[] \| null, headers?: Headers): Response` | `http.request { method, host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue an HTTP request with a runtime-chosen verb. |
+| `patch(url: string, body?: string \| Uint8Array \| object \| null, headers?: Headers): Response` | `http.patch { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PATCH. |
+| `post(url: string, body?: string \| Uint8Array \| object \| null, headers?: Headers): Response` | `http.post { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP POST. |
+| `put(url: string, body?: string \| Uint8Array \| object \| null, headers?: Headers): Response` | `http.put { host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue a synchronous HTTP PUT. |
+| `request(method: string, url: string, body?: string \| Uint8Array \| object \| null, headers?: Headers): Response` | `http.request { method, host: $url.host, path: $url.path, body_size: number, timeout_ms: number }` | Issue an HTTP request with a runtime-chosen verb. |
 
 ### `DownloadOptions`
 

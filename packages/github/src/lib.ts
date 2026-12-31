@@ -2771,7 +2771,7 @@ function githubGetNullable(path: string, query?: Map<string, string>): Response 
     return requireOk(response);
 }
 
-function githubPost(path: string, body: string | {}): Response {
+function githubPost(path: string, body: string | object): Response {
     return requireOk(post(GITHUB_API + path.slice(1), body, authHeaders()));
 }
 
@@ -2787,7 +2787,7 @@ function githubPatch(path: string, body: string): Response {
     return requireOk(githubPatchRaw(path, body));
 }
 
-function githubPatchRaw(path: string, body: string | {}): Response {
+function githubPatchRaw(path: string, body: string | object): Response {
     return patch(GITHUB_API + path.slice(1), body, authHeaders());
 }
 

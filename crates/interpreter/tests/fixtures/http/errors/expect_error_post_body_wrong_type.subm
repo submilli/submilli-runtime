@@ -1,7 +1,9 @@
-// expect-error: Argument of type 'number' is not assignable to parameter of type 'string | Uint8Array | { [key: string]: unknown } | readonly unknown[] | null | undefined'.
+// expect-error: Argument of type 'number' is not assignable to parameter of type 'string | Uint8Array | object | null | undefined'.
+// expect-error: Argument of type 'boolean' is not assignable to parameter of type 'string | Uint8Array | object | null | undefined'.
 
 import { post } from "submilli:http";
 
 function main(): void {
   const _r = post("https://example.test/", 42);
+  const _s = post("https://example.test/", true);
 }

@@ -665,6 +665,7 @@ export interface List {
     nestingLevels: NestingLevel[];
 }
 
+// The optional members are `readonly` so that a `TextMatch`, which always has them, is a `DocRange`.
 /** A contiguous UTF-16 range inside a segment and optional tab. */
 export interface DocRange {
     /** Inclusive start index (UTF-16 code units). */
@@ -672,9 +673,9 @@ export interface DocRange {
     /** Exclusive end index (UTF-16 code units). */
     endIndex: number;
     /** Header, footer, or footnote segment ID; omit for the main body. */
-    segmentId?: string;
+    readonly segmentId?: string;
     /** Tab ID; omit for the default tab or when passing `options.tabId` to `batchUpdate`. */
-    tabId?: string;
+    readonly tabId?: string;
 }
 
 /** A programmatically named range in the document. */

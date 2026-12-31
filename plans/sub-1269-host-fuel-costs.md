@@ -1894,7 +1894,7 @@ Variables: `u = len(url)`; `h` = request headers, `hu` = their total units; `B =
 What the shared verb path `perform_request` (`stdlib/http/mod.rs:340`) does, in order:
 
 1. `refuse_dot_segments(url)`: two filtered copies of the URL (`stdlib/dot_segments.rs:54`). `SCAN(u)`.
-2. `read_request_body` (`stdlib/http/mod.rs:273`): a string is UTF-8-encoded (`SCAN`), a `Uint8Array` is copied (`COPY(B)`), an object or array is serialized by dispatching its `toJson` vtable slot (guest or prelude code, which pays for itself) and the resulting JSON string is then UTF-8-encoded (`SCAN`).
+2. `read_request_body` (`stdlib/http/mod.rs:273`): a string is UTF-8-encoded (`SCAN`), a `Uint8Array` is copied (`COPY(B)`), a function is refused, any other object or array is serialized by dispatching its `toJson` vtable slot (guest or prelude code, which pays for itself) and the resulting JSON string is then UTF-8-encoded (`SCAN`).
 3. `read_headers`: `ELEM(h) + SCAN(hu)`.
 4. URL parsed for the capability context, and `check_security` (`GATE`). The URL is parsed again in `AuthProxy::transform` (`submilli-shared/src/host.rs:317`), again in `initial_hop` (`stdlib/http/transport.rs:292`) and again by `check_literal_ip`: about four `PARSE(u)` in total.
 5. `http_client.send(&req).await` (`stdlib/http/transport.rs:471`). Per hop, the headers are re-applied and the body is copied with `hop.body.to_vec()` (`stdlib/http/transport.rs:355`). A 307/308 redirect keeps the body, so the body can be copied and sent up to 11 times. Redirect response bodies are never read. Each hop runs `RedirectGuard::authorize`, which is another policy check.
