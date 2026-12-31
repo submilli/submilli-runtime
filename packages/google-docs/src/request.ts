@@ -1,4 +1,4 @@
-import { parse } from "submilli:url";
+import { URL, parse } from "submilli:url";
 import { validationError } from "./errors";
 import {
     AddCommentReplyUpdate,
@@ -1123,7 +1123,7 @@ function parseUrlOrThrow(
     trimmed: string,
     code: string,
     message: string,
-): { protocol: string; host: string; port?: number; path: string } {
+): URL {
     try {
         return parse(trimmed);
     } catch (_err) {

@@ -543,7 +543,7 @@ interface PageRequest { limit?: number; cursor?: string; types?: string; }
 interface HistoryRequest { channel: string; ts?: string; limit?: number; cursor?: string; oldest?: string; latest?: string; inclusive?: boolean; }
 
 function messages(method: string, body: HistoryRequest): MessagesResponse {
-    const query = pageQuery(body);
+    const query = pageQuery({ limit: body.limit, cursor: body.cursor });
     query.set("channel", body.channel);
     const ts = body.ts;
     const oldest = body.oldest;
@@ -564,7 +564,7 @@ function messagePage(data: MessagesResponse): MessagePage {
     return { messages: out, nextCursor: cursorOf(data.response_metadata) };
 }
 
-function slackPost(method: string, body: {}): Response {
+function slackPost(method: string, body: object): Response {
     const response = post(API + method, body, authHeaders());
     return requireHttpOk(response);
 }

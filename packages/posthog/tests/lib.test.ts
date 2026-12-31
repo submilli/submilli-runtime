@@ -1,5 +1,5 @@
 import { label, expectException } from "submilli:test";
-import { listEvents, listEventDefinitions, listPropertyDefinitions, getCohort, capture, PostHogError, PropertyFilter } from "@submilli/posthog";
+import { listEvents, listEventDefinitions, listPropertyDefinitions, getCohort, capture, ListEventsOptions, PostHogError, PropertyFilter } from "@submilli/posthog";
 import { buildEventsQuery, captureFields, formatCursor, isoMillis, ownedFilter, parseCursor, readProperties, requireFields, requireInstantMs, subMillisecond, utcSeconds } from "../src/request";
 import { httpError } from "../src/errors";
 import { eventPageFrom, cohortFrom, eventDefinitionsFrom, propertyDefinitionsFrom } from "../src/response";
@@ -131,7 +131,7 @@ function main(): void {
     assert(annotated.endsWith("\"timestamp\":\"2026-10-24T06:50:00.000Z\""), annotated);
 
     label("operations validate before any check, secret or request");
-    const window = { events: ["$pageview"], after: "2026-10-24T06:50:00Z", before: "2026-10-24T08:50:00Z" };
+    const window: ListEventsOptions = { events: ["$pageview"], after: "2026-10-24T06:50:00Z", before: "2026-10-24T08:50:00Z" };
     expectException(() => { listEvents(0, window); }, "PostHogError");
     expectException(() => { listEvents(602724, { events: [], after: window.after, before: window.before }); }, "PostHogError");
     expectException(() => { listEvents(602724, { events: ["x') OR 1=1 --"], after: window.after, before: window.before }); }, "PostHogError");

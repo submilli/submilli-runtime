@@ -235,11 +235,11 @@ export function notionGet(path: string, query?: Map<string, string>): Response {
 }
 
 // An omitted body sends an empty request body.
-export function notionPost(path: string, body?: string | Uint8Array | {} | unknown[]): Response {
+export function notionPost(path: string, body?: string | Uint8Array | object): Response {
     return requireOk(post(API + path, body, authHeaders()));
 }
 
-export function notionPatch(path: string, body: string | Uint8Array | {} | unknown[]): Response {
+export function notionPatch(path: string, body: string | Uint8Array | object): Response {
     return requireOk(patch(API + path, body, authHeaders()));
 }
 

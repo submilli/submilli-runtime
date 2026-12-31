@@ -370,7 +370,7 @@ function fetchOrder(orderId: string): Order | null {
     return JSON.parse(response.body) as Order;
 }
 
-function request(method: string, path: string, body: {} | null): Response {
+function request(method: string, path: string, body: object | null): Response {
     const token = secrets.get("ORDERS_API_TOKEN");
     if (token === undefined) {
         throw new Error("ORDERS_API_TOKEN is not configured for this blueprint");

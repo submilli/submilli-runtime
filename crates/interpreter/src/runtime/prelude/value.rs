@@ -401,7 +401,7 @@ pub(super) async fn conversion_method(
     Ok(Some(method))
 }
 
-pub(super) fn is_callable(
+pub(crate) fn is_callable(
     caller: &mut Caller<'_, StoreData>,
     value: &Val,
 ) -> wasmtime::Result<bool> {

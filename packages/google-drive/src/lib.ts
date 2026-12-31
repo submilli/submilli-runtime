@@ -686,7 +686,9 @@ export function moveFile(fileId: string, parentId: string): DriveFile {
     const query = mutationQuery();
     query.set("addParents", folderId);
     if (current.parents.length > 0) query.set("removeParents", current.parents.join(","));
-    const response = patch(API + "/files/" + encodeComponent(fileId) + "?" + encodeQuery(query), {}, authHeaders());
+    // ts-rust refuses a literal `{}` as the body (SUB-2906).
+    const noChanges: object = {};
+    const response = patch(API + "/files/" + encodeComponent(fileId) + "?" + encodeQuery(query), noChanges, authHeaders());
     requireOk(response);
     return fileFrom(response.json<ApiFile>());
 }
@@ -1080,7 +1082,7 @@ function fetchFile(fileId: string): DriveFile | null {
     return fileFrom(response.json<ApiFile>());
 }
 
-function patchFile(fileId: string, body: {}): DriveFile {
+function patchFile(fileId: string, body: object): DriveFile {
     const query = mutationQuery();
     const response = patch(API + "/files/" + encodeComponent(fileId) + "?" + encodeQuery(query), body, authHeaders());
     requireOk(response);
