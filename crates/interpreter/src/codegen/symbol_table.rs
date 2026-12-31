@@ -73,6 +73,9 @@ pub struct SymbolTable {
     pub(crate) generic_environment_type: Option<u32>,
     pub(crate) generic_rebind: Option<crate::codegen::generic_binding::RebindHelper>,
     pub(crate) function_argument_metadata: BTreeMap<MangledName, String>,
+    /// The functions of compiled packages declared with overloads. A call by
+    /// name passes the arguments of the overload it selects.
+    pub(crate) overloaded_functions: BTreeSet<MangledName>,
     // Per-class WasmGC artifacts, keyed by the class's mangled name. Classes are
     // nominal (one struct type each), unlike arity-shared object subtypes.
     class_struct_type_idx: BTreeMap<MangledName, u32>,

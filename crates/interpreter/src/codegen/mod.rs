@@ -2009,7 +2009,7 @@ fn codegen_inner(
         &mut symbols,
         &mut next_func_idx,
     )?;
-    runtime_descriptors::prepare_descriptor_data(&mut pool, ta, &mut symbols);
+    runtime_descriptors::prepare_descriptor_data(&mut pool, ta, &validator_bodies, &mut symbols);
 
     let field_lookup_signature = field_lookup::allocate(
         &mut types,
@@ -2856,6 +2856,11 @@ fn record_authored_value_param_types(
             let authored = if overloads.is_empty() {
                 params.iter().map(|p| p.ty.clone()).collect()
             } else {
+                // The lowered declaration has the implementation's parameters
+                // in place of the overloads.
+                symbols
+                    .overloaded_functions
+                    .insert(value.mangled_name.clone());
                 let (abi_params, _) = function_value_abi(params, ret, overloads);
                 let runtime_len = runtime_sig.params.len();
                 runtime_sig
@@ -6691,7 +6696,7 @@ function main(): void {
     fn code_after_a_cast_keeps_its_backtrace_location() {
         let src = "\
 interface P { a: number }
-function g(n: number, p: P): number { assert(false, \"x\"); return n; }
+function g(n: number, p: P): number { assert(n !== 1, \"x\"); return n; }
 function main(): void {
   const r = g(1, JSON.parse(\"{\\\"a\\\": 1}\") as P);
 }

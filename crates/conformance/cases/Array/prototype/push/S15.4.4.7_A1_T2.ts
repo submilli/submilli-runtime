@@ -2,12 +2,16 @@
 // Source: https://github.com/tc39/test262/blob/d53ebc8b1931d9f1541e43d59650776e4b766248/test/built-ins/Array/prototype/push/S15.4.4.7_A1_T2.js
 // unknown[] preserves all original element kinds. push(0) initializes the dense
 // array because writing past its end is unsupported. Error represents Test262Error;
-// String(...) makes failure-message coercion explicit. The initial check uses
-// assert so TypeScript does not keep a literal length of 0 across the pushes.
+// String(...) makes failure-message coercion explicit. The initial length
+// is read into a constant so TypeScript does not keep a literal length of 0
+// across the pushes.
 
 function main(): void {
   const x: unknown[] = [];
-  assert(x.length === 0, '#1: x = []; x.length === 0. Actual: ' + String(x.length));
+  const initial: number = x.length;
+  if (initial !== 0) {
+    throw new Error('#1: x = []; x.length === 0. Actual: ' + String(initial));
+  }
 
   x.push(0);
   const push = x.push(true, Number.POSITIVE_INFINITY, "NaN", "1", -1);

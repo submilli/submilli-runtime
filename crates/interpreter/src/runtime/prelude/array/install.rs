@@ -820,6 +820,21 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
 /// `{ readonly length: number }`: an array-like source with no elements to
 /// read, each of which is `undefined`.
 pub(crate) fn array_like_type() -> Type {
+    array_like(None)
+}
+
+/// `{ readonly length: number; readonly [n: number]: T }`, TypeScript's
+/// `ArrayLike<T>`.
+pub(crate) fn array_like_of(element: Type) -> Type {
+    array_like(Some(crate::IndexSignature {
+        string_keyof_includes_number: false,
+        key: Box::new(Type::Number),
+        value: Box::new(element),
+        readonly: true,
+    }))
+}
+
+fn array_like(index: Option<crate::IndexSignature>) -> Type {
     Type::Object {
         fields: std::collections::BTreeMap::from([(
             "length".to_string(),
@@ -830,7 +845,7 @@ pub(crate) fn array_like_type() -> Type {
                 method: false,
             },
         )]),
-        index: None,
+        index,
         more_indexes: Vec::new(),
     }
 }

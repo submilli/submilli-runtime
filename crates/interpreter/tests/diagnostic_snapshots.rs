@@ -119,8 +119,8 @@ fn b2_intrinsic_arity_lifts_signature() {
 }
 
 #[test]
-fn b2_number_coercion_type_mismatch_lifts_signature() {
-    insta::assert_snapshot!(render_inside_main("  let x = Number(null);"));
+fn b2_bigint_coercion_type_mismatch_lifts_signature() {
+    insta::assert_snapshot!(render_inside_main("  let x = BigInt(null);"));
 }
 
 #[test]

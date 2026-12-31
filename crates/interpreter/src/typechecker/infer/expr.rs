@@ -20313,13 +20313,11 @@ function main(): void { if (result < 10) { } }
         );
     }
 
-    // `null` remains outside Number's accepted argument union, even though
-    // JavaScript also converts it to a number.
     #[test]
-    fn number_call_with_wrong_type_diagnoses() {
-        let (_, diags) = run("function main(): void { let n = Number(null); }");
-        assert_eq!(diags.len(), 1, "{diags:?}");
-        assert!(diags[0].message.contains("Argument of type 'null' is not assignable to parameter of type 'number | bigint | string | boolean | undefined'."), "{diags:?}");
+    fn number_call_takes_any_value() {
+        let (_, diags) =
+            run("function main(): void { let n: number = Number(null) + Number([1]); }");
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]
@@ -21242,6 +21240,8 @@ function main(): void { if (result < 10) { } }
     /// the one recorded for its `T`, which every descriptor of that type
     /// carries.
     fn llm_schemas(ta: &TypedAst) -> Vec<Option<String>> {
+        let bodies = crate::codegen::recursive_validators::ValidatorBodies::collect(ta, [])
+            .expect("validator bodies");
         let mut out = Vec::new();
         for i in 0..ta.exprs_len() {
             let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
@@ -21257,7 +21257,7 @@ function main(): void { if (result < 10) { } }
             out.push(
                 type_args
                     .first()
-                    .and_then(|ty| crate::codegen::descriptor_schema::schema_of(ta, ty)),
+                    .and_then(|ty| crate::codegen::descriptor_schema::schema_of(ta, &bodies, ty)),
             );
         }
         out

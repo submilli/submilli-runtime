@@ -1,6 +1,10 @@
 import { download, DownloadResult } from "submilli:http";
 import { readText } from "submilli:fs";
 
+function same(a: unknown, b: unknown): boolean {
+  return a === b;
+}
+
 function main(): void {
   const r: DownloadResult = download(
     "{{BASE}}/dl/small",
@@ -16,11 +20,11 @@ function main(): void {
   const _path: string = r.path;
   const _status: number = r.status;
 
-  const record = r as Record<string, unknown>;
-  assert(record === r && record["bytesWritten"] === 10, "download shape and identity");
+  const record = r as unknown as Record<string, unknown>;
+  assert(same(record, r) && record["bytesWritten"] === 10, "download shape and identity");
   assert(Object.keys(r).sort().join(",") === "bytesWritten,contentType,duration_ms,finalUrl,path,status", "download fields");
   const subset = r as { path: string };
-  assert(subset === r && subset.path === "/out.bin", "download subset");
+  assert(same(subset, r) && subset.path === "/out.bin", "download subset");
   assert(r.status === 200, "200 over the wire");
   assert(r.bytesWritten === 10, "10 bytes (\"hello live\")");
   assert(r.contentType === "text/plain", "content-type extracted");
@@ -28,8 +32,7 @@ function main(): void {
 
   const back: string | undefined = readText("/out.bin");
   if (back === undefined) {
-    assert(false, "readText returned null");
-  } else {
-    assert(back === "hello live", back);
+    throw new Error("readText returned undefined");
   }
+  assert(back === "hello live", back);
 }

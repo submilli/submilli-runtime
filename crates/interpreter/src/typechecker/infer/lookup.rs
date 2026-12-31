@@ -908,6 +908,12 @@ fn without_typescript_overloads(
             plain.ret = var("T");
             plain
         }
+        "values" | "entries" if is("ObjectConstructor") => {
+            if let Some(obj) = plain.params.first_mut() {
+                obj.ty = Type::Unknown;
+            }
+            plain
+        }
         "intersection" if is("Set") => {
             plain.ret = Type::prelude_class("Set", vec![var("T")]);
             plain

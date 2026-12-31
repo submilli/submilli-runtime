@@ -484,6 +484,7 @@ fn emit_new_descriptor(
 pub fn prepare_descriptor_data(
     pool: &mut crate::codegen::string_pool::StringPool,
     ta: &TypedAst,
+    bodies: &super::recursive_validators::ValidatorBodies,
     symbols: &mut SymbolTable,
 ) {
     let types: Vec<Type> = symbols.type_descriptor_functions.keys().cloned().collect();
@@ -496,7 +497,7 @@ pub fn prepare_descriptor_data(
             pool.intern_text(UNSUPPORTED_TYPE_OPERATOR);
         }
         pool.intern_text(&ty.to_string());
-        if let Some(schema) = super::descriptor_schema::schema_of(ta, &ty) {
+        if let Some(schema) = super::descriptor_schema::schema_of(ta, bodies, &ty) {
             pool.intern_text(&schema);
             symbols.descriptor_schemas.insert(ty, schema);
         }

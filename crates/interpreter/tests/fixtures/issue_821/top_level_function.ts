@@ -8,7 +8,7 @@ function main(): void {
   assert(JSON.stringify({ f }) === '{}');
   assert(calls === 0);
   // A function field, not an iterator: built-in iterators have no own keys (SUB-2280).
-  const holder: unknown = { next: (): number => 1 };
+  const holder: object = { next: (): number => 1 };
   const methods = Object.values(holder);
   assert(methods.length > 0);
   for (const method of methods) {

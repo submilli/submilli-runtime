@@ -1,4 +1,4 @@
-// rejected: valueOf/toString coercion traps — Number(x) takes string | bigint only; no ToPrimitive on objects (blanket rule)
+// rejected: `new Number(obj)` — no primitive wrapper objects; the plain-call arms are ported in cases/Number/return-abrupt-tonumber-value.ts
 // Copyright (C) 2016 The V8 Project authors. All rights reserved.
 // This code is governed by the BSD license found in the LICENSE file.
 
