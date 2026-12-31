@@ -23,9 +23,9 @@ export interface SearchOptions {
     /** Explicit result count, 1–100. Omitted uses the server default (10). */
     numResults?: number;
     /** Hard domain/path allowlist; supply only when explicitly requested. */
-    includeDomains?: string[];
+    includeDomains?: readonly string[];
     /** Hard domain/path blocklist; supply only when explicitly requested. */
-    excludeDomains?: string[];
+    excludeDomains?: readonly string[];
     /** Hard ISO 8601 publication boundary; may exclude undated pages. */
     startPublishedDate?: string;
     /** Hard ISO 8601 publication boundary; may exclude undated pages. */
@@ -110,7 +110,7 @@ export class ExaError extends Error {
  * @param options Optional search settings; omit it to use the defaults. Throws `ExaError` with code `invalid_argument` on out-of-range values.
  * @returns JSON request body for the search endpoint.
  */
-export function buildSearchBody(query: string, options: SearchOptions = {}): string {
+export function buildSearchBody(query: string, options: Readonly<SearchOptions> = {}): string {
     requireText(query, "query");
     const { numResults, includeDomains, excludeDomains, startPublishedDate, endPublishedDate, contents } = options;
     const fields: string[] = [field("query", JSON.stringify(query)), field("contents", contentBody(contents))];
@@ -185,7 +185,7 @@ function contentBody(options: ContentOptions = {}): string {
     return "{" + fields.join(",") + "}";
 }
 
-function addDomains(fields: string[], name: string, domains: string[] | undefined): void {
+function addDomains(fields: string[], name: string, domains: readonly string[] | undefined): void {
     if (domains === undefined) return;
     integerRange(domains.length, 1, 1200, name + " count");
     for (const domain of domains) requireText(domain, name + " entry");

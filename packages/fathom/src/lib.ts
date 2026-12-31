@@ -93,7 +93,7 @@ const API = "https://api.fathom.ai/external/v1";
  * @returns One page of meetings (`items`, `limit`, `nextCursor`).
  * @capability fathom.ai/listMeetings { teams: string[], recordedBy: string[], calendarInviteesDomainsType: string, includeSummary: boolean, includeTranscript: boolean }
  */
-export function listMeetings(options: ListMeetingsOptions = {}): MeetingPage {
+export function listMeetings(options: Readonly<ListMeetingsOptions> = {}): MeetingPage {
     const {
         cursor,
         createdAfter,
@@ -187,7 +187,7 @@ export function getTranscript(recordingId: number): TranscriptEntry[] {
 export function downloadTranscript(
     recordingId: number,
     path: string,
-    options: DownloadTranscriptOptions = {},
+    options: Readonly<DownloadTranscriptOptions> = {},
 ): DownloadTranscriptResult {
     const { format: requestedFormat, maxBytes: requestedMaxBytes } = options;
     check("fathom.ai/downloadTranscript", { recordingId: recordingId });
@@ -237,7 +237,7 @@ export function getSummary(recordingId: number): MeetingSummary | null {
  * @returns One page of teams.
  * @capability fathom.ai/listTeams {}
  */
-export function listTeams(options: ListTeamsOptions = {}): TeamPage {
+export function listTeams(options: Readonly<ListTeamsOptions> = {}): TeamPage {
     const { cursor } = options;
     check("fathom.ai/listTeams", {});
     const query = buildCursorQuery(cursor);
@@ -251,7 +251,7 @@ export function listTeams(options: ListTeamsOptions = {}): TeamPage {
  * @returns One page of team members.
  * @capability fathom.ai/listTeamMembers { team: string }
  */
-export function listTeamMembers(options: ListTeamMembersOptions = {}): TeamMemberPage {
+export function listTeamMembers(options: Readonly<ListTeamMembersOptions> = {}): TeamMemberPage {
     const { cursor, team } = options;
     const teamFilter = team !== undefined ? team.trim() : "";
     check("fathom.ai/listTeamMembers", { team: teamFilter });
@@ -267,7 +267,7 @@ export function listTeamMembers(options: ListTeamMembersOptions = {}): TeamMembe
  * @returns One page of meeting types.
  * @capability fathom.ai/listMeetingTypes {}
  */
-export function listMeetingTypes(options: ListMeetingTypesOptions = {}): MeetingTypePage {
+export function listMeetingTypes(options: Readonly<ListMeetingTypesOptions> = {}): MeetingTypePage {
     const { cursor } = options;
     check("fathom.ai/listMeetingTypes", {});
     const query = buildCursorQuery(cursor);

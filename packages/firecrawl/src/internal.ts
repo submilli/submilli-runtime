@@ -24,15 +24,15 @@ export interface JsonOptions {
 /** Deliberately excludes headers, actions, webhooks and browser sessions. */
 export interface ScrapeOptions {
     /** Default ["markdown"]. Use [] with json for JSON-only extraction. */
-    formats?: Format[];
+    formats?: readonly Format[];
     /** Optional structured extraction; absent by default. */
     json?: JsonOptions;
     /** Select main content, excluding page boilerplate when true. */
     onlyMainContent?: boolean;
     /** CSS selectors to include. */
-    includeTags?: string[];
+    includeTags?: readonly string[];
     /** CSS selectors to exclude. */
-    excludeTags?: string[];
+    excludeTags?: readonly string[];
     /** Cache age in milliseconds; 0 requests fresh content. Omit for provider default. */
     maxAge?: number;
     /** Whether the provider may cache the result. */
@@ -46,9 +46,9 @@ export interface SearchOptions {
     /** Maximum web results, 1–100; default 10. There is no pagination parameter. */
     limit?: number;
     /** Hostnames only; mutually exclusive with excludeDomains. Not a security boundary. */
-    includeDomains?: string[];
+    includeDomains?: readonly string[];
     /** Hostnames only; mutually exclusive with includeDomains. */
-    excludeDomains?: string[];
+    excludeDomains?: readonly string[];
     /** Provider time filter, e.g. qdr:w, sbd:1, or cdr:1,cd_min:MM/DD/YYYY,cd_max:MM/DD/YYYY. */
     tbs?: string;
     /** Provider geo-targeting location, e.g. San Francisco,California,United States. */
@@ -116,9 +116,9 @@ export interface CrawlOptions {
     /** Link discovery depth; sitemap entries count as depth zero. */
     maxDiscoveryDepth?: number;
     /** Provider Rust-regex pathname allowlist; also applies to seed. */
-    includePaths?: string[];
+    includePaths?: readonly string[];
     /** Provider Rust-regex pathname exclusions. */
-    excludePaths?: string[];
+    excludePaths?: readonly string[];
     /** Sitemap discovery mode; omitted uses provider default. */
     sitemap?: SitemapMode;
     /** Whether the provider should deduplicate query variants. */
@@ -310,7 +310,7 @@ export function buildSearchBody(query: string, options: SearchOptions = {}): str
  * @param options Optional content controls (formats, selectors, caching); omit it for markdown only.
  * @returns The JSON request body for the scrape endpoint.
  */
-export function buildScrapeBody(url: string, options: ScrapeOptions = {}): string {
+export function buildScrapeBody(url: string, options: Readonly<ScrapeOptions> = {}): string {
     urlHost(url);
     const fields = scrapeFields(options);
     fields.push(field("url", JSON.stringify(url)));
@@ -455,7 +455,7 @@ function searchContent(item: ApiSearchResult): Page | null {
         metadata: item.metadata ?? {}, warning: item.warning });
 }
 
-function addSearchDomains(fields: string[], name: string, domains: string[] | undefined): void {
+function addSearchDomains(fields: string[], name: string, domains: readonly string[] | undefined): void {
     if (domains === undefined) return;
     const normalized: string[] = [];
     for (const domain of domains) {
@@ -599,7 +599,7 @@ export function firecrawlHttpError(status: number, retryAfter: string | null = n
     return new FirecrawlError(code, "Firecrawl request failed: HTTP " + status.toString() + " (" + code + ")", status, retryAfter);
 }
 
-export function scrapeFields(options: ScrapeOptions = {}): string[] {
+export function scrapeFields(options: Readonly<ScrapeOptions> = {}): string[] {
     const { json, onlyMainContent, storeInCache, includeTags, excludeTags, maxAge, timeout } = options;
     const formats = options.formats ?? ["markdown"];
     const encoded: string[] = [];
@@ -639,7 +639,7 @@ function addSitemap(fields: string[], mode: SitemapMode | undefined): void {
     if (mode !== "include" && mode !== "skip" && mode !== "only") throw invalidArgument("Invalid sitemap mode");
     fields.push(field("sitemap", JSON.stringify(mode)));
 }
-function addStrings(fields: string[], name: string, values: string[] | undefined): void {
+function addStrings(fields: string[], name: string, values: readonly string[] | undefined): void {
     if (values === undefined) return;
     integerRange(values.length, 0, 1000, name + " count");
     for (const value of values) requireText(value, name);

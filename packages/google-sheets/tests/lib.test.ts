@@ -24,6 +24,7 @@ import {
     parseA1,
     replyToComment,
     SheetsError,
+    InsertCommentUpdate,
     SheetUpdate,
     Spreadsheet,
     toCsv,
@@ -257,7 +258,7 @@ function main(): void {
     assert(getCommentLocation(sampleSpreadsheet, "missing") === null, "getCommentLocation returns null for unknown anchor");
     assert(getCommentLocation(sampleSpreadsheet, "") === null, "getCommentLocation returns null for empty anchor");
 
-    const grid: CellValue[][] = [
+    const grid: readonly (readonly CellValue[])[] = [
         [" Name ", "Amount", "Active", "Notes"],
         ["Acme, Inc.", 1200, true, "Pipe \\| and | and \"quotes\""],
         [null, "", null],
@@ -336,6 +337,11 @@ function main(): void {
     assert(failure(() => { batchClearValues("ss1", []); }) === "invalid_input", "empty batchClearValues ranges rejected");
 
     assert(failure(() => { batchUpdate("ss1", []); }) === "empty_updates", "empty batchUpdate rejected");
+    assert(failure(() => {
+        const comment: InsertCommentUpdate = { kind: "insertComment", coordinate: { sheetId: 0, rowIndex: 0, columnIndex: 0 }, content: "note" };
+        comment.coordinate.rowIndex = -1;
+        batchUpdate("ss1", [comment]);
+    }) === "invalid_input", "batchUpdate validates the edited comment coordinate");
     assert(failure(() => {
         const bad: SheetUpdate[] = [{ kind: "updateSpreadsheetProperties", properties: {} }];
         batchUpdate("ss1", bad);

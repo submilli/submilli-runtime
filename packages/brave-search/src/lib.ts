@@ -22,7 +22,7 @@ export { SafeSearch, SearchOptions, ContextOptions, SearchItem, SearchPage, Cont
  * @returns One page of web results with query metadata and the next offset, if any.
  * @capability brave.com/search {}
  */
-export function search(query: string, options: SearchOptions = {}): SearchPage {
+export function search(query: string, options: Readonly<SearchOptions> = {}): SearchPage {
     const params = buildSearchQuery(query, options);
     check("brave.com/search", {});
     return normalizeSearchJson(request("web/search", params), query, options.offset ?? 0);
@@ -34,7 +34,7 @@ export function search(query: string, options: SearchOptions = {}): SearchPage {
  * @returns Extracted passages grouped by source page, in provider order.
  * @capability brave.com/context {}
  */
-export function context(query: string, options: ContextOptions = {}): ContextResult {
+export function context(query: string, options: Readonly<ContextOptions> = {}): ContextResult {
     const params = buildContextQuery(query, options);
     check("brave.com/context", {});
     return normalizeContextJson(request("llm/context", params));

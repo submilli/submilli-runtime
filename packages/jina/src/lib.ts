@@ -29,7 +29,7 @@ export { ReaderResult, SearchResult } from "./response";
  * @returns The page content as markdown text.
  * @capability jina.ai/read { host: string }
  */
-export function read(url: string, options: ReaderOptions = {}): string {
+export function read(url: string, options: Readonly<ReaderOptions> = {}): string {
     const headers = readerHeaders(options);
     check("jina.ai/read", { host: parse(url).host });
     return readerResponse(url, headers, false).body;
@@ -44,7 +44,7 @@ export function read(url: string, options: ReaderOptions = {}): string {
  * @returns The page title, description, resolved URL, markdown content and billed token count.
  * @capability jina.ai/read { host: string }
  */
-export function readJson(url: string, options: ReaderOptions = {}): ReaderResult {
+export function readJson(url: string, options: Readonly<ReaderOptions> = {}): ReaderResult {
     const headers = readerHeaders(options);
     check("jina.ai/read", { host: parse(url).host });
     return normalizeReaderJson(readerResponse(url, headers, true).body);
@@ -57,7 +57,7 @@ export function readJson(url: string, options: ReaderOptions = {}): ReaderResult
  * @returns The top results concatenated as markdown text.
  * @capability jina.ai/search {}
  */
-export function search(query: string, options: SearchOptions = {}): string {
+export function search(query: string, options: Readonly<SearchOptions> = {}): string {
     const headers = searchHeaders(options);
     check("jina.ai/search", {});
     return searchResponse(query, headers, false).body;
@@ -70,7 +70,7 @@ export function search(query: string, options: SearchOptions = {}): string {
  * @returns One entry per search hit, in Jina's ranking order; empty when there are no hits.
  * @capability jina.ai/search {}
  */
-export function searchJson(query: string, options: SearchOptions = {}): SearchResult[] {
+export function searchJson(query: string, options: Readonly<SearchOptions> = {}): SearchResult[] {
     const headers = searchHeaders(options);
     check("jina.ai/search", {});
     return normalizeSearchJson(searchResponse(query, headers, true).body);
@@ -93,7 +93,7 @@ export function searchJson(query: string, options: SearchOptions = {}): SearchRe
 export function downloadRead(
     url: string,
     path: string,
-    options: ReaderOptions = {},
+    options: Readonly<ReaderOptions> = {},
 ): DownloadResult {
     const headers = readerHeaders(options);
     check("jina.ai/read", { host: parse(url).host });
@@ -119,7 +119,7 @@ export function downloadRead(
 export function downloadSearch(
     query: string,
     path: string,
-    options: SearchOptions = {},
+    options: Readonly<SearchOptions> = {},
 ): DownloadResult {
     const headers = searchHeaders(options);
     check("jina.ai/search", {});

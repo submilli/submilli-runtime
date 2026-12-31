@@ -115,7 +115,7 @@ export interface ReminderSettings {
     /** Use the calendar's default reminders instead of `overrides`. */
     useDefault: boolean;
     /** Explicit reminders; only honored when `useDefault` is false. */
-    overrides?: Reminder[];
+    overrides?: readonly Readonly<Reminder>[];
 }
 
 /** Curated Google Calendar event data. */
@@ -229,9 +229,9 @@ export interface EventCreateInput {
     /** Free-form location. */
     location?: string;
     /** Attendees to invite. */
-    attendees?: Attendee[];
+    attendees?: readonly Readonly<Attendee>[];
     /** RRULE/EXRULE/RDATE/EXDATE lines (RFC 5545) for a recurring event. */
-    recurrence?: string[];
+    recurrence?: readonly string[];
     /** Reminder settings; omit for the calendar's defaults. */
     reminders?: ReminderSettings;
     /** "default", "public", "private", or "confidential". */
@@ -285,9 +285,9 @@ export interface EventUpdateInput {
     /** Remove the location from the event. */
     clearLocation?: boolean;
     /** Replacement attendee list; an empty array clears attendees. */
-    attendees?: Attendee[];
+    attendees?: readonly Readonly<Attendee>[];
     /** Replacement RRULE/EXRULE/RDATE/EXDATE lines (RFC 5545). */
-    recurrence?: string[];
+    recurrence?: readonly string[];
     /** Replacement reminder settings. */
     reminders?: ReminderSettings;
     /** "default", "public", "private", or "confidential". */
@@ -327,7 +327,7 @@ export interface BusyPeriod {
 /** Free/busy query input. */
 export interface FreeBusyInput {
     /** Calendars to query, 1-50 IDs. */
-    calendarIds: string[];
+    calendarIds: readonly string[];
     /** Range start, RFC 3339; bracketed Temporal strings are normalized to UTC. */
     timeMin: string;
     /** Range end (exclusive), RFC 3339; bracketed Temporal strings are normalized to UTC. */
@@ -376,7 +376,7 @@ export interface FreeBusyResult {
 /** Input for the bounded free-slot helper. */
 export interface FindFreeTimeInput {
     /** Calendars whose busy intervals must all be avoided, 1-50 IDs. */
-    calendarIds: string[];
+    calendarIds: readonly string[];
     /** Search window start, RFC 3339; bracketed Temporal strings are normalized to UTC. */
     timeMin: string;
     /** Search window end (exclusive), RFC 3339; bracketed Temporal strings are normalized to UTC. */
@@ -404,7 +404,7 @@ export interface AgendaOptions {
     /** Agenda window end (exclusive), RFC 3339; bracketed Temporal strings are normalized to UTC. */
     timeMax: string;
     /** Explicit calendars to include; omit to use the account's visible calendars. */
-    calendarIds?: string[];
+    calendarIds?: readonly string[];
     /** Maximum calendars to include, 1-10; defaults to 10. */
     maxCalendars?: number;
     /** Maximum events fetched per calendar, 1-100; defaults to 20. */
@@ -449,7 +449,7 @@ interface GoogleErrorDetail {
   * @returns One page of calendars; `nextPageToken` is empty on the last page.
  * @capability submilli/google-calendar.listCalendars {}
  */
-export function listCalendars(page: PageOptions = {}): Page<Calendar> {
+export function listCalendars(page: Readonly<PageOptions> = {}): Page<Calendar> {
     const { limit, pageToken } = page;
     check("submilli/google-calendar.listCalendars", {});
     const query = new Map<string, string>();
@@ -467,7 +467,7 @@ export function listCalendars(page: PageOptions = {}): Page<Calendar> {
   * @returns One page of events; `items` is empty when nothing matches and `nextPageToken` is empty on the last page.
  * @capability submilli/google-calendar.listEvents { calendarId: string }
  */
-export function listEvents(options: EventListOptions = {}): Page<Event> {
+export function listEvents(options: Readonly<EventListOptions> = {}): Page<Event> {
     const {
         calendarId = "primary",
         limit,
@@ -539,7 +539,7 @@ function fetchApiEvent(eventId: string, calendarId: string): ApiEvent | null {
   * @returns The created event, including its `id` and, when requested, its Google Meet link.
  * @capability submilli/google-calendar.createEvent { calendarId: string, attendees: string[], sendUpdates: string }
  */
-export function createEvent(input: EventCreateInput, calendarId: string = "primary"): Event {
+export function createEvent(input: Readonly<EventCreateInput>, calendarId: string = "primary"): Event {
     const { summary, description, location, visibility, createGoogleMeet, sendUpdates: requestedSendUpdates } = input;
     const sendUpdates = sendUpdatesMode(requestedSendUpdates);
     const start = copyEventTime(input.start);
@@ -601,7 +601,7 @@ export function createEvent(input: EventCreateInput, calendarId: string = "prima
   * @returns The event after the update.
  * @capability submilli/google-calendar.updateEvent { calendarId: string, attendees: string[], removedAttendees: string[], notificationRecipients: string[], sendUpdates: string }
  */
-export function updateEvent(eventId: string, input: EventUpdateInput, calendarId: string = "primary"): Event {
+export function updateEvent(eventId: string, input: Readonly<EventUpdateInput>, calendarId: string = "primary"): Event {
     const { summary, description, location, clearDescription, clearLocation, visibility, sendUpdates: requestedSendUpdates } = input;
     const sendUpdates = sendUpdatesMode(requestedSendUpdates);
     const requestedStart = input.start;
@@ -711,7 +711,7 @@ export function respondToEvent(eventId: string, response: string, calendarId: st
   * @param options Optional calendar ID (default `primary`) and notification mode (default `none`); omit it to use the defaults.
  * @capability submilli/google-calendar.deleteEvent { calendarId: string, sendUpdates: string }
  */
-export function deleteEvent(eventId: string, options: EventDeleteOptions = {}): void {
+export function deleteEvent(eventId: string, options: Readonly<EventDeleteOptions> = {}): void {
     const { calendarId = "primary", sendUpdates: requestedSendUpdates } = options;
     const sendUpdates = sendUpdatesMode(requestedSendUpdates);
     check("submilli/google-calendar.deleteEvent", { calendarId: calendarId, sendUpdates: sendUpdates });
@@ -752,7 +752,7 @@ function copyEventTime(time: EventTime): EventTime {
     return { date: date, dateTime: dateTime, timeZone: timeZone };
 }
 
-function copyStrings(values: string[] | undefined): string[] | undefined {
+function copyStrings(values: readonly string[] | undefined): string[] | undefined {
     if (values === undefined) return undefined;
     const copied: string[] = [];
     for (const value of values) copied.push(value);
@@ -808,7 +808,7 @@ function sendUpdatesMode(requested: string | undefined): string {
   * @returns The normalized range and, for each requested calendar in order, its busy intervals; an empty `busy` array means the calendar is free throughout.
  * @capability submilli/google-calendar.queryFreeBusy { calendarIds: string[] }
  */
-export function queryFreeBusy(input: FreeBusyInput): FreeBusyResult {
+export function queryFreeBusy(input: Readonly<FreeBusyInput>): FreeBusyResult {
     const { timeMin: requestedMin, timeMax: requestedMax, timeZone } = input;
     const calendarIds: string[] = [];
     for (const id of input.calendarIds) calendarIds.push(id);
@@ -846,7 +846,7 @@ export function queryFreeBusy(input: FreeBusyInput): FreeBusyResult {
   * @returns Chronological candidate slots of the requested length that avoid every busy interval; empty when no gap is long enough.
  * @capability submilli/google-calendar.findFreeTime { calendarIds: string[] }
  */
-export function findFreeTime(input: FindFreeTimeInput): TimeSlot[] {
+export function findFreeTime(input: Readonly<FindFreeTimeInput>): TimeSlot[] {
     const { timeMin: requestedMin, timeMax: requestedMax, durationMinutes, timeZone, maxSlots: requestedSlots } = input;
     const calendarIds: string[] = [];
     for (const id of input.calendarIds) calendarIds.push(id);
@@ -899,7 +899,7 @@ export function findFreeTime(input: FindFreeTimeInput): TimeSlot[] {
   * @returns Events from all included calendars sorted by start time; `truncated` is true when calendars or events were dropped by the bounds.
  * @capability submilli/google-calendar.agenda {}
  */
-export function agenda(options: AgendaOptions): AgendaResult {
+export function agenda(options: Readonly<AgendaOptions>): AgendaResult {
     const {
         timeMin: requestedMin,
         timeMax: requestedMax,

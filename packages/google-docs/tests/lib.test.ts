@@ -7,6 +7,7 @@ import {
     DocsError,
     Document,
     DocumentSegment,
+    InsertCommentUpdate,
     ParagraphElement,
     addComment,
     appendBlocks,
@@ -462,6 +463,11 @@ function main(): void {
     assert(failure(() => {
         batchUpdate("doc1", [{ kind: "updateDocumentTabProperties", tabId: "t.0", properties: { parentTabId: "" } }]);
     }) === "invalid_input", "empty properties.parentTabId rejected (use null to clear)");
+    assert(failure(() => {
+        const comment: InsertCommentUpdate = { kind: "insertComment", range: { startIndex: 1, endIndex: 2 }, content: "note" };
+        comment.range.endIndex = 1;
+        batchUpdate("doc1", [comment]);
+    }) === "invalid_range", "batchUpdate validates the edited comment range");
     assert(failure(() => {
         const bad: DocUpdate[] = [{ kind: "replaceAllText", find: "a", replace: "b", tabIds: [] }];
         batchUpdate("doc1", bad);

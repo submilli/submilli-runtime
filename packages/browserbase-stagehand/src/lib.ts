@@ -141,7 +141,7 @@ export class StagehandSession {
      * @returns The new browser. Connection URLs are not included.
      * @capability browserbase.com/stagehand.start { model: string, proxies: boolean, verified: boolean, solveCaptchas: boolean, keepAlive: boolean, region: string, timeoutSeconds: number, contextId: string, persistContext: boolean }
      */
-    static open(options: StagehandOptions = {}): StagehandSession {
+    static open(options: Readonly<StagehandOptions> = {}): StagehandSession {
         const { model, selfHeal, domSettleTimeoutMs, region, timeoutSeconds, keepAlive, proxies, verified, solveCaptchas, persistContext, viewport } = options;
         let ownedViewport: Viewport | undefined = undefined;
         if (viewport !== undefined) {
@@ -196,7 +196,7 @@ export class StagehandSession {
      * @returns The current browser.
      * @capability browserbase.com/stagehand.start { model: string, proxies: boolean, verified: boolean, solveCaptchas: boolean, keepAlive: boolean, region: string, timeoutSeconds: number, contextId: string, persistContext: boolean }
      */
-    static current(options: StagehandOptions = {}): StagehandSession {
+    static current(options: Readonly<StagehandOptions> = {}): StagehandSession {
         const { model, selfHeal, domSettleTimeoutMs, region, timeoutSeconds, keepAlive, proxies, verified, solveCaptchas, persistContext, viewport } = options;
         let ownedViewport: Viewport | undefined = undefined;
         if (viewport !== undefined) {
@@ -276,7 +276,7 @@ export class StagehandSession {
      * @param options Optional wait condition, timeout, and `frameId`. Omit it to wait for `domcontentloaded`.
      * @capability browserbase.com/navigate { host: string, path: string, protocol: string }
      */
-    goto(url: string, options: GotoOptions = {}): void {
+    goto(url: string, options: Readonly<GotoOptions> = {}): void {
         const target = pageTarget(url);
         check("browserbase.com/navigate", {
             host: target.host,
@@ -304,7 +304,7 @@ export class StagehandSession {
      * @returns Handle carrying the new tab's `frameId` (matches `liveView().pages[i].id`).
      * @capability browserbase.com/navigate { host: string, path: string, protocol: string }
      */
-    openTab(url: string, options: OpenTabOptions = {}): OpenedTab {
+    openTab(url: string, options: Readonly<OpenTabOptions> = {}): OpenedTab {
         const target = pageTarget(url);
         check("browserbase.com/navigate", {
             host: target.host,
@@ -351,7 +351,7 @@ export class StagehandSession {
      * @returns What Stagehand did.
      * @capability browserbase.com/stagehand {}
      */
-    act(instruction: string, options: ActOptions = {}): ActResult {
+    act(instruction: string, options: Readonly<ActOptions> = {}): ActResult {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
@@ -381,7 +381,7 @@ export class StagehandSession {
      * @returns What Stagehand did.
      * @capability browserbase.com/stagehand {}
      */
-    replay(action: ObservedAction, options?: ReplayOptions | number, frameId?: string): ActResult {
+    replay(action: Readonly<ObservedAction>, options?: Readonly<ReplayOptions> | number, frameId?: string): ActResult {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
@@ -405,7 +405,7 @@ export class StagehandSession {
      * @returns Planned actions. Empty when nothing matched.
      * @capability browserbase.com/stagehand {}
      */
-    observe(instruction?: string, options: ObserveOptions = {}): ObservedAction[] {
+    observe(instruction?: string, options: Readonly<ObserveOptions> = {}): ObservedAction[] {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
@@ -428,7 +428,7 @@ export class StagehandSession {
      * @returns Extracted data and the provider action id.
      * @capability browserbase.com/stagehand {}
      */
-    extract(instruction?: string, schema?: string, options: ExtractOptions = {}): ExtractResult {
+    extract(instruction?: string, schema?: string, options: Readonly<ExtractOptions> = {}): ExtractResult {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
@@ -481,7 +481,7 @@ export class StagehandSession {
      * @param spec Sanitized URL, host, title, or browser-ended predicates.
      * @returns Condition ready to pass as `ask(question, { dismissWhen })`.
      */
-    pageClearedCondition(spec: PageClearedCondition): DismissCondition {
+    pageClearedCondition(spec: Readonly<PageClearedCondition>): DismissCondition {
         return buildPageClearedCondition(spec);
     }
 }
@@ -492,7 +492,7 @@ export class StagehandSession {
  * @param key Local finalizer key, the browser id.
  * @param value Cleanup arguments stored at registration.
  */
-export function finalizer(key: string, value: BrowserCleanup): void {
+export function finalizer(key: string, value: Readonly<BrowserCleanup>): void {
     const id = value.id;
     const regionName = value.region;
     if (id !== key) throw new BrowserbaseError("invalid_argument", "cleanup key does not match the browser id");

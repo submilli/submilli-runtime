@@ -22,7 +22,7 @@ import {
  * @param slideIndexOrId Zero-based slide index or exact slide `objectId`.
  * @returns The matching slide `Page`, or `null` when not found.
  */
-export function getSlide(presentation: Presentation, slideIndexOrId: number | string): Page | null {
+export function getSlide(presentation: Readonly<Presentation>, slideIndexOrId: number | string): Page | null {
     if (typeof slideIndexOrId === "number") {
         if (!Number.isSafeInteger(slideIndexOrId) || slideIndexOrId < 0 || slideIndexOrId >= presentation.slides.length) {
             return null;
@@ -40,7 +40,7 @@ export function getSlide(presentation: Presentation, slideIndexOrId: number | st
  * @param slide Slide `Page` from `presentation.slides` or `getPage`.
  * @returns The `speakerNotesObjectId` (when present) and plain speaker notes text.
  */
-export function getSpeakerNotes(slide: Page): SpeakerNotes {
+export function getSpeakerNotes(slide: Readonly<Page>): SpeakerNotes {
     const notesPage = slide.slideProperties?.notesPage;
     if (notesPage === undefined) {
         return { text: "" };
@@ -76,7 +76,7 @@ export function getSpeakerNotes(slide: Page): SpeakerNotes {
  * @param presentation Presentation returned by `getPresentation` or `createPresentation`.
  * @returns Normalized per-slide text blocks, tables, speaker notes, and combined plain text.
  */
-export function extractPresentationText(presentation: Presentation): ExtractedPresentationText {
+export function extractPresentationText(presentation: Readonly<Presentation>): ExtractedPresentationText {
     const slides: ExtractedSlideText[] = [];
     const sections: string[] = [];
 
@@ -113,7 +113,7 @@ export function extractPresentationText(presentation: Presentation): ExtractedPr
  * @param presentation Presentation returned by `getPresentation` or `createPresentation`.
  * @returns Markdown string.
  */
-export function toMarkdown(presentation: Presentation): string {
+export function toMarkdown(presentation: Readonly<Presentation>): string {
     const extracted = extractPresentationText(presentation);
     const out: string[] = [];
     if (presentation.title.length > 0) {
@@ -158,9 +158,9 @@ export function toMarkdown(presentation: Presentation): string {
  * @returns Matching `SlideTextMatch` entries.
  */
 export function findText(
-    presentation: Presentation,
+    presentation: Readonly<Presentation>,
     query: string,
-    options: FindTextOptions = {},
+    options: Readonly<FindTextOptions> = {},
 ): SlideTextMatch[] {
     if (query.length === 0) return [];
     const matchCase = options.matchCase !== false;

@@ -80,7 +80,7 @@ export function getSelf(): NotionUser {
  * @param options Search text, filter, sort, and pagination fields; omitted fields use the Notion defaults.
  * @returns One page of matching pages and data sources; an empty `results` means nothing matched.
  */
-export function search(options: SearchOptions): PageResult<SearchResult> {
+export function search(options: Readonly<SearchOptions>): PageResult<SearchResult> {
     const { query, kind, direction, timestamp, pageSize: requestedSize, startCursor } = options;
     const fields: string[] = [];
     if (query !== undefined && query.length > 0) fields.push(fieldJson("query", query));

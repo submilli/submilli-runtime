@@ -31,7 +31,7 @@ export interface ScoreQuestion {
     /** The complete rating question. */
     instructions: unknown;
     /** Ordered descriptions for 2–10 levels, starting at index zero. */
-    criteria: unknown[];
+    criteria: readonly unknown[];
 }
 /** One independent judgment in a batch. */
 export type Question = NoulQuestion | ChoiceQuestion | ScoreQuestion;
@@ -133,7 +133,7 @@ const API_BASE = "https://api.cloudflare.com/";
  * @capability cloudflare.com/clef {}
  */
 export function noul(state: unknown, instructions: unknown, criteria?: Map<string, unknown>,
-    options: CallOptions = {}): NoulAnswer {
+    options: Readonly<CallOptions> = {}): NoulAnswer {
     check("cloudflare.com/clef", {});
     const answer = evaluateSingle(state, noulQuestion(instructions, criteria), options.model);
     if (!typesafe.isNoulAnswer(answer)) throw invalidResponse();
@@ -149,7 +149,7 @@ export function noul(state: unknown, instructions: unknown, criteria?: Map<strin
  * @capability cloudflare.com/clef {}
  */
 export function choice(state: unknown, instructions: unknown, criteria: Map<string, unknown>,
-    options: CallOptions = {}): ChoiceAnswer {
+    options: Readonly<CallOptions> = {}): ChoiceAnswer {
     check("cloudflare.com/clef", {});
     const answer = evaluateSingle(state, choiceQuestion(instructions, criteria), options.model);
     if (!typesafe.isChoiceAnswer(answer)) throw invalidResponse();
@@ -164,8 +164,8 @@ export function choice(state: unknown, instructions: unknown, criteria: Map<stri
  * @returns The fractional score, the legend of level descriptions, per-level probabilities and the confidence.
  * @capability cloudflare.com/clef {}
  */
-export function score(state: unknown, instructions: unknown, criteria: unknown[],
-    options: CallOptions = {}): ScoreAnswer {
+export function score(state: unknown, instructions: unknown, criteria: readonly unknown[],
+    options: Readonly<CallOptions> = {}): ScoreAnswer {
     check("cloudflare.com/clef", {});
     const answer = evaluateSingle(state, scoreQuestion(instructions, criteria), options.model);
     if (!typesafe.isScoreAnswer(answer)) throw invalidResponse();
@@ -177,7 +177,7 @@ export function score(state: unknown, instructions: unknown, criteria: unknown[]
  * @returns The answering model, one answer per question ID, and token usage for the whole request.
  * @capability cloudflare.com/clef {}
  */
-export function batch(request: BatchRequest): BatchResponse {
+export function batch(request: Readonly<BatchRequest>): BatchResponse {
     check("cloudflare.com/clef", {});
     return evaluate(request);
 }
@@ -216,7 +216,7 @@ export function choiceQuestion(instructions: unknown, criteria: Map<string, unkn
  * @param criteria Ordered descriptions of 2-10 levels; level indices start at zero.
  * @returns A validated rating question for use in a `batch` request.
  */
-export function scoreQuestion(instructions: unknown, criteria: unknown[]): ScoreQuestion {
+export function scoreQuestion(instructions: unknown, criteria: readonly unknown[]): ScoreQuestion {
     try {
         return typesafe.scoreQuestion(instructions, criteria);
     } catch (cause) {
@@ -260,7 +260,7 @@ function evaluateSingle(state: unknown, question: Question, model: string | unde
     return answer;
 }
 
-function evaluate(request: BatchRequest): BatchResponse {
+function evaluate(request: Readonly<BatchRequest>): BatchResponse {
     const model = request.model ?? DEFAULT_MODEL;
     const body = encode(request, model);
     const route = ROUTES.get(model);
@@ -274,7 +274,7 @@ function evaluate(request: BatchRequest): BatchResponse {
     return decoded;
 }
 
-function encode(request: BatchRequest, model: string): string {
+function encode(request: Readonly<BatchRequest>, model: string): string {
     try {
         return typesafe.encodeBatchRequest(request, model);
     } catch (cause) {

@@ -549,7 +549,7 @@ export function mapFieldJson(name: string, value: Map<string, unknown>): string 
     return JSON.stringify(name) + ":" + mapJson(value);
 }
 
-export function fileReferenceJson(file: FileReference): string {
+export function fileReferenceJson(file: Readonly<FileReference>): string {
     if (file.type === "external") {
         if (file.url === undefined || !file.url.startsWith("https://")) {
             throw validationError("invalid_file_reference", "external files require an HTTPS URL");
@@ -620,7 +620,7 @@ function isUuid(value: string): boolean {
     return isHex(value.replaceAll("-", ""));
 }
 
-function propertyValue(property: PropertyValue): unknown {
+function propertyValue(property: Readonly<PropertyValue>): unknown {
     const propertyType = property.type as string;
     if (property.type === "title" || property.type === "rich_text") {
         const text = property.text;

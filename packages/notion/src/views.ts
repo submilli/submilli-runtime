@@ -70,7 +70,7 @@ export function createView(databaseId: string, dataSourceId: string, input: Crea
  * @param input Fields to change; at least one must be set, and the clear flags remove the saved filter, sorts, or quick filters.
  * @returns The updated view.
  */
-export function updateView(viewId: string, input: UpdateViewInput): NotionView {
+export function updateView(viewId: string, input: Readonly<UpdateViewInput>): NotionView {
     const fields: string[] = [];
     if (input.name !== undefined) fields.push(fieldJson("name", input.name));
     if (input.clearFilter === true) fields.push("\"filter\":null");

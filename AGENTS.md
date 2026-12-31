@@ -228,6 +228,12 @@ When you add or change a host function, add or update its row in
 - Comments explain non-obvious invariants or reasons, not change history or
   what already-readable code does.
 - TypeScript classes use `private` / `private readonly`, not `#private` fields.
+- In curated packages, exported functions and methods that only read their
+  inputs take `options: Readonly<ListOptions>`, `ids: readonly string[]`, or
+  `labels: Readonly<Record<string, string>>`. Use `fields?: readonly Field[]`
+  for array members, including nested inputs. Keep the properties assignable
+  so callers can build options incrementally and update pagination cursors.
+  See [package authoring](skills/submilli/references/packages.md#accept-read-only-inputs).
 
 ## Mandatory review before pull requests
 

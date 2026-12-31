@@ -26,7 +26,7 @@ export function tweetFieldsQuery(): string {
  * @param maximumResults Endpoint result limit, 100 for recent or 500 for archive.
  * @returns Encoded query string, including fixed field selection.
  */
-export function buildSearchQuery(query: string, options: SearchOptions, maximumResults: number): string {
+export function buildSearchQuery(query: string, options: Readonly<SearchOptions>, maximumResults: number): string {
     if (query.trim().length === 0 || query.length > 4096) throw invalidArgument("query must contain 1–4096 characters");
     const { maxResults, nextToken, startTime, endTime, sortOrder } = options;
     const count = maxResults ?? 10;

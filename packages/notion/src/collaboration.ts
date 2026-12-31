@@ -54,7 +54,7 @@ export interface CommentRequest {
     /** Comment text. */
     markdown: string;
     /** Files to attach; omitted for none. */
-    attachments?: FileReference[];
+    attachments?: readonly Readonly<FileReference>[];
 }
 
 /**
@@ -155,7 +155,7 @@ export function getComments(
  * @param options Filter, sorts, and limit (1 to 50, default 50); omit it to send no filter, sort, or limit and use the API defaults.
  * @returns Matching meeting-note blocks and whether more exist.
  */
-export function queryMeetingNotes(options?: MeetingNotesOptions): MeetingNotesResult {
+export function queryMeetingNotes(options?: Readonly<MeetingNotesOptions>): MeetingNotesResult {
     const fields: string[] = [];
     if (options !== undefined) {
         // A null filter, like an omitted one, sends no filter.
@@ -169,7 +169,7 @@ export function queryMeetingNotes(options?: MeetingNotesOptions): MeetingNotesRe
     return { results: results, hasMore: data.has_more };
 }
 
-function attachmentsJson(files: FileReference[]): string {
+function attachmentsJson(files: readonly Readonly<FileReference>[]): string {
     const values: string[] = [];
     for (const file of files) values.push(fileReferenceJson(file));
     return "\"attachments\":[" + values.join(",") + "]";

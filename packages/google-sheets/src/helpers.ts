@@ -31,7 +31,7 @@ const MAX_A1_COLUMN_LETTERS = 3;
  * @param titleOrId Exact tab title or numeric `sheetId`.
  * @returns The matching `Sheet`, or `null` when not found.
  */
-export function getSheet(spreadsheet: Spreadsheet, titleOrId: string | number): Sheet | null {
+export function getSheet(spreadsheet: Readonly<Spreadsheet>, titleOrId: string | number): Sheet | null {
     for (const sheet of spreadsheet.sheets) {
         if (typeof titleOrId === "number") {
             if (sheet.properties.sheetId === titleOrId) return sheet;
@@ -52,8 +52,8 @@ export function getSheet(spreadsheet: Spreadsheet, titleOrId: string | number): 
  * @returns The resolved `CommentLocation`, or `null` when unanchored or not found.
  */
 export function getCommentLocation(
-    spreadsheet: Spreadsheet,
-    anchorIdOrComment: string | CommentThread,
+    spreadsheet: Readonly<Spreadsheet>,
+    anchorIdOrComment: string | Readonly<CommentThread>,
 ): CommentLocation | null {
     const anchorId = typeof anchorIdOrComment === "string" ? anchorIdOrComment : anchorIdOrComment.anchorId;
     if (anchorId.length === 0) return null;
@@ -228,7 +228,7 @@ export function parseA1(a1: string): ParsedA1Range {
  * @param range Sheet name and zero-based half-open row/column indices.
  * @returns Valid A1 notation string (e.g. `"'Q1 Sales'!A1:D10"`).
  */
-export function formatA1(range: ParsedA1Range): string {
+export function formatA1(range: Readonly<ParsedA1Range>): string {
     const prefix = range.sheetName !== undefined && range.sheetName.length > 0
         ? quoteSheetName(range.sheetName)
         : "";
@@ -281,7 +281,7 @@ export function formatA1(range: ParsedA1Range): string {
  * @param options Optional `headerRowIndex`, `skipEmptyRows`, and `trimHeaders`.
  * @returns Array of `Record<string, CellValue>` objects, one per data row.
  */
-export function toRecords(values: CellValue[][], options: ToRecordsOptions = {}): Record<string, CellValue>[] {
+export function toRecords(values: readonly (readonly CellValue[])[], options: Readonly<ToRecordsOptions> = {}): Record<string, CellValue>[] {
     const headerRowIndex = options.headerRowIndex ?? 0;
     if (!Number.isSafeInteger(headerRowIndex) || headerRowIndex < 0) {
         throw validationError("invalid_input", "headerRowIndex must be a non-negative integer");
@@ -333,7 +333,7 @@ export function toRecords(values: CellValue[][], options: ToRecordsOptions = {})
  *                unless you prepend `headers` yourself.
  * @returns 2D `CellValue[][]` array.
  */
-export function fromRecords(records: Record<string, CellValue>[], headers?: string[]): CellValue[][] {
+export function fromRecords(records: readonly Readonly<Record<string, CellValue>>[], headers?: readonly string[]): CellValue[][] {
     if (headers !== undefined) {
         return projectRecords(records, headers);
     }
@@ -362,7 +362,7 @@ export function fromRecords(records: Record<string, CellValue>[], headers?: stri
  * @param options Optional `hasHeader` (default `true`).
  * @returns Markdown table string (or `""` when `values` is empty).
  */
-export function toMarkdown(values: CellValue[][], options: ToMarkdownOptions = {}): string {
+export function toMarkdown(values: readonly (readonly CellValue[])[], options: Readonly<ToMarkdownOptions> = {}): string {
     if (values.length === 0) return "";
     const cols = maxColumnCount(values);
     if (cols === 0) return "";
@@ -393,7 +393,7 @@ export function toMarkdown(values: CellValue[][], options: ToMarkdownOptions = {
  * @param values 2D array of `CellValue` rows.
  * @returns CSV text with `\n` row separators.
  */
-export function toCsv(values: CellValue[][]): string {
+export function toCsv(values: readonly (readonly CellValue[])[]): string {
     const cols = maxColumnCount(values);
     const lines: string[] = [];
     for (const row of values) {
@@ -414,7 +414,7 @@ export function toCsv(values: CellValue[][]): string {
  * @param options Optional `sheetName`, `startRowIndex`, `startColumnIndex`, `matchCase`, and `exactMatch`.
  * @returns Matching `CellMatch` entries in row-major order.
  */
-export function findCells(values: CellValue[][], query: string, options: FindCellsOptions = {}): CellMatch[] {
+export function findCells(values: readonly (readonly CellValue[])[], query: string, options: Readonly<FindCellsOptions> = {}): CellMatch[] {
     const startRow = options.startRowIndex ?? 0;
     const startCol = options.startColumnIndex ?? 0;
     if (!Number.isSafeInteger(startRow) || startRow < 0) {
@@ -594,7 +594,7 @@ function looksLikeCellAddress(name: string): boolean {
     return /^[A-Za-z]{1,3}\d+$/.test(name) || /^[Rr]\d+[Cc]\d+$/.test(name) || /^[RrCc]$/.test(name);
 }
 
-function projectRecords(records: Record<string, CellValue>[], columns: string[]): CellValue[][] {
+function projectRecords(records: readonly Readonly<Record<string, CellValue>>[], columns: readonly string[]): CellValue[][] {
     const out: CellValue[][] = [];
     for (const rec of records) {
         const row: CellValue[] = [];
@@ -611,7 +611,7 @@ function projectRecords(records: Record<string, CellValue>[], columns: string[])
     return out;
 }
 
-function maxColumnCount(values: CellValue[][]): number {
+function maxColumnCount(values: readonly (readonly CellValue[])[]): number {
     let cols = 0;
     for (const row of values) {
         if (row.length > cols) cols = row.length;
@@ -619,7 +619,7 @@ function maxColumnCount(values: CellValue[][]): number {
     return cols;
 }
 
-function formatMarkdownRow(row: CellValue[], cols: number): string {
+function formatMarkdownRow(row: readonly CellValue[], cols: number): string {
     const cells: string[] = [];
     for (let c = 0; c < cols; c += 1) {
         const val = c < row.length ? row[c] : null;

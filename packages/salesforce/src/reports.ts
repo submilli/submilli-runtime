@@ -34,7 +34,7 @@ export interface SavedFilter {
 /** Options of `runReport`. */
 export interface RunReportOptions {
     /** Filters added, with AND, to the report's own for this run. */
-    filters?: ReportFilter[];
+    filters?: readonly Readonly<ReportFilter>[];
     /** False for totals only, without detail rows; default true. */
     includeDetails?: boolean;
     /** True to also return Salesforce's own result, as JSON text, in `raw`. */

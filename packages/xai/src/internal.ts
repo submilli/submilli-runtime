@@ -5,9 +5,9 @@ export interface ResearchOptions {
     /** Defaults to grok-4.7; must support X Search through the Responses API. */
     model?: string;
     /** Handles without @; at most 20. Mutually exclusive with excludedHandles. */
-    allowedHandles?: string[];
+    allowedHandles?: readonly string[];
     /** Exclude these usernames from searches; at most 20, without @. */
-    excludedHandles?: string[];
+    excludedHandles?: readonly string[];
     /** UTC dates, YYYY-MM-DD. Start inclusive, end exclusive. */
     fromDate?: string;
     /** Exclusive UTC end date, YYYY-MM-DD. */
@@ -239,7 +239,7 @@ export function xaiHttpError(status: number, retryAfter: string | null = null): 
     return new XaiError(code, "xAI research request failed: HTTP " + status.toString(), status, retryAfter);
 }
 
-function addHandles(tool: Map<string, unknown>, field: string, handles: string[] | undefined): void {
+function addHandles(tool: Map<string, unknown>, field: string, handles: readonly string[] | undefined): void {
     if (handles === undefined) return;
     if (handles.length === 0 || handles.length > 20) throw invalidArgument("handle lists must contain 1–20 handles");
     for (const handle of handles) {

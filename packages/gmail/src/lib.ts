@@ -192,21 +192,21 @@ export interface EmailInput {
      * Recipient addresses, one bare address such as "dana@example.com" per entry; at least one is
      * required. Every address is checked and sent in lowercase, without a dot after the domain.
      */
-    to: string[];
+    to: readonly string[];
     /** Message subject. */
     subject: string;
     /** Plain-text body. Combined text and HTML bodies must stay under 1 MiB. */
     text: string;
     /** Cc recipient addresses, one bare address per entry. */
-    cc?: string[];
+    cc?: readonly string[];
     /** Bcc recipient addresses, one bare address per entry. */
-    bcc?: string[];
+    bcc?: readonly string[];
     /** HTML body, sent as a multipart/alternative alongside the text body. */
     html?: string;
     /** One bare address to send from, such as a send-as alias; defaults to the authenticated account. */
     from?: string;
     /** VFS files to attach; combined contents must stay under 10 MiB. */
-    attachments?: OutgoingAttachment[];
+    attachments?: readonly Readonly<OutgoingAttachment>[];
 }
 
 /** Input for a reply or reply draft. */
@@ -220,15 +220,15 @@ export interface ReplyInput {
     /** Also address the original To and Cc recipients, not just the sender. */
     replyAll?: boolean;
     /** VFS files to attach; combined contents must stay under 10 MiB. */
-    attachments?: OutgoingAttachment[];
+    attachments?: readonly Readonly<OutgoingAttachment>[];
 }
 
 /** Labels added and removed in a modification. */
 export interface LabelChanges {
     /** Label IDs to add. */
-    addLabelIds?: string[];
+    addLabelIds?: readonly string[];
     /** Label IDs to remove. */
-    removeLabelIds?: string[];
+    removeLabelIds?: readonly string[];
 }
 
 /** A bounded unread-inbox triage result. */
@@ -425,7 +425,7 @@ export function getProfile(): Profile {
  * @returns One page of lightweight thread results (ID, subject, snippet, history ID) matching the query; `items` is empty when nothing matches and `nextPageToken` is empty on the last page.
  * @capability submilli/gmail.searchThreads {}
  */
-export function searchThreads(query: string, options: SearchOptions = {}): Page<ThreadRef> {
+export function searchThreads(query: string, options: Readonly<SearchOptions> = {}): Page<ThreadRef> {
     const { limit, pageToken, includeSpamTrash } = options;
     check("submilli/gmail.searchThreads", {});
     const params = new Map<string, string>();
@@ -458,7 +458,7 @@ export function searchThreads(query: string, options: SearchOptions = {}): Page<
  * @returns One page of unread inbox threads (lightweight references with ID, subject, snippet, and history ID) and a `nextPageToken` that is empty on the last page.
  * @capability submilli/gmail.triage {}
  */
-export function triage(options: PageOptions = {}): TriageResult {
+export function triage(options: Readonly<PageOptions> = {}): TriageResult {
     const { limit, pageToken } = options;
     check("submilli/gmail.triage", {});
     const page = searchThreads("in:inbox is:unread", { limit: bounded(limit, 20, 1, 50), pageToken: pageToken });
@@ -496,7 +496,7 @@ export function getMessage(messageId: string): Message | null {
  * @returns One page of drafts with their draft, message and thread IDs but no message content (use `getDraft` for that); `items` is empty when there are no drafts and `nextPageToken` is empty on the last page.
  * @capability submilli/gmail.listDrafts {}
  */
-export function listDrafts(page: PageOptions = {}): Page<Draft> {
+export function listDrafts(page: Readonly<PageOptions> = {}): Page<Draft> {
     const { limit, pageToken } = page;
     check("submilli/gmail.listDrafts", {});
     const query = new Map<string, string>();
@@ -529,7 +529,7 @@ export function getDraft(draftId: string): Draft | null {
  * @returns The stored draft, including its `id` for `sendDraft` or `deleteDraft`.
  * @capability submilli/gmail.createDraft { recipients: string[], from: string }
  */
-export function createDraft(input: EmailInput): Draft {
+export function createDraft(input: Readonly<EmailInput>): Draft {
     const { to: requestedTo, subject, text, cc: requestedCc, bcc: requestedBcc, html, from } = input;
     const to: string[] = [];
     for (const entry of requestedTo) to.push(entry);
@@ -567,7 +567,7 @@ export function createDraft(input: EmailInput): Draft {
  * @returns The stored reply draft in the original message's thread, including its `id`.
  * @capability submilli/gmail.createReplyDraft { recipients: string[] }
  */
-export function createReplyDraft(input: ReplyInput): Draft {
+export function createReplyDraft(input: Readonly<ReplyInput>): Draft {
     const { messageId, text, html, replyAll } = input;
     const attachments = input.attachments;
     const resolved = replyEmail({
@@ -602,7 +602,7 @@ export function deleteDraft(draftId: string): void {
  * @returns The sent message as stored by Gmail, including its `id` and `threadId`.
  * @capability submilli/gmail.sendEmail { recipients: string[], from: string }
  */
-export function sendEmail(input: EmailInput): Message {
+export function sendEmail(input: Readonly<EmailInput>): Message {
     const { to: requestedTo, subject, text, cc: requestedCc, bcc: requestedBcc, html, from } = input;
     const to: string[] = [];
     for (const entry of requestedTo) to.push(entry);
@@ -638,7 +638,7 @@ export function sendEmail(input: EmailInput): Message {
  * @returns The sent reply as stored by Gmail, in the original message's thread.
  * @capability submilli/gmail.reply { recipients: string[] }
  */
-export function reply(input: ReplyInput): Message {
+export function reply(input: Readonly<ReplyInput>): Message {
     const { messageId, text, html, replyAll } = input;
     const attachments = input.attachments;
     const resolved = replyEmail({
@@ -711,7 +711,7 @@ export function createLabel(name: string): Label {
  * @returns The thread with its messages after the label change.
  * @capability submilli/gmail.modifyThreadLabels {}
  */
-export function modifyThreadLabels(threadId: string, changes: LabelChanges): Thread {
+export function modifyThreadLabels(threadId: string, changes: Readonly<LabelChanges>): Thread {
     const { addLabelIds: requestedAddLabelIds, removeLabelIds: requestedRemoveLabelIds } = changes;
     const addLabelIds: string[] = [];
     if (requestedAddLabelIds !== undefined) {
@@ -739,7 +739,7 @@ export function modifyThreadLabels(threadId: string, changes: LabelChanges): Thr
  * @returns The message after the label change.
  * @capability submilli/gmail.modifyMessageLabels {}
  */
-export function modifyMessageLabels(messageId: string, changes: LabelChanges): Message {
+export function modifyMessageLabels(messageId: string, changes: Readonly<LabelChanges>): Message {
     const { addLabelIds: requestedAddLabelIds, removeLabelIds: requestedRemoveLabelIds } = changes;
     const addLabelIds: string[] = [];
     if (requestedAddLabelIds !== undefined) {
@@ -795,7 +795,7 @@ export function downloadAttachment(messageId: string, attachmentId: string, path
  * @param replyAll When true, also addresses the original To and Cc recipients, not only the sender.
  * @returns The bare To and Cc addresses of the reply, deduplicated across both lists.
  */
-export function replyRecipients(headers: Header[], replyAll: boolean): ReplyRecipients {
+export function replyRecipients(headers: readonly Readonly<Header>[], replyAll: boolean): ReplyRecipients {
     const replyTo = headerAddresses(headers, "Reply-To");
     const seen = new Set<string>();
     const to: string[] = [];
@@ -817,7 +817,7 @@ export function replyRecipients(headers: Header[], replyAll: boolean): ReplyReci
  * @param headers Draft headers with raw (undecoded) values, as Gmail returns them.
  * @returns The bare To, Cc, and Bcc addresses, deduplicated, in that order; empty when the headers name no recipients.
  */
-export function draftRecipients(headers: Header[]): string[] {
+export function draftRecipients(headers: readonly Readonly<Header>[]): string[] {
     const seen = new Set<string>();
     const recipients: string[] = [];
     for (const name of ["To", "Cc", "Bcc"]) appendUnseen(recipients, headerAddresses(headers, name), seen);
@@ -903,7 +903,7 @@ function messageRecipients(mail: ComposeInput): string[] {
     return recipients;
 }
 
-function composeEmail(input: ComposeInput, attachments: OutgoingAttachment[] = []): string {
+function composeEmail(input: ComposeInput, attachments: readonly Readonly<OutgoingAttachment>[] = []): string {
     if (input.to.length === 0) throw new GmailError("missing_recipient", "at least one recipient is required", 0);
     validateHeader(input.subject);
     let headers = addressHeader("To", input.to, "to");
@@ -1201,7 +1201,7 @@ function headerValue(headers: Header[], name: string): string {
     return "";
 }
 
-function headerAddresses(headers: Header[], name: string): string[] {
+function headerAddresses(headers: readonly Readonly<Header>[], name: string): string[] {
     const expected = name.toLowerCase();
     const addresses: string[] = [];
     for (const header of headers) {

@@ -180,7 +180,7 @@ export function distinctSpeakers(entries: TranscriptEntry[]): string[] {
  * @param format Output format: `"markdown"` (default), `"text"`, or `"json"`.
  * @returns Formatted transcript text ready for file writing or excerpting.
  */
-export function formatTranscript(entries: TranscriptEntry[], format: TranscriptFormat = "markdown"): string {
+export function formatTranscript(entries: readonly Readonly<TranscriptEntry>[], format: TranscriptFormat = "markdown"): string {
     const checkedFormat = requireTranscriptFormat(format);
     if (checkedFormat === "json") {
         return JSON.stringify(entries, null, 2) + "\n";

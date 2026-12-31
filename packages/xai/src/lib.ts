@@ -11,7 +11,7 @@ export { ResearchOptions, ResearchResult, Citation, ResearchUsage, XaiError } fr
  * @returns Generated answer, citations, completed/incomplete status, and provider usage/cost. Not an exhaustive post or reply listing.
  * @capability x.ai/research { model: string }
  */
-export function research(options: ResearchOptions): ResearchResult {
+export function research(options: Readonly<ResearchOptions>): ResearchResult {
     const model = options.model ?? "grok-4.7";
     const body = buildResearchBody({
         question: options.question, model: model,

@@ -1044,7 +1044,7 @@ export interface ParagraphStylePatch {
 /** Section-level style patch for `updateSectionStyle`. */
 export interface SectionStylePatch {
     /** Multi-column definitions. */
-    columnProperties?: SectionColumnProperties[];
+    columnProperties?: readonly Readonly<SectionColumnProperties>[];
     /** Separator line between columns. */
     columnSeparatorStyle?: ColumnSeparatorStyle;
     /** Section text direction. */
@@ -1186,7 +1186,7 @@ export interface ReplaceAllTextUpdate {
     /** Match letter case (default `false`). */
     matchCase?: boolean;
     /** Restrict replacements to these tab IDs; omit to match across all tabs. */
-    tabIds?: string[];
+    tabIds?: readonly string[];
 }
 
 /** Update character styling over a range. */
@@ -1373,7 +1373,7 @@ export interface UpdateTableRowStyleUpdate {
     /** Start location of the table. */
     tableStartLocation: IndexLocation;
     /** Zero-based row indices; omit or empty to apply to all rows. */
-    rowIndices?: number[];
+    rowIndices?: readonly number[];
     /** Table row style patch; Google's field mask is derived automatically. */
     style: TableRowStylePatch;
 }
@@ -1385,7 +1385,7 @@ export interface UpdateTableColumnPropertiesUpdate {
     /** Start location of the table. */
     tableStartLocation: IndexLocation;
     /** Zero-based column indices; omit or empty to apply to all columns. */
-    columnIndices?: number[];
+    columnIndices?: readonly number[];
     /** Column property patch; Google's field mask is derived automatically. */
     properties: TableColumnPropertiesPatch;
 }
@@ -1483,7 +1483,7 @@ export interface DeleteNamedRangeUpdate {
     /** Name matching all ranges to delete (mutually exclusive with `namedRangeId`). */
     name?: string;
     /** Restrict deletion to these tab IDs (pass the owning tab ID in multi-tab documents). */
-    tabIds?: string[];
+    tabIds?: readonly string[];
 }
 
 /** Replace the content of a named range by `namedRangeId` or `namedRangeName`. */
@@ -1497,7 +1497,7 @@ export interface ReplaceNamedRangeContentUpdate {
     /** Replacement plain text. */
     text: string;
     /** Restrict replacement to these tab IDs (pass the owning tab ID in multi-tab documents). */
-    tabIds?: string[];
+    tabIds?: readonly string[];
 }
 
 /** Insert a date smart chip. */
@@ -1774,7 +1774,7 @@ export interface TextSpan {
 }
 
 /** Plain text or a sequence of styled text spans. */
-export type InlineContent = string | TextSpan[];
+export type InlineContent = string | readonly Readonly<TextSpan>[];
 
 /** One item in a bulleted, numbered, or checklist block. */
 export interface ListItem {
@@ -1783,7 +1783,7 @@ export interface ListItem {
     /** Zero-based nesting level (0 = top-level, 1 = nested once, up to 8). */
     nestingLevel?: number;
     /** Optional nested child items (sugar for incrementing `nestingLevel`). */
-    children?: ListItem[];
+    children?: readonly ListItem[];
 }
 
 /** Heading block (`HEADING_1` through `HEADING_6`). */
@@ -1833,7 +1833,7 @@ export interface BulletListBlock {
     /** Discriminant: `"bulletList"`. */
     kind: "bulletList";
     /** Ordered list items (may include nested `children`). */
-    items: ListItem[];
+    items: readonly Readonly<ListItem>[];
     /** Bullet glyph preset (defaults to `BULLET_DISC_CIRCLE_SQUARE`). */
     preset?: BulletGlyphPreset;
 }
@@ -1843,7 +1843,7 @@ export interface NumberedListBlock {
     /** Discriminant: `"numberedList"`. */
     kind: "numberedList";
     /** Ordered list items (may include nested `children`). */
-    items: ListItem[];
+    items: readonly Readonly<ListItem>[];
     /** Numbering preset (defaults to `NUMBERED_DECIMAL_ALPHA_ROMAN`). */
     preset?: BulletGlyphPreset;
 }
@@ -1853,7 +1853,7 @@ export interface ChecklistBlock {
     /** Discriminant: `"checklist"`. */
     kind: "checklist";
     /** Ordered checklist items (may include nested `children`). */
-    items: ListItem[];
+    items: readonly Readonly<ListItem>[];
 }
 
 /** Table block with optional bold/shaded header row and arbitrary body rows. */
@@ -1861,9 +1861,9 @@ export interface TableBlock {
     /** Discriminant: `"table"`. */
     kind: "table";
     /** Optional header row cells (rendered bold with header shading). */
-    headers?: InlineContent[];
+    headers?: readonly InlineContent[];
     /** Body rows; every row must have the same column count. */
-    rows: InlineContent[][];
+    rows: readonly (readonly InlineContent[])[];
     /** Background CSS hex color applied to the header row (defaults to `#f1f3f4` when `headers` is set). */
     headerBackground?: ColorHex;
     /** Pin the header row when `headers` is set (default `true`). */
@@ -1919,7 +1919,7 @@ export interface TextReplacement {
     /** Match letter case (default `false`). */
     matchCase?: boolean;
     /** Optional tab IDs restricting where this rule applies. */
-    tabIds?: string[];
+    tabIds?: readonly string[];
 }
 
 /** Result returned by `appendBlocks` and `insertBlocks`. */
@@ -1964,7 +1964,7 @@ export interface GetDocumentOptions {
 /** Options for `createDocument`. */
 export interface CreateDocumentOptions {
     /** Optional initial structured blocks to write into the new document immediately. */
-    blocks?: DocBlock[];
+    blocks?: readonly Readonly<DocBlock>[];
 }
 
 /** Optimistic concurrency control, write mode, and default tab targeting for `batchUpdate`. */
@@ -2014,7 +2014,7 @@ export interface WriteBlocksOptions {
 /** Options for `replaceAllText`. */
 export interface ReplaceAllTextOptions {
     /** Default tab IDs applied to rules that omit `tabIds`. */
-    tabIds?: string[];
+    tabIds?: readonly string[];
     /** Fail if the document's current revision does not match this ID. */
     requiredRevisionId?: string;
 }

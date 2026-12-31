@@ -23,7 +23,7 @@ export { ContentMode, ContentOptions, SearchOptions, Result, SearchResponse, Con
  * @returns Sources in provider order with request metadata; `results` is empty when nothing matched.
  * @capability exa.ai/search {}
  */
-export function search(query: string, options: SearchOptions = {}): SearchResponse {
+export function search(query: string, options: Readonly<SearchOptions> = {}): SearchResponse {
     const body = buildSearchBody(query, options);
     check("exa.ai/search", {});
     const response = post("https://api.exa.ai/search", body, authHeaders());
@@ -36,7 +36,7 @@ export function search(query: string, options: SearchOptions = {}): SearchRespon
  * @returns Extracted sources plus a per-URL status list; crawl failures appear in `statuses` rather than throwing.
  * @capability exa.ai/contents { host: string }
  */
-export function getContents(urls: string[], options: ContentOptions = {}): ContentsResponse {
+export function getContents(urls: readonly string[], options: Readonly<ContentOptions> = {}): ContentsResponse {
     // The checked hosts and the request body come from one copy of the caller's array.
     const ownedUrls: string[] = [];
     for (const url of urls) ownedUrls.push(url);

@@ -8,7 +8,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getUser(options: GitHubGetUserOptions = {}): Result<GitHubGetUserData> {
+    getUser(options: Readonly<GitHubGetUserOptions> = {}): Result<GitHubGetUserData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "url", options.url, false);
@@ -29,7 +29,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listUserRepositories(options: GitHubListUserRepositoriesOptions = {}): Result<GitHubListUserRepositoriesData> {
+    listUserRepositories(options: Readonly<GitHubListUserRepositoriesOptions> = {}): Result<GitHubListUserRepositoriesData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "url", options.url, false);
@@ -54,7 +54,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listUserPullRequests(options: GitHubListUserPullRequestsOptions): Result<GitHubListUserPullRequestsData> {
+    listUserPullRequests(options: Readonly<GitHubListUserPullRequestsOptions>): Result<GitHubListUserPullRequestsData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, true);
         stringParam(params, "since", options.since, false);
@@ -77,7 +77,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listUserActivity(options: GitHubListUserActivityOptions = {}): Result<GitHubListUserActivityData> {
+    listUserActivity(options: Readonly<GitHubListUserActivityOptions> = {}): Result<GitHubListUserActivityData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "url", options.url, false);
@@ -100,7 +100,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listFollowers(options: GitHubListFollowersOptions = {}): Result<GitHubListFollowersData> {
+    listFollowers(options: Readonly<GitHubListFollowersOptions> = {}): Result<GitHubListFollowersData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "url", options.url, false);
@@ -122,7 +122,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listFollowing(options: GitHubListFollowingOptions = {}): Result<GitHubListFollowingData> {
+    listFollowing(options: Readonly<GitHubListFollowingOptions> = {}): Result<GitHubListFollowingData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "url", options.url, false);
@@ -144,7 +144,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getContributions(options: GitHubGetContributionsOptions = {}): Result<GitHubGetContributionsData> {
+    getContributions(options: Readonly<GitHubGetContributionsOptions> = {}): Result<GitHubGetContributionsData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "url", options.url, false);
@@ -166,7 +166,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getRepository(options: GitHubGetRepositoryOptions): Result<GitHubGetRepositoryData> {
+    getRepository(options: Readonly<GitHubGetRepositoryOptions>): Result<GitHubGetRepositoryData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/github/repository" + queryString(params), authHeaders());
@@ -185,7 +185,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listTrendingRepositories(options: GitHubListTrendingRepositoriesOptions = {}): Result<GitHubListTrendingRepositoriesData> {
+    listTrendingRepositories(options: Readonly<GitHubListTrendingRepositoriesOptions> = {}): Result<GitHubListTrendingRepositoriesData> {
         const params = new Map<string, string>();
         stringParam(params, "language", options.language, false);
         stringParam(params, "since", options.since, false, ["daily", "weekly", "monthly"]);
@@ -206,7 +206,7 @@ export class GitHubTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listTrendingDevelopers(options: GitHubListTrendingDevelopersOptions = {}): Result<GitHubListTrendingDevelopersData> {
+    listTrendingDevelopers(options: Readonly<GitHubListTrendingDevelopersOptions> = {}): Result<GitHubListTrendingDevelopersData> {
         const params = new Map<string, string>();
         stringParam(params, "language", options.language, false);
         stringParam(params, "since", options.since, false, ["daily", "weekly", "monthly"]);

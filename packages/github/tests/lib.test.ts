@@ -5,6 +5,7 @@ import {
     GitHubError,
     RepositoryRef,
     UpdateIssueInput,
+    commitFiles,
     createBranch,
     createIssue,
     getBranch,
@@ -61,11 +62,17 @@ function main(): void {
     const repository: RepositoryRef = { owner: "octocat", name: "Hello-World" };
 
     label("public inputs are compact and typed");
-    const changes: CommitFileChange[] = [
+    const changes: readonly CommitFileChange[] = [
         { type: "write", path: "notes/plan.md", content: "# Plan" },
         { type: "delete", path: "notes/old.md" },
     ];
     assert(changes.length === 2, "commit changes are represented");
+    const writes: { type: "write"; path: string; content: string }[] = [];
+    writes.push({ type: "write", path: "notes/plan.md", content: "# Plan" });
+    writes.push({ type: "write", path: "notes/plan.md", content: "# New plan" });
+    assertError("duplicate_path", () => commitFiles(repository, {
+        branch: "main", expectedHeadSha: "a".repeat(40), message: "edit", changes: writes,
+    }));
     const update: UpdateIssueInput = { state: "closed", stateReason: "completed" };
     assert(update.state === "closed", "issue state is typed");
 

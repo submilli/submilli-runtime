@@ -13,7 +13,6 @@ import {
     DocumentStylePatch,
     GetDocumentOptions,
     IndexLocation,
-    InsertCommentUpdate,
     LinkInput,
     ParagraphBorderInput,
     ParagraphStylePatch,
@@ -88,7 +87,7 @@ export interface ResolvedDocumentViewModes {
     commentsViewMode?: CommentsViewMode;
 }
 
-export function resolveDocumentViewModes(options: GetDocumentOptions): ResolvedDocumentViewModes {
+export function resolveDocumentViewModes(options: Readonly<GetDocumentOptions>): ResolvedDocumentViewModes {
     let suggestionsViewMode = options.suggestionsViewMode !== undefined
         ? validateSuggestionsViewMode(options.suggestionsViewMode)
         : undefined;
@@ -157,7 +156,7 @@ export function validateParagraphStylePatch(style: ParagraphStylePatch): void {
 
 // Complete `DocUpdate` -> Google Docs API `Request` encoder (split by category
 // so each WasmGC function stays small and well within local limits).
-export function encodeUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> {
+export function encodeUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> {
     const text = encodeTextUpdate(update, defaultTabId);
     if (text !== null) return text;
     const layout = encodeLayoutAndMediaUpdate(update, defaultTabId);
@@ -177,7 +176,7 @@ export function encodeUpdate(update: DocUpdate, defaultTabId: string | undefined
 // Category encoders
 // ---------------------------------------------------------------------------
 
-function encodeTextUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+function encodeTextUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "insertText") {
         const payload: Record<string, unknown> = { text: update.text };
         applyLocationTarget(payload, update.location, defaultTabId);
@@ -235,7 +234,7 @@ function encodeTextUpdate(update: DocUpdate, defaultTabId: string | undefined): 
     return null;
 }
 
-function encodeLayoutAndMediaUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+function encodeLayoutAndMediaUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "updateSectionStyle") {
         const encoded = encodeSectionStylePatch(update.style);
         return {
@@ -292,7 +291,7 @@ function encodeLayoutAndMediaUpdate(update: DocUpdate, defaultTabId: string | un
     return null;
 }
 
-function encodeTableUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+function encodeTableUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "insertTable") {
         const payload: Record<string, unknown> = {
             rows: requirePosInt(update.rows, "insertTable.rows"),
@@ -397,7 +396,7 @@ function encodeTableUpdate(update: DocUpdate, defaultTabId: string | undefined):
     return null;
 }
 
-function encodeSegmentAndRangeUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+function encodeSegmentAndRangeUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "createHeader") {
         const payload: Record<string, unknown> = { type: update.type ?? "DEFAULT" };
         if (update.sectionBreakLocation !== undefined) {
@@ -472,7 +471,7 @@ function encodeSegmentAndRangeUpdate(update: DocUpdate, defaultTabId: string | u
     return null;
 }
 
-function encodeChipAndTabUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+function encodeChipAndTabUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "insertDate") {
         const props: Record<string, unknown> = {
             timestamp: requireNonEmpty(update.timestamp, "insertDate.timestamp"),
@@ -514,7 +513,7 @@ function encodeChipAndTabUpdate(update: DocUpdate, defaultTabId: string | undefi
     return null;
 }
 
-function encodeCommentAndSuggestionUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+function encodeCommentAndSuggestionUpdate(update: Readonly<DocUpdate>, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "insertComment") {
         return encodeInsertComment(update, defaultTabId);
     }
@@ -544,7 +543,10 @@ function encodeCommentAndSuggestionUpdate(update: DocUpdate, defaultTabId: strin
 
 // Individual comment encoders are exported for top-level comment helpers in `lib.ts` so they
 // bypass the full `encodeUpdate` dispatcher and stay within the compiler's authority-analysis limit.
-export function encodeInsertComment(update: InsertCommentUpdate, defaultTabId: string | undefined): Record<string, unknown> {
+export function encodeInsertComment(
+    update: { readonly range: Readonly<DocRange>; readonly content: string; readonly assigneeEmailAddress?: string },
+    defaultTabId: string | undefined,
+): Record<string, unknown> {
     const payload: Record<string, unknown> = {
         range: rangeApi(update.range, defaultTabId, false),
         content: requireBoundedText(update.content, "insertComment.content"),
@@ -558,7 +560,7 @@ export function encodeInsertComment(update: InsertCommentUpdate, defaultTabId: s
     return { insertComment: payload };
 }
 
-export function encodeUpdateCommentPost(update: UpdateCommentPostUpdate): Record<string, unknown> {
+export function encodeUpdateCommentPost(update: Readonly<UpdateCommentPostUpdate>): Record<string, unknown> {
     const payload: Record<string, unknown> = {
         postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
         content: requireBoundedText(update.content, "updateCommentPost.content"),
@@ -567,11 +569,11 @@ export function encodeUpdateCommentPost(update: UpdateCommentPostUpdate): Record
     return { updateCommentPost: payload };
 }
 
-export function encodeDeleteComment(update: DeleteCommentUpdate): Record<string, unknown> {
+export function encodeDeleteComment(update: Readonly<DeleteCommentUpdate>): Record<string, unknown> {
     return { deleteComment: { commentId: requireNonEmpty(update.commentId, "deleteComment.commentId") } };
 }
 
-export function encodeDeleteCommentReply(update: DeleteCommentReplyUpdate): Record<string, unknown> {
+export function encodeDeleteCommentReply(update: Readonly<DeleteCommentReplyUpdate>): Record<string, unknown> {
     const payload: Record<string, unknown> = {
         postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
     };
@@ -579,7 +581,7 @@ export function encodeDeleteCommentReply(update: DeleteCommentReplyUpdate): Reco
     return { deleteCommentReply: payload };
 }
 
-export function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
+export function encodeAddCommentReply(update: Readonly<AddCommentReplyUpdate>): Record<string, unknown> {
     const payload: Record<string, unknown> = {};
     const target = applyThreadTarget(payload, update.commentId, update.suggestionId, "addCommentReply");
     const post: Record<string, unknown> = {};
@@ -1035,7 +1037,7 @@ function applyTabId(target: Record<string, unknown>, ownTabId: string | undefine
     }
 }
 
-function applyTabsCriteria(target: Record<string, unknown>, ownTabIds: string[] | undefined, defaultTabId: string | undefined): void {
+function applyTabsCriteria(target: Record<string, unknown>, ownTabIds: readonly string[] | undefined, defaultTabId: string | undefined): void {
     if (ownTabIds !== undefined) {
         if (ownTabIds.length === 0) {
             throw validationError("invalid_input", "tabIds cannot be empty");
@@ -1071,7 +1073,7 @@ function applyLocationTarget(target: Record<string, unknown>, loc: DocLocation, 
     target["location"] = indexLocationApi(idx, defaultTabId);
 }
 
-function rangeApi(range: DocRange, defaultTabId: string | undefined, allowEmpty: boolean): Record<string, unknown> {
+function rangeApi(range: Readonly<DocRange>, defaultTabId: string | undefined, allowEmpty: boolean): Record<string, unknown> {
     const start = requireNonNegInt(range.startIndex, "range.startIndex");
     const end = requireNonNegInt(range.endIndex, "range.endIndex");
     if (allowEmpty ? end < start : end <= start) {

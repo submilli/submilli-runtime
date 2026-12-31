@@ -198,7 +198,7 @@ export interface SendMessageInput {
     /** Message text, required as a fallback when blocks are supplied. */
     text: string;
     /** Optional Block Kit blocks, passed through unchanged; at most 50. */
-    blocks?: Record<string, unknown>[];
+    blocks?: readonly Readonly<Record<string, unknown>>[];
     /** Thread-root timestamp when replying. */
     threadTs?: string;
     /** Whether Slack should unfurl links. */
@@ -243,7 +243,7 @@ export function getIdentity(): SlackIdentity {
   * @returns The message as stored by Slack, including its `ts` for later updates or threading.
  * @capability slack.com/bot/sendMessage { channelId: string }
  */
-export function sendMessage(input: SendMessageInput): SlackMessage {
+export function sendMessage(input: Readonly<SendMessageInput>): SlackMessage {
     const { channelId, text, blocks, threadTs, unfurlLinks, unfurlMedia } = input;
     check("slack.com/bot/sendMessage", { channelId: channelId });
     const body: MessageWriteRequest = { channel: channelId, text: text };
@@ -283,7 +283,7 @@ export function sendDirectMessage(userId: string, text: string): SlackMessage {
   * @returns The message as stored by Slack, posted in the group DM conversation.
  * @capability slack.com/bot/sendGroupDirectMessage { userIds }
  */
-export function sendGroupDirectMessage(userIds: string[], text: string): SlackMessage {
+export function sendGroupDirectMessage(userIds: readonly string[], text: string): SlackMessage {
     const participantIds: string[] = [];
     for (const userId of userIds) participantIds.push(singleUserId(userId));
     check("slack.com/bot/sendGroupDirectMessage", { userIds: participantIds });
@@ -301,7 +301,7 @@ export function sendGroupDirectMessage(userIds: string[], text: string): SlackMe
   * @returns The edited message, re-read from Slack after the update.
  * @capability slack.com/bot/updateMessage { channelId: string }
  */
-export function updateMessage(ref: MessageRef, text: string): SlackMessage {
+export function updateMessage(ref: Readonly<MessageRef>, text: string): SlackMessage {
     const { channelId, ts } = ref;
     check("slack.com/bot/updateMessage", { channelId: channelId });
     const data = slackPost("chat.update", { channel: channelId, ts: ts, text: text }).json<UpdateResponse>();
@@ -318,7 +318,7 @@ export function updateMessage(ref: MessageRef, text: string): SlackMessage {
  * @param ref Channel and timestamp of the bot-authored message.
  * @capability slack.com/bot/deleteMessage { channelId: string }
  */
-export function deleteMessage(ref: MessageRef): void {
+export function deleteMessage(ref: Readonly<MessageRef>): void {
     const { channelId, ts } = ref;
     check("slack.com/bot/deleteMessage", { channelId: channelId });
     const data = slackPost("chat.delete", { channel: channelId, ts: ts }).json<SlackEnvelope>();
@@ -328,7 +328,7 @@ export function deleteMessage(ref: MessageRef): void {
 interface MessageWriteRequest {
     channel: string;
     text: string;
-    blocks?: Record<string, unknown>[];
+    blocks?: readonly Readonly<Record<string, unknown>>[];
     thread_ts?: string;
     unfurl_links?: boolean;
     unfurl_media?: boolean;
@@ -349,7 +349,7 @@ function postMessage(body: MessageWriteRequest, metadata: MessageMetadata | unde
   * @returns The message, or `null` when no message with that timestamp is found.
  * @capability slack.com/bot/getMessage { channelId: string }
  */
-export function getMessage(ref: MessageRef): SlackMessage | null {
+export function getMessage(ref: Readonly<MessageRef>): SlackMessage | null {
     const { channelId, ts, threadTs } = ref;
     check("slack.com/bot/getMessage", { channelId: channelId });
     let rootTs = ts;
@@ -367,7 +367,7 @@ export function getMessage(ref: MessageRef): SlackMessage | null {
   * @returns One page of messages and a `nextCursor` that is empty on the last page.
  * @capability slack.com/bot/listMessages { channelId: string }
  */
-export function listMessages(channelId: string, options: MessageListOptions = {}): MessagePage {
+export function listMessages(channelId: string, options: Readonly<MessageListOptions> = {}): MessagePage {
     const { limit, cursor, oldest, latest, inclusive } = options;
     check("slack.com/bot/listMessages", { channelId: channelId });
     const body: HistoryRequest = {
@@ -389,7 +389,7 @@ export function listMessages(channelId: string, options: MessageListOptions = {}
   * @returns The thread root and replies on this page, with a `nextCursor` that is empty on the last page.
  * @capability slack.com/bot/getThread { channelId: string }
  */
-export function getThread(channelId: string, threadTs: string, page: PageOptions = {}): MessagePage {
+export function getThread(channelId: string, threadTs: string, page: Readonly<PageOptions> = {}): MessagePage {
     const { limit, cursor } = page;
     check("slack.com/bot/getThread", { channelId: channelId });
     const body: HistoryRequest = { channel: channelId, ts: threadTs, limit: limit, cursor: cursor };
@@ -419,7 +419,7 @@ export function getConversation(channelId: string): SlackConversation {
   * @returns One page of conversations and a `nextCursor` that is empty on the last page.
  * @capability slack.com/bot/listConversations {}
  */
-export function listConversations(page: PageOptions = {}): ConversationPage {
+export function listConversations(page: Readonly<PageOptions> = {}): ConversationPage {
     const { limit, cursor } = page;
     check("slack.com/bot/listConversations", {});
     const body: PageRequest = { types: "public_channel,private_channel,mpim,im", limit: limit, cursor: cursor };
@@ -437,7 +437,7 @@ export function listConversations(page: PageOptions = {}): ConversationPage {
   * @returns One page of member user IDs and a `nextCursor` that is empty on the last page.
  * @capability slack.com/bot/listMembers { channelId: string }
  */
-export function listMembers(channelId: string, page: PageOptions = {}): MemberPage {
+export function listMembers(channelId: string, page: Readonly<PageOptions> = {}): MemberPage {
     const { limit, cursor } = page;
     check("slack.com/bot/listMembers", { channelId: channelId });
     const query = pageQuery({ limit: limit, cursor: cursor });
@@ -470,7 +470,7 @@ export function openDirectMessage(userId: string): SlackConversation {
   * @returns The group DM conversation, including its conversation ID for later sends.
  * @capability slack.com/bot/openGroupDirectMessage { userIds }
  */
-export function openGroupDirectMessage(userIds: string[]): SlackConversation {
+export function openGroupDirectMessage(userIds: readonly string[]): SlackConversation {
     const participantIds: string[] = [];
     for (const userId of userIds) participantIds.push(singleUserId(userId));
     check("slack.com/bot/openGroupDirectMessage", { userIds: participantIds });
@@ -500,7 +500,7 @@ export function getUser(userId: string): SlackUser {
   * @returns One page of users and a `nextCursor` that is empty on the last page.
  * @capability slack.com/bot/listUsers {}
  */
-export function listUsers(page: PageOptions = {}): UserPage {
+export function listUsers(page: Readonly<PageOptions> = {}): UserPage {
     const { limit, cursor } = page;
     check("slack.com/bot/listUsers", {});
     const data = slackGet("users.list", pageQuery({ limit: limit, cursor: cursor })).json<UsersResponse>();
@@ -516,7 +516,7 @@ export function listUsers(page: PageOptions = {}): UserPage {
  * @param emoji Slack emoji name without surrounding colons.
  * @capability slack.com/bot/addReaction { channelId: string }
  */
-export function addReaction(ref: MessageRef, emoji: string): void {
+export function addReaction(ref: Readonly<MessageRef>, emoji: string): void {
     const { channelId, ts } = ref;
     check("slack.com/bot/addReaction", { channelId: channelId });
     reaction("reactions.add", channelId, ts, emoji);
@@ -528,7 +528,7 @@ export function addReaction(ref: MessageRef, emoji: string): void {
  * @param emoji Slack emoji name without surrounding colons.
  * @capability slack.com/bot/removeReaction { channelId: string }
  */
-export function removeReaction(ref: MessageRef, emoji: string): void {
+export function removeReaction(ref: Readonly<MessageRef>, emoji: string): void {
     const { channelId, ts } = ref;
     check("slack.com/bot/removeReaction", { channelId: channelId });
     reaction("reactions.remove", channelId, ts, emoji);

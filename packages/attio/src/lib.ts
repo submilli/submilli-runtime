@@ -175,7 +175,7 @@ export function getRecord(object: string, recordId: string): AttioRecord | null 
  * @returns One page of records; pass `nextOffset` back as `offset` while `isComplete` is false.
  * @capability attio.com/records.query { object: string }
  */
-export function queryRecords(object: string, query: RecordQuery = {}): Page<AttioRecord> {
+export function queryRecords(object: string, query: Readonly<RecordQuery> = {}): Page<AttioRecord> {
     const slug = normalizeSlug(object, "object");
     const { filter, sorts, limit, offset } = query;
     const conditions: PreparedCondition[] = [];
@@ -212,7 +212,7 @@ export function findPersonByEmail(email: string): AttioRecord | null {
  * @returns The created or updated person.
  * @capability attio.com/people.upsert { email: string, attributes: string[] }
  */
-export function upsertPerson(input: PersonInput): AttioRecord {
+export function upsertPerson(input: Readonly<PersonInput>): AttioRecord {
     const { email, firstName, lastName, fullName, jobTitle, description, companyRecordId } = input;
     const address = normalizeEmail(email);
     const company = companyRecordId === undefined ? undefined : normalizeRecordId(companyRecordId, "companyRecordId");
@@ -229,7 +229,7 @@ export function upsertPerson(input: PersonInput): AttioRecord {
  * @returns The created or updated company.
  * @capability attio.com/companies.upsert { domain: string, attributes: string[] }
  */
-export function upsertCompany(input: CompanyInput): AttioRecord {
+export function upsertCompany(input: Readonly<CompanyInput>): AttioRecord {
     const { domain, name, description } = input;
     const bare = normalizeDomain(domain);
     const values = buildCompanyValues(bare, name, description);
@@ -247,7 +247,7 @@ export function upsertCompany(input: CompanyInput): AttioRecord {
  * @capability attio.com/records.create { object: string, attributes: string[], statusAttribute: string, status: string }
  * @capability attio.com/statuses.list { object: string, attribute: string }
  */
-export function createRecord(object: string, input: CreateRecordInput): AttioRecord {
+export function createRecord(object: string, input: Readonly<CreateRecordInput>): AttioRecord {
     const slug = normalizeSlug(object, "object");
     const { values, status } = input;
     const pending: PendingValue[] = [];
@@ -379,7 +379,7 @@ export function setStatus(object: string, recordId: string, attribute: string, s
  * @returns The created note.
  * @capability attio.com/notes.create { parentObject: string, parentRecordId: string }
  */
-export function createNote(parentObject: string, parentRecordId: string, input: NoteInput): Note {
+export function createNote(parentObject: string, parentRecordId: string, input: Readonly<NoteInput>): Note {
     const parent = normalizeSlug(parentObject, "parentObject");
     const id = normalizeRecordId(parentRecordId, "parentRecordId");
     const { title, content, format } = input;
@@ -403,7 +403,7 @@ export function createNote(parentObject: string, parentRecordId: string, input: 
  * @returns One page of notes; pass `nextOffset` back as `offset` while `isComplete` is false.
  * @capability attio.com/notes.list { parentObject: string, parentRecordId: string }
  */
-export function listNotes(parentObject: string, parentRecordId: string, page: PageOptions = {}): Page<Note> {
+export function listNotes(parentObject: string, parentRecordId: string, page: Readonly<PageOptions> = {}): Page<Note> {
     const parent = normalizeSlug(parentObject, "parentObject");
     const id = normalizeRecordId(parentRecordId, "parentRecordId");
     const { limit, offset } = page;

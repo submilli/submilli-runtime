@@ -111,7 +111,7 @@ export interface ObservedAction {
     /** Method such as `click` or `fill`, or null when the provider omitted it. */
     method: string | null;
     /** Method arguments. Empty when none were returned. */
-    arguments: string[];
+    arguments: readonly string[];
     /** Backend node id, or null. */
     backendNodeId: number | null;
 }
@@ -119,7 +119,7 @@ export interface ObservedAction {
 /** Options for one `act` call. */
 export interface ActOptions {
     /** Placeholders substituted as `%name%`. Values are sent to Stagehand and are not logged here. */
-    variables?: NamedVariable[];
+    variables?: readonly Readonly<NamedVariable>[];
     /** Action timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
     /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
@@ -153,7 +153,7 @@ export interface ObserveOptions {
     /** CSS selector that scopes the observation. */
     selector?: string;
     /** Selectors whose subtrees are excluded. */
-    ignoreSelectors?: string[];
+    ignoreSelectors?: readonly string[];
     /** Observation timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
     /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
@@ -165,7 +165,7 @@ export interface ExtractOptions {
     /** CSS selector that scopes extraction. */
     selector?: string;
     /** Selectors whose subtrees are excluded. */
-    ignoreSelectors?: string[];
+    ignoreSelectors?: readonly string[];
     /** Include a viewport screenshot in the model call. Default false. */
     screenshot?: boolean;
     /** Extraction timeout in milliseconds, 1–120000. */
@@ -199,9 +199,9 @@ export interface PageClearedCondition {
     /** Cleared once the page's hostname matches this host. */
     hostMatches?: string;
     /** Cleared once the page title contains none of these substrings (case-insensitive, 1–8 entries). */
-    titleLeftAny?: string[];
+    titleLeftAny?: readonly string[];
     /** Cleared once the page title contains any of these substrings (case-insensitive, 1–8 entries). */
-    titleMatchesAny?: string[];
+    titleMatchesAny?: readonly string[];
     /** Also treat the cloud browser ending as cleared. Default `false`. */
     dismissIfBrowserEnded?: boolean;
     /** Whole seconds (0–60) the condition must stay cleared before dismissing. */
@@ -213,7 +213,7 @@ export interface PageClearedCondition {
  * @param spec One or more sanitized URL/title/lifecycle predicates.
  * @returns Condition object ready to pass as `options.dismissWhen`.
  */
-export function buildPageClearedCondition(spec: PageClearedCondition): DismissCondition {
+export function buildPageClearedCondition(spec: Readonly<PageClearedCondition>): DismissCondition {
     const params: { [key: string]: DismissParamValue } = {};
     let predicateCount = 0;
 
@@ -295,7 +295,7 @@ function utf8ByteLength(value: string): number {
     return bytes;
 }
 
-function copyTitlePatterns(values: string[], name: string): string[] {
+function copyTitlePatterns(values: readonly string[], name: string): string[] {
     integerRange(values.length, 1, 8, name + " count");
     const out: string[] = [];
     for (const item of values) {
@@ -630,7 +630,7 @@ export function normalizeCloseTargetJson(reply: ExchangeResult): boolean {
  * @returns Normalized `{ timeoutMs, frameId }`.
  */
 export function resolveReplayArgs(
-    options: ReplayOptions | number | undefined,
+    options: Readonly<ReplayOptions> | number | undefined,
     frameId: string | undefined = undefined,
 ): { timeoutMs: number | undefined; frameId: string | undefined } {
     if (typeof options === "number") {

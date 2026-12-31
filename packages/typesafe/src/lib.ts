@@ -28,7 +28,7 @@ export interface ScoreQuestion {
     /** The complete rating question. */
     instructions: unknown;
     /** Ordered descriptions for 2–10 levels, starting at index zero. */
-    criteria: unknown[];
+    criteria: readonly unknown[];
 }
 /** One independent judgment in a batch. */
 export type Question = NoulQuestion | ChoiceQuestion | ScoreQuestion;
@@ -121,7 +121,7 @@ export class TypeSafeError extends Error {
  * @capability typesafe.ai/systemone {}
  */
 export function noul(state: unknown, instructions: unknown, criteria?: Map<string, unknown>,
-    options: CallOptions = {}): NoulAnswer {
+    options: Readonly<CallOptions> = {}): NoulAnswer {
     const model = options.model;
     check("typesafe.ai/systemone", {});
     const answer = evaluateSingle(state, noulQuestion(instructions, criteria), model);
@@ -138,7 +138,7 @@ export function noul(state: unknown, instructions: unknown, criteria?: Map<strin
  * @capability typesafe.ai/systemone {}
  */
 export function choice(state: unknown, instructions: unknown, criteria: Map<string, unknown>,
-    options: CallOptions = {}): ChoiceAnswer {
+    options: Readonly<CallOptions> = {}): ChoiceAnswer {
     const model = options.model;
     check("typesafe.ai/systemone", {});
     const answer = evaluateSingle(state, choiceQuestion(instructions, criteria), model);
@@ -154,8 +154,8 @@ export function choice(state: unknown, instructions: unknown, criteria: Map<stri
  * @returns The fractional score, the legend of level descriptions, per-level probabilities and the confidence.
  * @capability typesafe.ai/systemone {}
  */
-export function score(state: unknown, instructions: unknown, criteria: unknown[],
-    options: CallOptions = {}): ScoreAnswer {
+export function score(state: unknown, instructions: unknown, criteria: readonly unknown[],
+    options: Readonly<CallOptions> = {}): ScoreAnswer {
     const model = options.model;
     check("typesafe.ai/systemone", {});
     const answer = evaluateSingle(state, scoreQuestion(instructions, criteria), model);
@@ -194,7 +194,7 @@ export function choiceQuestion(instructions: unknown, criteria: Map<string, unkn
  * @param criteria Ordered descriptions of 2-10 levels; level indices start at zero.
  * @returns A validated rating question for use in a `batch` request.
  */
-export function scoreQuestion(instructions: unknown, criteria: unknown[]): ScoreQuestion {
+export function scoreQuestion(instructions: unknown, criteria: readonly unknown[]): ScoreQuestion {
     const question: ScoreQuestion = { type: "score", instructions: instructions, criteria: criteria };
     validateQuestion(question);
     return question;
@@ -205,7 +205,7 @@ export function scoreQuestion(instructions: unknown, criteria: unknown[]): Score
  * @returns The answering model, one answer per question ID, and token usage for the whole request.
  * @capability typesafe.ai/systemone {}
  */
-export function batch(request: BatchRequest): BatchResponse {
+export function batch(request: Readonly<BatchRequest>): BatchResponse {
     check("typesafe.ai/systemone", {});
     return evaluate(request);
 }
@@ -249,7 +249,7 @@ function evaluateSingle(state: unknown, question: Question, requestedModel: stri
     return answer;
 }
 
-function evaluate(request: BatchRequest): BatchResponse {
+function evaluate(request: Readonly<BatchRequest>): BatchResponse {
     const body = encodeBatchRequest(request, DEFAULT_MODEL);
     const response = post("https://api.typesafe.ai/v1/systemone", body, authHeaders());
     if (!response.ok) throw typesafeHttpError(response.status, response.headers.get("retry-after") ?? null);
@@ -295,7 +295,7 @@ function reportCost(response: BatchResponse): void {
  * @param defaultModel The model to send when the request names none.
  * @returns The JSON request body.
  */
-export function encodeBatchRequest(request: BatchRequest, defaultModel: string): string {
+export function encodeBatchRequest(request: Readonly<BatchRequest>, defaultModel: string): string {
     requireDescription(request.state, "state");
     const model = request.model ?? defaultModel;
     if (model.trim().length === 0) throw invalidArgument("model cannot be blank");

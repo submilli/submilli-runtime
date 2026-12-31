@@ -247,7 +247,7 @@ interface ResponseRenderOptions {
  * @returns The parsed `Spreadsheet`, or `null` when the spreadsheet does not exist (HTTP 404).
  * @capability submilli/google-sheets.getSpreadsheet { spreadsheetId: string }
  */
-export function getSpreadsheet(spreadsheetRef: string, options: GetSpreadsheetOptions = {}): Spreadsheet | null {
+export function getSpreadsheet(spreadsheetRef: string, options: Readonly<GetSpreadsheetOptions> = {}): Spreadsheet | null {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.getSpreadsheet", { spreadsheetId: spreadsheetId });
     return fetchSpreadsheet(spreadsheetId, options);
@@ -261,7 +261,7 @@ export function getSpreadsheet(spreadsheetRef: string, options: GetSpreadsheetOp
  * @returns The created `Spreadsheet` with its `spreadsheetId`, `spreadsheetUrl`, and `sheets`.
  * @capability submilli/google-sheets.createSpreadsheet {}
  */
-export function createSpreadsheet(title: string, options: CreateSpreadsheetOptions = {}): Spreadsheet {
+export function createSpreadsheet(title: string, options: Readonly<CreateSpreadsheetOptions> = {}): Spreadsheet {
     check("submilli/google-sheets.createSpreadsheet", {});
     const cleanTitle = title.trim();
     if (cleanTitle.length === 0) {
@@ -332,7 +332,7 @@ export function createSpreadsheet(title: string, options: CreateSpreadsheetOptio
 export function getValues(
     spreadsheetRef: string,
     range: string,
-    options: GetValuesOptions = {},
+    options: Readonly<GetValuesOptions> = {},
 ): ValueRange {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.getValues", { spreadsheetId: spreadsheetId });
@@ -352,8 +352,8 @@ export function getValues(
  */
 export function batchGetValues(
     spreadsheetRef: string,
-    ranges: string[],
-    options: GetValuesOptions = {},
+    ranges: readonly string[],
+    options: Readonly<GetValuesOptions> = {},
 ): ValueRange[] {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.batchGetValues", { spreadsheetId: spreadsheetId });
@@ -384,8 +384,8 @@ export function batchGetValues(
 export function updateValues(
     spreadsheetRef: string,
     range: string,
-    values: CellValue[][],
-    options: UpdateValuesOptions = {},
+    values: readonly (readonly CellValue[])[],
+    options: Readonly<UpdateValuesOptions> = {},
 ): UpdateValuesResult {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.updateValues", { spreadsheetId: spreadsheetId });
@@ -414,8 +414,8 @@ export function updateValues(
  */
 export function batchUpdateValues(
     spreadsheetRef: string,
-    data: ValueRangeInput[],
-    options: BatchUpdateValuesOptions = {},
+    data: readonly Readonly<ValueRangeInput>[],
+    options: Readonly<BatchUpdateValuesOptions> = {},
 ): BatchUpdateValuesResult {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.batchUpdateValues", { spreadsheetId: spreadsheetId });
@@ -435,8 +435,8 @@ export function batchUpdateValues(
 export function appendValues(
     spreadsheetRef: string,
     range: string,
-    values: CellValue[][],
-    options: AppendValuesOptions = {},
+    values: readonly (readonly CellValue[])[],
+    options: Readonly<AppendValuesOptions> = {},
 ): AppendValuesResult {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.appendValues", { spreadsheetId: spreadsheetId });
@@ -483,7 +483,7 @@ export function clearValues(spreadsheetRef: string, range: string): ClearValuesR
  * @returns The `spreadsheetId` and resolved `clearedRanges`.
  * @capability submilli/google-sheets.batchClearValues { spreadsheetId: string }
  */
-export function batchClearValues(spreadsheetRef: string, ranges: string[]): BatchClearValuesResult {
+export function batchClearValues(spreadsheetRef: string, ranges: readonly string[]): BatchClearValuesResult {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.batchClearValues", { spreadsheetId: spreadsheetId });
     if (ranges.length === 0) {
@@ -510,8 +510,8 @@ export function batchClearValues(spreadsheetRef: string, ranges: string[]): Batc
  */
 export function batchUpdate(
     spreadsheetRef: string,
-    updates: SheetUpdate[],
-    options: BatchUpdateOptions = {},
+    updates: readonly Readonly<SheetUpdate>[],
+    options: Readonly<BatchUpdateOptions> = {},
 ): BatchUpdateResult {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.batchUpdate", { spreadsheetId: spreadsheetId });
@@ -529,14 +529,13 @@ export function batchUpdate(
  */
 export function addComment(
     spreadsheetRef: string,
-    coordinate: GridCoordinate,
+    coordinate: Readonly<GridCoordinate>,
     content: string,
-    options: AddCommentOptions = {},
+    options: Readonly<AddCommentOptions> = {},
 ): CommentThread {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.addComment", { spreadsheetId: spreadsheetId });
     const first = sendCommentRequest(spreadsheetId, encodeInsertComment({
-        kind: "insertComment",
         coordinate: coordinate,
         content: content,
         assigneeEmailAddress: options.assigneeEmailAddress,
@@ -558,7 +557,7 @@ export function addComment(
 export function replyToComment(
     spreadsheetRef: string,
     commentId: string,
-    input: ReplyToCommentInput,
+    input: Readonly<ReplyToCommentInput>,
 ): CommentPost {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.replyToComment", { spreadsheetId: spreadsheetId });
@@ -641,7 +640,7 @@ export function deleteCommentReply(
 
 function fetchSpreadsheet(
     spreadsheetId: string,
-    options: GetSpreadsheetOptions,
+    options: Readonly<GetSpreadsheetOptions>,
 ): Spreadsheet | null {
     const parts: string[] = [];
     if (options.includeGridData === true) parts.push("includeGridData=true");
@@ -661,7 +660,7 @@ function fetchSpreadsheet(
     return parseSpreadsheet(parseJson(requireOk(response)));
 }
 
-function populateInitialSheets(created: Spreadsheet, specs: InitialSheetSpec[]): void {
+function populateInitialSheets(created: Spreadsheet, specs: readonly Readonly<InitialSheetSpec>[]): void {
     const userEnteredRanges: ValueRangeInput[] = [];
     const rawRanges: ValueRangeInput[] = [];
     const styleUpdates: SheetUpdate[] = [];
@@ -704,7 +703,7 @@ function populateInitialSheets(created: Spreadsheet, specs: InitialSheetSpec[]):
         }
 
         if (spec.valueInputOption === "RAW") {
-            const combined: CellValue[][] = [];
+            const combined: (readonly CellValue[])[] = [];
             if (hasHeaders) combined.push(headerRow);
             for (const row of dataRows) combined.push(row);
             if (combined.length > 0 && maxCols > 0) {
@@ -772,8 +771,8 @@ function populateInitialSheets(created: Spreadsheet, specs: InitialSheetSpec[]):
 
 function sendBatchUpdateValues(
     spreadsheetId: string,
-    data: ValueRangeInput[],
-    options: BatchUpdateValuesOptions,
+    data: readonly Readonly<ValueRangeInput>[],
+    options: Readonly<BatchUpdateValuesOptions>,
 ): BatchUpdateValuesResult {
     if (data.length === 0) {
         throw validationError("empty_updates", "data cannot be empty");
@@ -812,8 +811,8 @@ function sendCommentRequest(spreadsheetId: string, request: Record<string, unkno
 
 function sendBatchUpdate(
     spreadsheetId: string,
-    updates: SheetUpdate[],
-    options: BatchUpdateOptions,
+    updates: readonly Readonly<SheetUpdate>[],
+    options: Readonly<BatchUpdateOptions>,
 ): BatchUpdateResult {
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
@@ -828,7 +827,7 @@ function sendBatchUpdate(
 function postBatchUpdate(
     spreadsheetId: string,
     requests: Record<string, unknown>[],
-    options: BatchUpdateOptions,
+    options: Readonly<BatchUpdateOptions>,
 ): BatchUpdateResult {
     const commentsViewMode = options.commentsViewMode !== undefined
         ? validateCommentsViewMode(options.commentsViewMode)
@@ -852,7 +851,7 @@ function postBatchUpdate(
     return parseBatchUpdateResult(parseJson(sheetsPost(path, payload)));
 }
 
-function buildGetValuesQuery(options: GetValuesOptions): Map<string, string> {
+function buildGetValuesQuery(options: Readonly<GetValuesOptions>): Map<string, string> {
     const query = new Map<string, string>();
     if (options.valueRenderOption !== undefined) {
         query.set("valueRenderOption", validateValueRenderOption(options.valueRenderOption));
@@ -866,7 +865,7 @@ function buildGetValuesQuery(options: GetValuesOptions): Map<string, string> {
     return query;
 }
 
-function appendResponseRenderQuery(query: Map<string, string>, options: ResponseRenderOptions): void {
+function appendResponseRenderQuery(query: Map<string, string>, options: Readonly<ResponseRenderOptions>): void {
     if (options.includeValuesInResponse !== true) return;
     query.set("includeValuesInResponse", "true");
     if (options.responseValueRenderOption !== undefined) {

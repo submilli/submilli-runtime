@@ -452,7 +452,7 @@ export function getFile(fileId: string): DriveFile | null {
   * @returns One page of matching files; `items` is empty when nothing matches and `nextPageToken` is empty on the last page.
  * @capability submilli/google-drive.searchFiles {}
  */
-export function searchFiles(options: SearchFilesOptions = {}): Page<DriveFile> {
+export function searchFiles(options: Readonly<SearchFilesOptions> = {}): Page<DriveFile> {
     const { limit, pageToken, orderBy, nameContains, mimeType, parentId, starred, trashed, rawQuery, driveId } = options;
     check("submilli/google-drive.searchFiles", {});
     const query = new Map<string, string>();
@@ -480,7 +480,7 @@ export function searchFiles(options: SearchFilesOptions = {}): Page<DriveFile> {
   * @returns One page of files ordered by last modification, newest first; `nextPageToken` is empty on the last page.
  * @capability submilli/google-drive.listRecentFiles {}
  */
-export function listRecentFiles(options: RecentFilesOptions = {}): Page<DriveFile> {
+export function listRecentFiles(options: Readonly<RecentFilesOptions> = {}): Page<DriveFile> {
     const { limit, pageToken, driveId } = options;
     check("submilli/google-drive.listRecentFiles", {});
     return searchFiles({
@@ -525,7 +525,7 @@ export function readText(fileId: string): string {
  * @capability submilli/google-drive.downloadFile { fileId: string, path: string }
  * @capability fs.write { path: string, max_bytes: number }
  */
-export function downloadFile(fileId: string, path: string, options: FileDownloadOptions = {}): DownloadResult {
+export function downloadFile(fileId: string, path: string, options: Readonly<FileDownloadOptions> = {}): DownloadResult {
     const { exportMimeType, overwrite, maxBytes: requestedMaxBytes } = options;
     const maxBytes = requestedMaxBytes ?? DOWNLOAD_MAX_BYTES;
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
@@ -565,7 +565,7 @@ export function downloadFile(fileId: string, path: string, options: FileDownload
   * @returns The metadata of the created Drive file.
  * @capability submilli/google-drive.uploadFile { path: string, parentId: string, driveId: string }
  */
-export function uploadFile(sourcePath: string, options: FileUploadOptions): DriveFile {
+export function uploadFile(sourcePath: string, options: Readonly<FileUploadOptions>): DriveFile {
     const { name, mimeType, parentId: requestedParentId, driveId } = options;
     const parentId = destinationFolderId(requestedParentId);
     const destinationDrive = uploadDestinationDrive(parentId, driveId);
@@ -646,7 +646,7 @@ export function createFolder(name: string, parentId: string = ""): DriveFile {
   * @returns The metadata of the new copy.
  * @capability submilli/google-drive.copyFile { fileId: string, parentId: string }
  */
-export function copyFile(fileId: string, options: FileCopyOptions = {}): DriveFile {
+export function copyFile(fileId: string, options: Readonly<FileCopyOptions> = {}): DriveFile {
     const { name, parentId: requestedParentId } = options;
     const parentId = destinationFolderId(requestedParentId);
     check("submilli/google-drive.copyFile", { fileId: fileId, parentId: parentId });
@@ -745,7 +745,7 @@ export function listPermissions(fileId: string): Permission[] {
   * @returns The created permission, including its `id` for `removePermission`.
  * @capability submilli/google-drive.shareFile { fileId: string, principal: string, type: string, role: string, sendNotificationEmail: boolean, allowFileDiscovery: boolean }
  */
-export function shareFile(fileId: string, input: ShareFileInput): Permission {
+export function shareFile(fileId: string, input: Readonly<ShareFileInput>): Permission {
     const { type: principalType, role, emailAddress, domain, allowFileDiscovery, sendNotificationEmail } = input;
     const principal = sharePrincipal(principalType, emailAddress, domain);
     const byEmail = takesEmailAddress(principalType);
@@ -843,7 +843,7 @@ export function removePermission(fileId: string, permissionId: string): void {
  * @returns One page of comments with inline replies; `nextPageToken` is empty on the last page.
  * @capability submilli/google-drive.listComments { fileId: string }
  */
-export function listComments(fileId: string, options: ListCommentsOptions = {}): Page<DriveComment> {
+export function listComments(fileId: string, options: Readonly<ListCommentsOptions> = {}): Page<DriveComment> {
     requireFileId(fileId);
     const { includeDeleted, startModifiedTime, limit, pageToken } = options;
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
@@ -874,7 +874,7 @@ export function listComments(fileId: string, options: ListCommentsOptions = {}):
  * @returns The comment with its replies, or `null` on HTTP 404.
  * @capability submilli/google-drive.getComment { fileId: string, commentId: string }
  */
-export function getComment(fileId: string, commentId: string, options: GetCommentOptions = {}): DriveComment | null {
+export function getComment(fileId: string, commentId: string, options: Readonly<GetCommentOptions> = {}): DriveComment | null {
     requireFileId(fileId);
     requireCommentId(commentId, "commentId");
     const { includeDeleted } = options;
@@ -897,7 +897,7 @@ export function getComment(fileId: string, commentId: string, options: GetCommen
  * @returns The created comment.
  * @capability submilli/google-drive.createComment { fileId: string }
  */
-export function createComment(fileId: string, input: CreateCommentInput): DriveComment {
+export function createComment(fileId: string, input: Readonly<CreateCommentInput>): DriveComment {
     requireFileId(fileId);
     const { content, quotedFileContent, anchor } = input;
     if (content.trim().length === 0) {
@@ -975,7 +975,7 @@ export function deleteComment(fileId: string, commentId: string): void {
  * @returns The created reply.
  * @capability submilli/google-drive.createReply { fileId: string, commentId: string }
  */
-export function createReply(fileId: string, commentId: string, input: CreateReplyInput): CommentReply {
+export function createReply(fileId: string, commentId: string, input: Readonly<CreateReplyInput>): CommentReply {
     requireFileId(fileId);
     requireCommentId(commentId, "commentId");
     const { content, action } = input;

@@ -53,7 +53,7 @@ export interface SearchOptions {
  * @param options Reader options to encode; omit it for no headers.
  * @returns Map of `x-*` request header names to values; only options that are set appear.
  */
-export function readerHeaders(options: ReaderOptions = {}): Map<string, string> {
+export function readerHeaders(options: Readonly<ReaderOptions> = {}): Map<string, string> {
     const headers = new Map<string, string>();
     put(headers, "x-engine", options.engine);
     put(headers, "x-target-selector", options.targetSelector);
@@ -74,7 +74,7 @@ export function readerHeaders(options: ReaderOptions = {}): Map<string, string> 
  * @param options Search options to encode; omit it for no headers.
  * @returns Map of `x-*` request header names to values; only options that are set appear.
  */
-export function searchHeaders(options: SearchOptions = {}): Map<string, string> {
+export function searchHeaders(options: Readonly<SearchOptions> = {}): Map<string, string> {
     const headers = new Map<string, string>();
     put(headers, "x-site", options.site);
     put(headers, "x-engine", options.engine);
