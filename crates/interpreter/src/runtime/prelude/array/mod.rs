@@ -864,8 +864,12 @@ async fn flat_map(
         // The callback may reuse the array it returns, so its elements are
         // kept themselves; the array holds them while room is made.
         kept_mapped.set(caller, mapped)?;
-        let flattened = read_array(caller, &mapped, "Array#flatMap callback result")?;
-        out.extend(caller, &flattened)?;
+        if is_array(caller, &mapped)? {
+            let flattened = read_array(caller, &mapped, "Array#flatMap callback result")?;
+            out.extend(caller, &flattened)?;
+        } else {
+            out.extend(caller, &[mapped])?;
+        }
     }
     Ok(out.values().to_vec())
 }

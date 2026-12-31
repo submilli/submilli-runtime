@@ -20,6 +20,17 @@ pub const TYPE_TAG_STRINGS: &[&str] = &[
 ];
 pub(super) const RECURSIVE_VALIDATOR_CAPACITY: i32 = 1024;
 
+/// Structural tests that may enclose one another while the compiler emits a
+/// runtime check: one level per type, union member, field or element on the way
+/// to a value. [`MAX_TYPE_DEPTH`](crate::compiler_limits::MAX_TYPE_DEPTH) bounds
+/// one type, but a check goes on into the members of each interface it reaches.
+/// A level takes up to 45 KiB of stack in unoptimized builds, so this many fit
+/// in less than half of
+/// [`COMPILER_STACK_BYTES`](crate::compiler_limits::COMPILER_STACK_BYTES).
+/// A check this deep would also exceed the limit on steps or on a function's
+/// locals, but only once the recursion returns.
+pub(super) const MAX_VALIDATOR_DEPTH: u32 = 1024;
+
 #[derive(Clone, Copy)]
 struct ValidatorState {
     visited: u32,
@@ -265,6 +276,28 @@ pub(super) fn emit_structural_test(
 }
 
 fn emit_structural_test_inner(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    ty: &Type,
+    interface_stack: &mut std::collections::BTreeSet<Type>,
+    validator_state: Option<ValidatorState>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    ctx.nested_validator(emitter, |emitter| {
+        emit_one_structural_test(
+            emitter,
+            ctx,
+            value_local,
+            ty,
+            interface_stack,
+            validator_state,
+        )
+    })
+}
+
+/// The body of [`emit_structural_test_inner`], whose tests of the type's parts
+/// go back through it.
+fn emit_one_structural_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     value_local: u32,

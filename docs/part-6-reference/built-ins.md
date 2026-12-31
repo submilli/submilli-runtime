@@ -211,7 +211,7 @@ A homogeneous array of `T`.
 | `findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T \| undefined` | Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. |
 | `findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number` | Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. |
 | `flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[]` | Flattens nested arrays up to `depth` levels into a new array (default `1`). |
-| `flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[]` | Maps each element to an array via `callback`, then flattens the results one level. |
+| `flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => readonly U[] \| U): U[]` | Maps each element via `callback` into a new array, adding the elements of a returned array one by one and any other result as one element. |
 | `forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void` | Calls `callback(value, index, array)` once for each element in order. |
 | `includes(elem: T, fromIndex?: number): boolean` | Returns `true` if some element at or after `fromIndex` equals `elem`. |
 | `indexOf(elem: T, fromIndex?: number): number` | Returns the index of the first element equal to `elem` at or after `fromIndex`, or `-1` if not present. |

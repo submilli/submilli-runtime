@@ -17,10 +17,12 @@ pub(super) fn connect(
     let mut sources = HashMap::new();
     seed_dependencies(dependencies, flow);
     let escaping = escaping_functions(ast)?;
-    connect_functions(ast, &escaping, flow)?;
-    connect_classes(ast, flow)?;
-    connect_statements(ast, locals, &mut sources, flow)?;
-    connect_closures(ast, &mut sources, flow)?;
+    // Whether a binding is boxed comes from `lowered`: `ast` was captured before
+    // desugaring, which declares the variable of a `for…of` as a new `let`.
+    connect_functions(lowered, &escaping, flow)?;
+    connect_classes(lowered, flow)?;
+    connect_statements(lowered, locals, &mut sources, flow)?;
+    connect_closures(lowered, &mut sources, flow)?;
     connect_reads(ast, lowered, dependencies, locals, &sources, flow)?;
     Ok(())
 }

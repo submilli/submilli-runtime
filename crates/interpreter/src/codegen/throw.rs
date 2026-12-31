@@ -154,6 +154,7 @@ mod tests {
                 strings: &strings,
                 failure: std::cell::Cell::new(None),
                 validator_steps_left: std::cell::Cell::new(ctx.validator_steps_left.get()),
+                validator_depth: std::cell::Cell::new(ctx.validator_depth.get()),
                 validator_root: std::cell::Cell::new(None),
                 check_is_standalone: std::cell::Cell::new(false),
                 ..*ctx
