@@ -276,6 +276,56 @@ fn check_structure_limits() {
         let checked = typecheck_checked(&source, FileId(0));
         assert_eq!(checked.is_ok(), compiles, "{substitutions}: {checked:?}");
     }
+
+    // A runtime check goes through every interface of a chain, whose nesting
+    // adds up past the depth one type may have.
+    let source = interface_chain(40, 90);
+    let error = compile_script_checked(&source, "limits.ts", FileId(0), &[], &[])
+        .expect_err("an over-deep runtime check must not compile");
+    let Some(CompilerFailure::Limit { message, .. }) = &error.fatal else {
+        panic!("expected a compiler limit, got {error:?}");
+    };
+    assert_eq!(
+        message,
+        "the runtime check of `L39` nests deeper than the compiler limit of 1024 levels"
+    );
+    healthy_compile_succeeds();
+    for (interfaces, tuples) in [(2, 90), (40, 1)] {
+        let source = interface_chain(interfaces, tuples);
+        if let Err(error) = compile_script_checked(&source, "limits.ts", FileId(0), &[], &[]) {
+            panic!("{interfaces} interfaces of {tuples} tuples failed: {error:?}");
+        }
+    }
+
+    // Each of these calls is inferred twice, which must not double at every level.
+    let calls = (0..24).fold("1".to_string(), |inner, i| {
+        format!("[1].flatMap((x{i}) => x{i} > 1 ? x{i} : {inner})")
+    });
+    let source = format!("function main(): number[] {{ return {calls}; }}");
+    if let Err(error) = compile_script_checked(&source, "limits.ts", FileId(0), &[], &[]) {
+        panic!("nested flatMap calls failed: {error:?}");
+    }
+}
+
+/// Interfaces that each hold the one before in nested tuples, the last one a
+/// type argument, whose runtime test goes through them all.
+fn interface_chain(interfaces: usize, tuples: usize) -> String {
+    let links: String = (1..interfaces)
+        .map(|i| {
+            format!(
+                "interface L{i} {{ v: {}L{}{} }}\n",
+                "[".repeat(tuples),
+                i - 1,
+                "]".repeat(tuples)
+            )
+        })
+        .collect();
+    format!(
+        "interface L0 {{ v: number }}\n{links}\
+         function id<T>(x: unknown): unknown {{ return x; }}\n\
+         function main(): void {{ id<L{}>(1); }}",
+        interfaces - 1
+    )
 }
 
 /// `type Ai = A(i-1)` renames; each costs one resolution level.

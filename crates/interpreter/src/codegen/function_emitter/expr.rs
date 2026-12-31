@@ -1289,11 +1289,7 @@ fn emit_interface_property(
     })?;
     emit_receiver(emitter, ctx, *receiver)?;
     let recv_ty = cast::emit_alias_reference_as_body(emitter, ctx, recv_ty)?;
-    // Primitive Direct receivers (Array, Uint8Array, etc.) already have
-    // non-null Wasm types; the rest are coerced for the getter.
-    if receiver_needs_non_null(&recv_ty) {
-        emitter.instruction(Instruction::RefAsNonNull);
-    }
+    emit_direct_receiver(emitter, ctx, &recv_ty, iface)?;
     emitter.instruction(Instruction::Call(func_idx));
 
     Ok(())
@@ -1331,18 +1327,36 @@ fn is_static_binding_read(
     )
 }
 
-/// Whether a receiver lowers to `(ref null $Object)` — an interface, a bare
-/// alias reference (`Type::AliasRef`), or an erased type parameter bounded by
-/// one — so it needs `ref.as_non_null` before a direct getter or method
-/// wrapper, which takes `(ref $Object)`.
-fn receiver_needs_non_null(recv_ty: &Type) -> bool {
-    matches!(
-        recv_ty.lowered(),
-        Type::InterfaceRef { .. }
-            | Type::AliasRef { .. }
-            | Type::GenericParam { .. }
-            | Type::TypeVar(_)
-    )
+/// Convert the receiver on the stack to what a direct getter or method wrapper
+/// of `iface` takes. A receiver whose type erases its value, such as
+/// `T & unknown[]`, is held as `(ref null $Object)`: a number, an array or bytes
+/// is converted to its own representation, and any other object only has to be
+/// non-null. Strings, booleans and bigints arrive in their own representation,
+/// since an erased one is dispatched on its value instead.
+fn emit_direct_receiver(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    recv_ty: &Type,
+    iface: &crate::MangledName,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let stored = ctx.symbols.value_type(recv_ty)?;
+    let native = if *iface == crate::mangle::prelude("Number") {
+        Some(Type::Number)
+    } else if *iface == crate::mangle::prelude("Array") {
+        Some(Type::Array(Box::new(Type::Unknown)))
+    } else if *iface == crate::mangle::prelude("Uint8Array") {
+        Some(Type::Uint8Array)
+    } else {
+        None
+    };
+    if let Some(native) = native {
+        if stored != ctx.symbols.value_type(&native)? {
+            cast::emit_cast_to(emitter, ctx, &native)?;
+        }
+    } else if matches!(stored, ValType::Ref(reference) if reference.nullable) {
+        emitter.instruction(Instruction::RefAsNonNull);
+    }
+    Ok(())
 }
 
 fn emit_index_access(
@@ -4459,9 +4473,7 @@ fn emit_chain_access(
             }
             // same lookup the non-chain
             // `InterfacePropertyAccess` arm uses. The chain has the
-            // receiver on stack already; the wrapper takes
-            // `(ref $Object)` non-null, so coerce only when the static
-            // receiver type is `InterfaceRef`.
+            // receiver on stack already.
             //
             // The getter returns the property's declared type, which is
             // exactly this part's `result_ty` — `?.` adds `| null` once,
@@ -4486,9 +4498,7 @@ fn emit_chain_access(
                 )
             })?;
             let receiver_ty = cast::emit_alias_reference_as_body(emitter, ctx, receiver_ty)?;
-            if receiver_needs_non_null(&receiver_ty) {
-                emitter.instruction(Instruction::RefAsNonNull);
-            }
+            emit_direct_receiver(emitter, ctx, &receiver_ty, iface)?;
             emitter.instruction(Instruction::Call(func_idx));
         }
         crate::TypedChainPart::Call {
@@ -7499,41 +7509,16 @@ fn emit_method_call_with_receiver_on_stack(
         emit_discarded_call_arguments(emitter, ctx, span)?;
     }
     crate::codegen::field_guards::attach(emitter, ctx, &concrete_receiver)?;
-    let is_regexp_match_array = recv_ty.is_regexp_match_array()
-        || cast::expand_alias_ref(ctx, recv_ty)?.is_some_and(|body| body.is_regexp_match_array());
-    if is_regexp_match_array && *iface == crate::mangle::prelude("Array") {
-        cast::emit_cast_to(emitter, ctx, &Type::Array(Box::new(Type::regexp_element())))?;
-    }
     if let Some(func_idx) = direct_function {
-        if matches!(recv_ty.primitive_behavior(), Type::Number)
-            && ctx.symbols.value_type(recv_ty)? != ValType::F64
-        {
-            super::cast::emit_cast_to(emitter, ctx, &Type::Number)?;
-        }
-        // Direct or Static dispatch. The receiver is on the stack;
-        // adjust per the interface's dispatch kind:
-        // - `Dispatch::Direct` — keep it (with a defensive
-        //   `ref.as_non_null` for InterfaceRef receivers whose
-        //   declared Wasm shape is `(ref null $Object)`).
+        // The receiver is on the stack; adjust it per the interface's dispatch
+        // kind:
+        // - `Dispatch::Direct` — convert it to what the wrapper takes.
         // - `Dispatch::Static` (Uint8ArrayConstructor) —
         //   drop it; the wrapper sees only the user args.
         // - `Dispatch::VTable` / unrecorded — keep it as-is.
         match ctx.symbols.iface_dispatch(iface) {
             Some(crate::Dispatch::Direct) => {
-                // InterfaceRef-typed receivers (instance
-                // interface values like fs `Stat`, future
-                // `File` / `Stream`) lower to `(ref null $Object)`.
-                // The Direct wrapper takes `(ref $Object)` (non-
-                // null), so coerce. Primitive Direct receivers
-                // (Number/Boolean/String/Array/Uint8Array) already
-                // have non-null Wasm value-types — no extra cast.
-                //
-                // peel so aliased InterfaceRef (e.g.
-                // `type Query = Map<string, string>`) still
-                // triggers the coercion.
-                if receiver_needs_non_null(recv_ty) {
-                    emitter.instruction(Instruction::RefAsNonNull);
-                }
+                emit_direct_receiver(emitter, ctx, recv_ty, iface)?;
             }
             Some(crate::Dispatch::Static) => {
                 emitter.instruction(Instruction::Drop);

@@ -1425,9 +1425,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 Type::Function { generics: Default::default(),
                                     optional: 0,
                                     params: element_callback_params(Vec::new()),
-                                    ret: Box::new(Type::Array(Box::new(Type::TypeVar(
-                                        "U".to_string(),
-                                    )))),
+                                    ret: Box::new(Type::union(vec![
+                                        Type::TypeVar("U".to_string()),
+                                        Type::Readonly(Box::new(Type::Array(Box::new(
+                                            Type::TypeVar("U".to_string()),
+                                        )))),
+                                    ])),
                                     predicate: None,
                                     has_rest: false,
                                 },
@@ -1435,7 +1438,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Array(Box::new(Type::TypeVar("U".to_string()))),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Maps each element to an array via `callback`, then flattens the results one level.\n * @param callback Function called with `(value, index, array)`, returning an array for each element.\n */",
+                                "/**\n * Maps each element via `callback` into a new array, adding the elements of a returned array one by one and any other result as one element.\n * @param callback Function called with `(value, index, array)`, returning an array or a single value for each element.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,

@@ -1491,6 +1491,7 @@ mod tests {
             validator_steps_left: std::cell::Cell::new(
                 crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,
             ),
+            validator_depth: std::cell::Cell::new(0),
             validator_root: std::cell::Cell::new(None),
             check_is_standalone: std::cell::Cell::new(false),
         }

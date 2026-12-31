@@ -18263,3 +18263,49 @@ fn an_index_read_names_the_value_a_temporary_holds() {
         assert!(!message.contains(" for "), "{message}");
     }
 }
+
+/// `T & unknown[]`, as TypeScript writes a generic narrowed by `Array.isArray`,
+/// for the engine front end's refined `T`.
+fn written_as_an_intersection(ty: &Type) -> Type {
+    match ty {
+        Type::Refined { ty, .. } => {
+            Type::Intersection(vec![Type::TypeVar("T".into()), ty.as_ref().clone()])
+        }
+        Type::Union(members) => {
+            Type::Union(members.iter().map(written_as_an_intersection).collect())
+        }
+        _ => ty.clone(),
+    }
+}
+
+/// An intersection's value is held as `T`'s, so its methods convert it to an
+/// array, bytes or a number first.
+#[test]
+fn calls_methods_on_a_narrowed_generic() {
+    let source = include_str!("typed_value_sources/narrowed-generic-methods.ts");
+    assert_eq!(
+        run(source, |ast| {
+            let mut retyped = 0;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr_mut(id).unwrap();
+                let ty = written_as_an_intersection(&expr.ty);
+                retyped += usize::from(ty != expr.ty);
+                expr.ty = ty;
+                if let TypedExprKind::Narrowed { cast_info, .. } = &mut expr.kind {
+                    cast_info.to_ty = written_as_an_intersection(&cast_info.to_ty);
+                }
+            }
+            for id in ast.stmt_ids().unwrap() {
+                match &mut ast.try_stmt_mut(id).unwrap().kind {
+                    TypedStmtKind::Let { ty, .. } => *ty = written_as_an_intersection(ty),
+                    TypedStmtKind::NarrowRegion { cast_info, .. } => {
+                        cast_info.to_ty = written_as_an_intersection(&cast_info.to_ty);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(retyped, 15);
+        }),
+        "2|1-2,1,2|222|undefinedundefinedundefined|3|1,1|2.0"
+    );
+}

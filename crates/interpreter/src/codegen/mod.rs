@@ -786,8 +786,10 @@ pub struct CodegenCtx<'a> {
     /// Inline structural-test steps the current runtime check may still
     /// emit; see [`crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS`].
     validator_steps_left: std::cell::Cell<u64>,
+    /// How many structural tests enclose the one being emitted.
+    validator_depth: std::cell::Cell<u32>,
     /// The type whose runtime check is being emitted, named when the check
-    /// exhausts `validator_steps_left`.
+    /// exceeds a limit.
     validator_root: std::cell::Cell<Option<Type>>,
     /// Whether the check being emitted is a function of its own.
     check_is_standalone: std::cell::Cell<bool>,
@@ -855,11 +857,36 @@ impl CodegenCtx<'_> {
             return Err(self.validator_limit(
                 emitter.last_source_span(),
                 format!("exceeds the compiler limit of {MAX_INLINE_VALIDATOR_STEPS} steps"),
-                "check against a smaller type, or restructure the interfaces so members do not repeat the same nested interface",
+                "check against a smaller type, or restructure the interfaces so members do not repeat the same nested interface, which multiplies the check's size",
             ));
         };
         self.validator_steps_left.set(left);
         Ok(())
+    }
+
+    /// Runs `emit` as one structural test inside the ones being emitted, and
+    /// stops before they nest too deeply for the compiler's stack (see
+    /// [`cast_check::MAX_VALIDATOR_DEPTH`]).
+    fn nested_validator(
+        &self,
+        emitter: &mut FunctionEmitter,
+        emit: impl FnOnce(&mut FunctionEmitter) -> Result<(), CompilerFailure>,
+    ) -> Result<(), CompilerFailure> {
+        let depth = self.validator_depth.get();
+        if depth >= cast_check::MAX_VALIDATOR_DEPTH {
+            return Err(self.validator_limit(
+                emitter.last_source_span(),
+                format!(
+                    "nests deeper than the compiler limit of {} levels",
+                    cast_check::MAX_VALIDATOR_DEPTH
+                ),
+                "check against a smaller type, or shorten the chain of interfaces that hold one another",
+            ));
+        }
+        self.validator_depth.set(depth + 1);
+        let result = emit(emitter);
+        self.validator_depth.set(depth);
+        result
     }
 
     /// Stops a runtime check once the function it is emitted into has more
@@ -927,7 +954,7 @@ impl CodegenCtx<'_> {
             span,
             message: format!("{subject} {exceeded}"),
             help: vec![
-                "a runtime check of a value against an interface includes the checks of every member, so interfaces whose members reference other interfaces several times multiply its size".into(),
+                "a runtime check of a value against an interface includes the checks of every member, and of every interface those members hold".into(),
                 fix.into(),
             ],
         }
@@ -2608,6 +2635,7 @@ fn codegen_inner(
         validator_steps_left: std::cell::Cell::new(
             crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,
         ),
+        validator_depth: std::cell::Cell::new(0),
         validator_root: std::cell::Cell::new(None),
         check_is_standalone: std::cell::Cell::new(false),
     };

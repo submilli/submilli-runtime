@@ -735,9 +735,8 @@ impl Inferer<'_> {
         Ok(())
     }
 
-    /// Generic interface-method dispatch. Pre-seeds the unification map with the
-    /// receiver's interface bindings so interface-level and method-level generics
-    /// share one map — method-level unification won't accidentally rebind them.
+    /// Generic interface-method dispatch: an overloaded method per signature,
+    /// `Array.flatMap` with up to two signatures, any other as declared.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn infer_generic_method_call(
         &mut self,
@@ -764,6 +763,129 @@ impl Inferer<'_> {
                 span,
             );
         }
+        if iface_mangled == crate::mangle::prelude("Array")
+            && member.key().is_named("flatMap")
+            && let Some(returning_arrays) = with_callback_returning_an_array(&sig)
+        {
+            let callback = args.first().copied();
+            return self.infer_flat_map_call(span, callback, sig, returning_arrays, |this, sig| {
+                this.infer_plain_generic_method_call(
+                    typed_receiver,
+                    iface_mangled.clone(),
+                    member.clone(),
+                    sig,
+                    interface_bindings.clone(),
+                    type_args.clone(),
+                    args.clone(),
+                    expected,
+                    span,
+                )
+            });
+        }
+        self.infer_plain_generic_method_call(
+            typed_receiver,
+            iface_mangled,
+            member,
+            sig,
+            interface_bindings,
+            type_args,
+            args,
+            expected,
+            span,
+        )
+    }
+
+    /// Infers a `flatMap` call as if its callback could only return a writable
+    /// array, and keeps that result when it reports no error. Otherwise the
+    /// call is inferred again with the declared `U | readonly U[]`, and that
+    /// result stands when it only removes errors. The union says less about
+    /// what the callback's literals and generic calls should be, so it is used
+    /// only where the array alone is not enough, and an error it reports
+    /// somewhere new is less exact than those it replaces.
+    fn infer_flat_map_call<R>(
+        &mut self,
+        span: Span,
+        callback: Option<ExprId>,
+        declared: MethodSig,
+        returning_arrays: MethodSig,
+        mut infer: impl FnMut(&mut Self, MethodSig) -> Result<R, CompilerFailure>,
+    ) -> Result<R, CompilerFailure> {
+        // A call inside one being inferred again keeps what the first time
+        // decided, so the work grows with the nesting depth rather than
+        // doubling at each level. Any other call may be inferred again with
+        // another hint, where the array alone may be enough.
+        if self.retried_flat_map_callback.is_some() {
+            match self.flat_map_attempts_kept.get(&span) {
+                Some(FlatMapAttempt::ReturningArrays) => return infer(self, returning_arrays),
+                Some(FlatMapAttempt::Declared) => {
+                    return self.retrying_flat_map(callback, |this| infer(this, declared));
+                }
+                None => {}
+            }
+        }
+        let diagnostics_before = self.diagnostics.len();
+        let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
+        let flow = self.copy_flow();
+        let first = infer(self, returning_arrays)?;
+        let first_errors = self.error_count();
+        if first_errors == errors_before {
+            return Ok(first);
+        }
+        let first_diagnostics = self.diagnostics.split_off(diagnostics_before);
+        let first_rest_packed =
+            std::mem::replace(&mut self.typed_ast.rest_packed_calls, rest_packed_before);
+        self.restore_flow(flow);
+        let second = self.retrying_flat_map(callback, |this| infer(this, declared))?;
+        let only_removes_errors = self.error_count() < first_errors
+            && errors(&self.diagnostics[diagnostics_before..]).all(|remaining| {
+                errors(&first_diagnostics).any(|first| first.span == remaining.span)
+            });
+        let kept = if only_removes_errors {
+            FlatMapAttempt::Declared
+        } else {
+            FlatMapAttempt::ReturningArrays
+        };
+        self.flat_map_attempts_kept.insert(span, kept);
+        if only_removes_errors {
+            return Ok(second);
+        }
+        // The flow stays the second attempt's: both make the same writes, and
+        // the call has an error either way.
+        self.diagnostics.truncate(diagnostics_before);
+        self.diagnostics.extend(first_diagnostics);
+        self.typed_ast.rest_packed_calls = first_rest_packed;
+        Ok(first)
+    }
+
+    fn retrying_flat_map<R>(
+        &mut self,
+        callback: Option<ExprId>,
+        infer: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let enclosing = std::mem::replace(&mut self.retried_flat_map_callback, callback);
+        let inferred = infer(self);
+        self.retried_flat_map_callback = enclosing;
+        inferred
+    }
+
+    /// Infers a generic method call with exactly the signature given.
+    /// Pre-seeds the unification map with the receiver's interface bindings so
+    /// interface-level and method-level generics share one map, and method-level
+    /// unification won't accidentally rebind them.
+    #[allow(clippy::too_many_arguments)]
+    fn infer_plain_generic_method_call(
+        &mut self,
+        typed_receiver: ExprId,
+        iface_mangled: crate::MangledName,
+        member: crate::Member,
+        sig: MethodSig,
+        interface_bindings: BTreeMap<String, Type>,
+        type_args: Option<Vec<TypeAnnotation>>,
+        args: Vec<ExprId>,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let key = member.key();
         let method_symbol = member.symbol(&iface_mangled);
         let runtime_generic = self.is_runtime_generic_host(&method_symbol);
@@ -1387,6 +1509,13 @@ impl Inferer<'_> {
                 continue;
             }
             let mut trial = sub.clone();
+            // Inside a retried `flatMap` callback, a call's fresh array is
+            // expected as the read-only member of `U | readonly U[]`.
+            let member = if self.retried_flat_map_callback.is_some() {
+                &writable_view_for(ret, member)
+            } else {
+                member
+            };
             if trial.unify(ret, member, self.resolver()).is_err() {
                 return;
             }
@@ -2997,7 +3126,11 @@ impl Inferer<'_> {
                 self.resolver(),
             ));
         }
-        if self.function_literal_params(arg_id)?.is_none() {
+        // The expansion drops `readonly`, which a retried `flatMap` callback
+        // needs, and `U | readonly U[]` names no interface to expand.
+        if self.retried_flat_map_callback == Some(arg_id)
+            || self.function_literal_params(arg_id)?.is_none()
+        {
             return Ok(hint);
         }
         let Type::Function {
@@ -4453,10 +4586,43 @@ fn admits_undefined(ty: &Type) -> bool {
     }
 }
 
-/// `want` without a top-level `readonly` when the call returns a fresh
-/// mutable collection (`Array.of()`, `new Set()`), which a `readonly` slot
-/// accepts: unifying the two as they stand fails on the dropped `readonly`.
-/// A bare type parameter result keeps `want` whole, so it binds as readonly.
+/// The signature a `flatMap` call was inferred with (see
+/// `Inferer::infer_flat_map_call`).
+pub(super) enum FlatMapAttempt {
+    ReturningArrays,
+    Declared,
+}
+
+fn errors(diagnostics: &[crate::Diagnostic]) -> impl Iterator<Item = &crate::Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::Severity::Error)
+}
+
+/// `flatMap`'s signature with a callback that returns the writable array of the
+/// `U | readonly U[]` it declares.
+fn with_callback_returning_an_array(sig: &MethodSig) -> Option<MethodSig> {
+    let mut sig = sig.clone();
+    let Type::Function { ret, .. } = &mut sig.params.first_mut()?.ty else {
+        return None;
+    };
+    let Type::Union(results) = ret.as_ref() else {
+        return None;
+    };
+    let array = results
+        .iter()
+        .map(Type::peel)
+        .find(|result| matches!(result, Type::Array(_)))?
+        .clone();
+    **ret = array;
+    Some(sig)
+}
+
+/// `want`, or one member of it, without its own `readonly` when the call
+/// returns a fresh mutable collection (`Array.of()`, `new Set()`), which a
+/// `readonly` slot accepts: unifying the two as they stand fails on the dropped
+/// `readonly`. A bare type parameter result keeps `want` whole, so it binds as
+/// readonly.
 fn writable_view_for(ret: &Type, want: &Type) -> Type {
     match want.peel_preserving_readonly() {
         Type::Readonly(inner)
@@ -5282,5 +5448,46 @@ mod tests {
                 .contains("Expected at least 1 arguments, but got 0.")),
             "expected arity diagnostic with '+' form, got: {diags:?}",
         );
+    }
+
+    /// A wrong call is reported as if the callback could only return an array,
+    /// unless the declared union only removes errors.
+    #[test]
+    fn flat_map_reports_the_more_exact_errors() {
+        let not_a_string = "Type 'number' is not assignable to type 'string'.";
+        let not_a_number = "Type 'string' is not assignable to type 'number'.";
+        for (body, expected) in [
+            (
+                r#"const bad: string = x; return [x].map((y) => ({ kind: "a", v: y }));"#,
+                vec![not_a_string],
+            ),
+            (
+                r#"return [x].map((y) => ({ kind: "a", v: "bad" }));"#,
+                vec![not_a_number],
+            ),
+            (
+                r#"return [x].map((y) => ({ kind: "a", v: "bad", w: "bad" }));"#,
+                vec![
+                    not_a_number,
+                    "Type 'string' is not assignable to type 'number | undefined'.",
+                ],
+            ),
+            (
+                r#"const bad: string = x; return x > 1 ? item(x) : [item(x)];"#,
+                vec![not_a_string],
+            ),
+        ] {
+            let (_, diags) = run(&format!(
+                r#"
+                type Item = {{ kind: "a"; v: number; w?: number }};
+                function item(v: number): Item {{ return {{ kind: "a", v }}; }}
+                function main(): void {{
+                    const items: Item[] = [1].flatMap((x) => {{ {body} }});
+                }}
+                "#
+            ));
+            let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(messages, expected, "{body}");
+        }
     }
 }

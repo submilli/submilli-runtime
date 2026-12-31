@@ -259,6 +259,8 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         pending_static_receiver: None,
         values_widening_candidates: BTreeSet::new(),
         array_elements_typed_alone: false,
+        retried_flat_map_callback: None,
+        flat_map_attempts_kept: BTreeMap::new(),
         literal_argument_inference: None,
         generics_in_scope: Vec::new(),
         body_instantiations: Vec::new(),
@@ -644,6 +646,8 @@ fn infer_package_with_rules<'a>(
         pending_static_receiver: None,
         values_widening_candidates: BTreeSet::new(),
         array_elements_typed_alone: false,
+        retried_flat_map_callback: None,
+        flat_map_attempts_kept: BTreeMap::new(),
         literal_argument_inference: None,
         generics_in_scope: Vec::new(),
         body_instantiations: Vec::new(),
@@ -1216,6 +1220,14 @@ pub(super) struct Inferer<'a> {
     /// alone (see `Inferer::infer_with_sibling_hint`), so the literals inside it
     /// are inferred once each.
     pub(super) array_elements_typed_alone: bool,
+    /// The callback of the `flatMap` call being inferred again with its
+    /// declared signature (see `Inferer::infer_flat_map_call`), set for
+    /// everything inside the callback too. The callback's result may be a
+    /// read-only array only then, so any other call is inferred as if
+    /// `flatMap` took nothing but writable arrays.
+    retried_flat_map_callback: Option<crate::ExprId>,
+    /// For each `flatMap` call that needed a second attempt, the one kept.
+    flat_map_attempts_kept: BTreeMap<Span, generic::FlatMapAttempt>,
     /// The object or tuple literal argument whose slots a generic call is
     /// inferring one at a time; see [`generic::LiteralArgumentInference`].
     pub(super) literal_argument_inference: Option<generic::LiteralArgumentInference>,
