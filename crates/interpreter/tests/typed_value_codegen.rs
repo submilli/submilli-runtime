@@ -3608,6 +3608,9 @@ fn abstract_property_defines_no_storage_until_subclass_defines_it() {
             u: number | undefined;
         }
 
+        // `assert` doesn't narrow the property a call reads.
+        function current(value: number): number { return value; }
+
         function main(): string {
             const pt = new Pt();
             const sPt: Shape = pt;
@@ -3617,10 +3620,10 @@ fn abstract_property_defines_no_storage_until_subclass_defines_it() {
             assert(!pt.spreadInBase.includes("x"), "Pt: spread omits x in base ctor");
             assert(!pt.jsonInBase.includes('"x"'), "Pt: JSON omits x in base ctor");
             assert(sPt.hasX() && Object.hasOwn(pt, "x"), "Pt: x present after subclass init");
-            assert(sPt.readX() === 1 && pt.x === 1, "Pt: read through base and subclass");
+            assert(sPt.readX() === 1 && current(pt.x) === 1, "Pt: read through base and subclass");
             sPt.writeX(10);
-            assert(pt.x === 10 && sPt.readX() === 10, "Pt: write through base");
-            assert(sPt.bumpX() === 10 && pt.x === 11, "Pt: postfix through base");
+            assert(current(pt.x) === 10 && sPt.readX() === 10, "Pt: write through base");
+            assert(sPt.bumpX() === 10 && current(pt.x) === 11, "Pt: postfix through base");
             assert(readOptional(sPt) === 11 && readOptional(undefined) === undefined, "Pt: optional chain");
             assert(Object.keys(pt).includes("x"), "Pt: Object.keys includes x");
             const ptView: { x: number; y: number } = pt;
@@ -14193,6 +14196,222 @@ fn overloaded_generic_package_function_instantiation_and_call_signature() {
         .join()
         .unwrap();
     assert_eq!(cross_narrow_out, "ok");
+}
+
+#[test]
+fn direct_calls_of_overloads_unlike_the_implementation() {
+    let source = r##"
+        export function parse(text: string, radix?: number): number {
+            return Number.parseInt(text, radix ?? 10);
+        }
+
+        export function parseIn(text: string, radix: number = 10): number {
+            return Number.parseInt(text, radix);
+        }
+
+        export function none(a?: string, b?: boolean): string {
+            return `${a}|${b}`;
+        }
+
+        export function log(text: string, times?: number): void {
+            console.log(text, times);
+        }
+
+        export function first(text: string): string {
+            return text;
+        }
+
+        export function rest(a: string, ...items: (string | number)[]): string {
+            return `${a}:${items.join(",")}`;
+        }
+
+        export function later(a: string, b?: string | number, ...items: string[]): string {
+            return `${a}:${b}:${items.join(",")}`;
+        }
+
+        export function fixed(a: string, b?: string | number, c?: string): string {
+            return `${a}:${b}:${c}`;
+        }
+
+        export function box<T>(value: T, times?: number): T[] {
+            const out: T[] = [];
+            for (let i = 0; i < (times ?? 1); i++) out.push(value);
+            return out;
+        }
+
+        export function pair<T>(value: T, other?: T): string {
+            return `${typeof value}|${typeof other}`;
+        }
+
+        export function gather<T>(value: T, ...others: T[]): number {
+            return others.length;
+        }
+    "##;
+    let mut package = compile_overloads_package("@test/direct", source, false);
+    let no_gen = submilli_engine::GenericParameters::default;
+    let t_gen = || submilli_engine::GenericParameters::unconstrained(vec!["T".into()]);
+    let t = || Type::TypeVar("T".into());
+    let string = |name: &str| overload_param(name, Type::String, false);
+    let number = |name: &str| overload_param(name, Type::Number, false);
+    let strings = |name: &str| overload_param(name, Type::Array(Box::new(Type::String)), true);
+    let omittable = |name: &str, ty: Type| submilli_engine::Param {
+        optional: true,
+        ..overload_param(name, ty, false)
+    };
+    let text = Type::String;
+    let mut declare = |name: &str, generics: &dyn Fn() -> _, signatures: Vec<(Vec<_>, Type)>| {
+        let mut signatures = signatures
+            .into_iter()
+            .map(|(params, ret)| (generics(), params, ret));
+        let primary = signatures.next().unwrap();
+        package.declaration.values.get_mut(name).unwrap().kind =
+            overloaded_fn(primary, signatures.collect());
+    };
+    for name in ["parse", "parseIn"] {
+        declare(
+            name,
+            &no_gen,
+            vec![
+                (vec![string("text")], Type::Number),
+                (vec![string("text"), number("radix")], Type::Number),
+            ],
+        );
+    }
+    declare(
+        "none",
+        &no_gen,
+        vec![
+            (vec![], text.clone()),
+            (
+                vec![string("a"), overload_param("b", Type::Boolean, false)],
+                text.clone(),
+            ),
+        ],
+    );
+    declare(
+        "log",
+        &no_gen,
+        vec![
+            (vec![string("text")], Type::Void),
+            (vec![string("text"), number("times")], Type::Void),
+        ],
+    );
+    declare(
+        "first",
+        &no_gen,
+        vec![
+            (vec![string("text")], text.clone()),
+            (vec![string("text"), number("ignored")], text.clone()),
+        ],
+    );
+    declare(
+        "rest",
+        &no_gen,
+        vec![
+            (vec![string("a")], text.clone()),
+            (vec![string("a"), number("b")], text.clone()),
+            (
+                vec![
+                    string("a"),
+                    number("b"),
+                    number("c"),
+                    omittable("d", Type::Number),
+                ],
+                text.clone(),
+            ),
+            (vec![string("a"), strings("items")], text.clone()),
+        ],
+    );
+    for name in ["later", "fixed"] {
+        declare(
+            name,
+            &no_gen,
+            vec![
+                (vec![string("a")], text.clone()),
+                (vec![string("a"), number("b")], text.clone()),
+                (vec![string("a"), strings("items")], text.clone()),
+            ],
+        );
+    }
+    declare(
+        "box",
+        &t_gen,
+        vec![
+            (
+                vec![overload_param("value", t(), false)],
+                Type::Array(Box::new(t())),
+            ),
+            (
+                vec![overload_param("value", t(), false), number("times")],
+                Type::Array(Box::new(t())),
+            ),
+        ],
+    );
+    declare(
+        "pair",
+        &t_gen,
+        vec![
+            (vec![overload_param("value", t(), false)], text.clone()),
+            (
+                vec![
+                    overload_param("value", t(), false),
+                    overload_param("other", t(), false),
+                ],
+                text.clone(),
+            ),
+        ],
+    );
+    declare(
+        "gather",
+        &t_gen,
+        vec![
+            (vec![overload_param("value", t(), false)], Type::Number),
+            (
+                vec![
+                    overload_param("value", t(), false),
+                    overload_param("a", t(), false),
+                    omittable("b", t()),
+                ],
+                Type::Number,
+            ),
+        ],
+    );
+
+    let consumer = r##"
+        import { parse, parseIn, none, log, first, rest, later, fixed, box, pair, gather } from "@test/direct";
+
+        const order: string[] = [];
+        function mark(value: string): string { order.push(value); return value; }
+        function count(value: number): number { order.push(String(value)); return value; }
+
+        function main(): string {
+            log("a");
+            log("a", 2);
+            const two: [number, number] = [1, 2];
+            const ordered = first(mark("x"), count(1)) + rest(mark("y"), count(2), count(3), count(4));
+            return [
+                parse("7"), parse("11", 2), parseIn("7"), parseIn("11", 2),
+                none(), none("a", true),
+                ordered, order.join(""),
+                rest("a"), rest("a", 1), rest("a", 1, 2), rest("a", 1, 2, undefined), rest("a", ...two), rest("a", "b"), rest("a", "b", "c"),
+                later("a"), later("a", 1), later("a", "b"), later("a", "b", "c", "d"),
+                fixed("a"), fixed("a", 1), fixed("a", "b"), fixed("a", "b", "c"), fixed("a", "b", "c", "d"),
+                box("a").join(""), box(1).length, box("a", 2).join(""),
+                pair("a"), pair(1, 2),
+                gather(1), gather(1, 2), gather(1, 2, undefined), gather(1, 2, 3),
+            ].map((value) => String(value)).join(" ");
+        }
+    "##;
+    let output = run_overloads_consumer(consumer, Some(&package), false, |_| {}, |_| {});
+    // Node prints the same.
+    assert_eq!(
+        output,
+        "7 3 7 3 undefined|undefined a|true xy:2,3,4 x1y234 \
+         a: a:1 a:1,2 a:1,2, a:1,2 a:b a:b,c \
+         a:undefined: a:1: a:b: a:b:c,d \
+         a:undefined:undefined a:1:undefined a:b:undefined a:b:c a:b:c \
+         a 1 aa string|undefined number|number 0 1 2 2"
+    );
 }
 
 fn compile_overloads_package(

@@ -457,7 +457,7 @@ Constructor object for `number`.
 | `readonly NEGATIVE_INFINITY: number` | Same value as `-Infinity`. |
 | `readonly NaN: number` | Same value as the global `NaN`. |
 | `readonly POSITIVE_INFINITY: number` | Same value as the global `Infinity`. |
-| `(value?: number \| bigint \| string \| boolean): number` | Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`. |
+| `(value?: unknown): number` | Convert any value to a `number`, as JavaScript does. |
 | `isFinite(value: unknown): boolean` | Returns `true` when `value` is neither `NaN` nor ±`Infinity`. |
 | `isInteger(value: unknown): boolean` | Returns `true` when `value` is a finite whole number. |
 | `isNaN(value: unknown): boolean` | Returns `true` when `value` is `NaN`. |
@@ -488,13 +488,15 @@ Constructor object for `Object` — the enumeration statics (`keys`/`values`/`en
 | `assign<T extends {}, U, V>(target: T, source1: U, source2: V): T & U & V` | Copies own enumerable values from sources to the original target, in source order. |
 | `assign<T extends {}, U, V, W>(target: T, source1: U, source2: V, source3: W): T & U & V & W` | Copies own enumerable values from sources to the original target, in source order. |
 | `assign(target: object, ...sources: unknown[]): unknown` | Copies own enumerable values from sources to the original target, in source order. |
-| `entries(obj: unknown): [string, unknown][]` | Returns `[name, value]` pairs in canonical sorted key order. |
+| `entries<T>(obj: { readonly [key: string]: T } \| { readonly length: number; readonly [key: number]: T }): [string, T][]` | Returns `[name, value]` pairs in canonical sorted key order. |
+| `entries(obj: {}): [string, unknown][]` | Returns `[name, value]` pairs in canonical sorted key order. |
 | `fromEntries<T>(entries: readonly (readonly [number \| string, T])[] \| Iterable<readonly [number \| string, T]> \| Iterator<readonly [number \| string, T]>): { [key: string]: T }` | Creates a string-keyed object from entry pairs. |
 | `groupBy<K, T>(items: readonly T[] \| Iterable<T> \| Iterator<T>, keySelector: (arg0: T, arg1: number) => K): { [key: string]: T[] }` | Groups iterable elements by the callback's property key. |
 | `hasOwn(obj: unknown, key: string): boolean` | Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. |
 | `is(a: unknown, b: unknown): boolean` | SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`. |
 | `keys(obj: unknown): string[]` | Returns the object's field names in canonical sorted order (the same order JSON output uses). |
-| `values(obj: unknown): unknown[]` | Returns the object's field values, aligned with `Object.keys` order. |
+| `values<T>(obj: { readonly [key: string]: T } \| { readonly length: number; readonly [key: number]: T }): T[]` | Returns the object's field values, aligned with `Object.keys` order. |
+| `values(obj: {}): unknown[]` | Returns the object's field values, aligned with `Object.keys` order. |
 
 ## `Omit`
 

@@ -1143,15 +1143,16 @@ async fn agent_listing_objects_preserve_shape_and_identity() {
         .run(
             r#"
         import * as agents from "submilli:agents";
+        function same(a: unknown, b: unknown): boolean { return a === b; }
         function main(): string {
             const item = agents.list()[0];
             const absent = agents.list()[1];
             assert(absent.description === undefined, "missing description value");
             assert(Object.keys(absent).includes("description"), "missing description retains key");
             assert(!JSON.stringify(absent).includes("description"), "JSON omits undefined description");
-            const record = item as Record<string, unknown>;
+            const record = item as unknown as Record<string, unknown>;
             const subset = item as { name: string };
-            assert(record === item && subset === item, "identity");
+            assert(same(record, item) && same(subset, item), "identity");
             assert(record["name"] === item.name, "indexed name");
             assert(Object.keys(item).sort().join(",") === "description,name", "present fields");
             return "ok";
@@ -1170,14 +1171,15 @@ async fn skill_listing_objects_are_structural() {
         .run(
             r#"
         import * as skills from "submilli:skills";
+        function same(a: unknown, b: unknown): boolean { return a === b; }
         function main(): string {
             const item = skills.list()[0];
             const absent = skills.list()[1];
             assert(absent.description === undefined, "missing description value");
             assert(Object.keys(absent).includes("description"), "missing description retains key");
             assert(!JSON.stringify(absent).includes("description"), "JSON omits undefined description");
-            const record = item as Record<string, unknown>;
-            assert(record === item, "identity");
+            const record = item as unknown as Record<string, unknown>;
+            assert(same(record, item), "identity");
             assert(record["name"] === item.name, "indexed name");
             assert(Object.keys(item).sort().join(",") === "description,name", "present fields");
             return "ok";

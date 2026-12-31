@@ -1113,4 +1113,18 @@ mod tests {
         assert!(variadic.params[1].rest);
         assert_eq!(variadic.ret, Type::Unknown);
     }
+
+    #[test]
+    fn prelude_declares_typescript_signatures_for_object_enumeration() {
+        let docs = crate::packages::render_lib_submilli_d_ts();
+        let enumerable = "{ readonly [key: string]: T } | { readonly length: number; readonly [key: number]: T }";
+        for signature in [
+            format!("values<T>(obj: {enumerable}): T[];"),
+            "values(obj: {}): unknown[];".to_string(),
+            format!("entries<T>(obj: {enumerable}): [string, T][];"),
+            "entries(obj: {}): [string, unknown][];".to_string(),
+        ] {
+            assert!(docs.contains(&signature), "{signature}");
+        }
+    }
 }

@@ -31,17 +31,47 @@ use crate::{
 pub struct ValidatorBodies {
     class_fields: BTreeMap<Type, Type>,
     aliases: AliasBodies,
-    /// Interface identity → (generics, property field map). Method-bearing
+    /// Interface identity → its flattened body. Method-bearing
     /// interfaces are omitted — they can't be constructed as plain objects, so
     /// the typechecker rejects them as JSON/cast targets before codegen.
-    imported_interfaces: BTreeMap<MangledName, InterfaceFields>,
-    local_interfaces: BTreeMap<String, InterfaceFields>,
+    imported_interfaces: BTreeMap<MangledName, InterfaceBody>,
+    local_interfaces: BTreeMap<String, InterfaceBody>,
     /// Codegen's allowance for expanding generic declarations.
     limits: TypeLimits,
 }
 
-/// An interface's type parameters and the fields it declares or inherits.
-type InterfaceFields = (Vec<String>, BTreeMap<String, ObjectField>);
+/// What an interface declares or inherits, at its own type parameters.
+struct InterfaceBody {
+    generics: Vec<String>,
+    fields: BTreeMap<String, ObjectField>,
+    /// A declaration's index signatures include the inherited ones.
+    index: Option<crate::IndexSignature>,
+    more_indexes: Vec<crate::IndexSignature>,
+    /// Whether the members say all that a value must be. They don't for an
+    /// interface with a call or construct signature, for one of two interfaces
+    /// of the same name, nor where the declaration leaves an inherited member
+    /// out.
+    is_plain_data: bool,
+}
+
+impl InterfaceBody {
+    fn has_methods(&self) -> bool {
+        self.fields.values().any(|field| field.method)
+    }
+
+    /// The object of the interface's members at the type arguments `args`.
+    fn instantiated(&self, args: &[Type], limits: &TypeLimits) -> Result<Type, TypeTooLarge> {
+        let object = Type::Object {
+            fields: self.fields.clone(),
+            index: self.index.clone(),
+            more_indexes: self.more_indexes.clone(),
+        };
+        if self.generics.is_empty() {
+            return Ok(object);
+        }
+        TypeParamSubstitution::instantiation(&self.generics, args).apply(&object, limits)
+    }
+}
 
 impl ValidatorBodies {
     pub fn collect<'a>(
@@ -59,6 +89,10 @@ impl ValidatorBodies {
                     generics,
                     methods,
                     properties,
+                    index,
+                    more_indexes,
+                    call,
+                    construct,
                     ..
                 } => {
                     imported_interfaces
@@ -81,20 +115,30 @@ impl ValidatorBodies {
                             for name in methods.keys() {
                                 fields.insert(name.clone(), inherited_method());
                             }
-                            (generics.to_vec(), fields)
+                            InterfaceBody {
+                                generics: generics.to_vec(),
+                                fields,
+                                index: index.clone(),
+                                more_indexes: more_indexes.clone(),
+                                is_plain_data: call.is_none() && construct.is_none(),
+                            }
                         });
                 }
                 _ => {}
             }
         }
-        let mut pending: BTreeMap<_, _> = ta
-            .types
-            .iter()
-            .filter_map(|decl| match decl {
-                TypedTypeDecl::Interface(iface) => Some((iface.name.name.clone(), iface)),
-                _ => None,
-            })
-            .collect();
+        let mut pending = BTreeMap::new();
+        // Two modules may each declare an interface of one name, and only the
+        // last one is kept here.
+        let mut ambiguous = BTreeSet::new();
+        for decl in &ta.types {
+            if let TypedTypeDecl::Interface(iface) = decl {
+                let name = iface.name.name.clone();
+                if pending.insert(name.clone(), iface).is_some() {
+                    ambiguous.insert(name);
+                }
+            }
+        }
         let mut local_interfaces = BTreeMap::new();
         // Resolve each declaration once, after its bases. Reusing flattened
         // contracts avoids exponential walks through diamond inheritance.
@@ -111,21 +155,38 @@ impl ValidatorBodies {
                     package: &ta.package_name,
                     limits: &limits,
                 };
-                if let Some(fields) = heritage.inherited_fields(iface)? {
-                    ready = Some((name.clone(), iface.generics.to_vec(), fields));
+                if let Some(Inherited {
+                    fields,
+                    is_plain_data,
+                }) = heritage.flattened(iface)?
+                {
+                    let names_every_property = iface
+                        .property_names
+                        .iter()
+                        .all(|property| fields.contains_key(property));
+                    let body = InterfaceBody {
+                        generics: iface.generics.to_vec(),
+                        fields,
+                        index: iface.index.clone(),
+                        more_indexes: iface.more_indexes.clone(),
+                        is_plain_data: is_plain_data
+                            && names_every_property
+                            && !ambiguous.contains(name),
+                    };
+                    ready = Some((name.clone(), body));
                     break;
                 }
             }
-            let Some((name, generics, fields)) = ready else {
+            let Some((name, body)) = ready else {
                 // Source binding rejects cycles; public TypedAst callers may
                 // still supply cyclic or unresolved heritage metadata.
                 return Err(TypeTooLarge::Depth);
             };
             pending.remove(&name);
-            local_interfaces.insert(name, (generics, fields));
+            local_interfaces.insert(name, body);
         }
-        local_interfaces.retain(|_, (_, fields)| !fields.values().any(|field| field.method));
-        imported_interfaces.retain(|_, (_, fields)| !fields.values().any(|field| field.method));
+        local_interfaces.retain(|_, body| !body.has_methods());
+        imported_interfaces.retain(|_, body| !body.has_methods());
         Ok(Self {
             class_fields: ta.runtime_class_fields.clone(),
             aliases,
@@ -158,7 +219,7 @@ impl ValidatorBodies {
                 .imported_interfaces
                 .get(mangled)
                 .or_else(|| self.local_interfaces.get(name))?
-                .0
+                .generics
                 .as_slice(),
             _ => return None,
         };
@@ -199,6 +260,12 @@ impl ValidatorBodies {
     /// with generic args substituted); any other type returns `ty.peel()` cloned.
     /// Fails when substituting the arguments passes a type limit.
     pub fn expand_one(&self, ty: &Type) -> Result<Type, TypeTooLarge> {
+        self.expand_one_within(ty, &self.limits)
+    }
+
+    /// [`Self::expand_one`] drawing on `limits`, for a search that may fail:
+    /// it must not use up the allowance the validators need.
+    fn expand_one_within(&self, ty: &Type, limits: &TypeLimits) -> Result<Type, TypeTooLarge> {
         Ok(match ty.peel() {
             Type::ClassRef { .. } => self
                 .class_fields
@@ -207,76 +274,82 @@ impl ValidatorBodies {
                 .unwrap_or_else(|| ty.peel().clone()),
             Type::AliasRef { .. } => self
                 .aliases
-                .body(ty, &self.limits)?
+                .body(ty, limits)?
                 .unwrap_or_else(|| ty.peel().clone()),
-            Type::InterfaceRef {
-                mangled,
-                name,
-                args,
-                ..
-            } => {
-                let Some((generics, fields)) = self
-                    .imported_interfaces
-                    .get(mangled)
-                    .or_else(|| self.local_interfaces.get(name))
-                else {
-                    return Ok(ty.peel().clone());
-                };
-                let sub = (!generics.is_empty())
-                    .then(|| TypeParamSubstitution::instantiation(generics, args));
-                let fields = fields
-                    .iter()
-                    .map(|(field, f)| {
-                        let ty = match &sub {
-                            Some(sub) => sub.apply(&f.ty, &self.limits)?,
-                            None => f.ty.clone(),
-                        };
-                        Ok((
-                            field.clone(),
-                            ObjectField {
-                                ty,
-                                optional: f.optional,
-                                readonly: f.readonly,
-                                method: false,
-                            },
-                        ))
-                    })
-                    .collect::<Result<_, TypeTooLarge>>()?;
-                Type::Object {
-                    index: None,
-                    more_indexes: Vec::new(),
-                    fields,
-                }
-            }
+            Type::InterfaceRef { args, .. } => match self.interface_body(ty) {
+                Some(body) => body.instantiated(args, limits)?,
+                None => ty.peel().clone(),
+            },
             other => other.clone(),
         })
     }
+
+    /// The body of an alias or an interface, or `None` where the declaration
+    /// doesn't say all that a value of `ty` must be.
+    pub(super) fn plain_data_body(&self, ty: &Type, limits: &TypeLimits) -> Option<Type> {
+        let is_alias = matches!(ty.peel(), Type::AliasRef { .. });
+        if !is_alias && !self.interface_body(ty)?.is_plain_data {
+            return None;
+        }
+        self.expand_one_within(ty, limits).ok()
+    }
+
+    fn interface_body(&self, ty: &Type) -> Option<&InterfaceBody> {
+        let Type::InterfaceRef { mangled, name, .. } = ty.peel() else {
+            return None;
+        };
+        self.imported_interfaces
+            .get(mangled)
+            .or_else(|| self.local_interfaces.get(name))
+    }
+}
+
+/// What an interface has from its bases and its own members.
+struct Inherited {
+    fields: BTreeMap<String, ObjectField>,
+    /// See [`InterfaceBody::is_plain_data`].
+    is_plain_data: bool,
 }
 
 /// Expands only heritage edges, against already flattened contracts. Property
 /// types stay nominal so recursive fields remain validator back-edges.
 struct Heritage<'a> {
-    local: &'a BTreeMap<String, InterfaceFields>,
-    imported: &'a BTreeMap<MangledName, InterfaceFields>,
+    local: &'a BTreeMap<String, InterfaceBody>,
+    imported: &'a BTreeMap<MangledName, InterfaceBody>,
     aliases: &'a AliasBodies,
     package: &'a str,
     limits: &'a TypeLimits,
 }
 
 impl Heritage<'_> {
+    fn contract(
+        &self,
+        owner: &crate::Package,
+        mangled: &MangledName,
+        name: &str,
+    ) -> Option<&InterfaceBody> {
+        self.imported.get(mangled).or_else(|| {
+            (owner.as_str() == self.package)
+                .then(|| self.local.get(name))
+                .flatten()
+        })
+    }
+
     /// `None` while a base is not flattened yet, and for a base that never is:
     /// an alias without a body, or a type an interface can't extend.
-    fn inherited_fields(
+    fn flattened(
         &self,
         iface: &crate::TypedInterfaceDecl,
-    ) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+    ) -> Result<Option<Inherited>, TypeTooLarge> {
         let mut fields = BTreeMap::new();
+        let mut is_plain_data = true;
         let mut budget = self.limits.budget();
         for base in &iface.extends {
-            let Some(inherited) = self.base_fields(base, &mut budget, 1)? else {
+            let Some(inherited) = self.base(base, &mut budget, 1)? else {
                 return Ok(None);
             };
-            fields.extend(inherited);
+            fields.extend(inherited.fields);
+            is_plain_data &= inherited.is_plain_data;
         }
         // Keep method markers until all overrides have been applied. A derived
         // property can replace an inherited method (and vice versa).
@@ -288,7 +361,10 @@ impl Heritage<'_> {
             let (name, field) = match member {
                 // A signature is no field of the shape.
                 TypedInterfaceMember::CallSignature { .. }
-                | TypedInterfaceMember::ConstructSignature { .. } => continue,
+                | TypedInterfaceMember::ConstructSignature { .. } => {
+                    is_plain_data = false;
+                    continue;
+                }
                 TypedInterfaceMember::Method { name, .. } => (name, inherited_method()),
                 TypedInterfaceMember::Property {
                     name,
@@ -313,30 +389,45 @@ impl Heritage<'_> {
             index: None,
             more_indexes: Vec::new(),
         })?;
-        Ok(Some(fields))
+        Ok(Some(Inherited {
+            fields,
+            is_plain_data,
+        }))
     }
 
     /// References to interfaces use cached contracts, so recursion here follows
     /// alias bodies and intersections, never the inheritance graph.
-    fn base_fields(
+    fn base(
         &self,
         ty: &Type,
         budget: &mut crate::type_size::TypeBudget<'_>,
         depth: u32,
-    ) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+    ) -> Result<Option<Inherited>, TypeTooLarge> {
         budget.charge_copy(ty, depth)?;
         match ty.peel() {
             // Call signatures have no data fields for structural validation.
-            Type::Function { .. } => Ok(Some(BTreeMap::new())),
-            Type::Object { fields, .. } => Ok(Some(fields.clone())),
-            Type::ClassRef { .. } | Type::Array(_) | Type::Tuple(_) | Type::Uint8Array => Ok(Some(
-                BTreeMap::from([(BUILT_IN_OR_CLASS_BASE.to_owned(), inherited_method())]),
-            )),
+            Type::Function { .. } => Ok(Some(Inherited {
+                fields: BTreeMap::new(),
+                is_plain_data: false,
+            })),
+            Type::Object { fields, .. } => Ok(Some(Inherited {
+                fields: fields.clone(),
+                is_plain_data: true,
+            })),
+            Type::ClassRef { .. } | Type::Array(_) | Type::Tuple(_) | Type::Uint8Array => {
+                Ok(Some(Inherited {
+                    fields: BTreeMap::from([(
+                        BUILT_IN_OR_CLASS_BASE.to_owned(),
+                        inherited_method(),
+                    )]),
+                    is_plain_data: false,
+                }))
+            }
             Type::AliasRef { .. } => {
                 let Some(body) = self.aliases.resolve(ty, self.limits)? else {
                     return Ok(None);
                 };
-                self.base_fields(&body, budget, depth + 1)
+                self.base(&body, budget, depth + 1)
             }
             Type::InterfaceRef {
                 package: owner,
@@ -344,33 +435,30 @@ impl Heritage<'_> {
                 name,
                 args,
             } => {
-                let contract = self.imported.get(mangled).or_else(|| {
-                    (owner.as_str() == self.package)
-                        .then(|| self.local.get(name))
-                        .flatten()
-                });
-                let Some((generics, fields)) = contract else {
+                let Some(contract) = self.contract(owner, mangled, name) else {
                     return Ok(None);
                 };
-                let body = TypeParamSubstitution::instantiation(generics, args).apply(
-                    &Type::Object {
-                        fields: fields.clone(),
-                        index: None,
-                        more_indexes: Vec::new(),
-                    },
-                    self.limits,
-                )?;
-                self.base_fields(&body, budget, depth + 1)
+                let body = contract.instantiated(args, self.limits)?;
+                let inherited = self.base(&body, budget, depth + 1)?;
+                Ok(inherited.map(|inherited| Inherited {
+                    is_plain_data: contract.is_plain_data,
+                    ..inherited
+                }))
             }
             Type::Intersection(bases) => {
                 let mut fields = BTreeMap::new();
+                let mut is_plain_data = true;
                 for base in bases {
-                    let Some(other) = self.base_fields(base, budget, depth + 1)? else {
+                    let Some(other) = self.base(base, budget, depth + 1)? else {
                         return Ok(None);
                     };
-                    intersect_fields(&mut fields, other, budget, depth + 1)?;
+                    intersect_fields(&mut fields, other.fields, budget, depth + 1)?;
+                    is_plain_data &= other.is_plain_data;
                 }
-                Ok(Some(fields))
+                Ok(Some(Inherited {
+                    fields,
+                    is_plain_data,
+                }))
             }
             _ => Ok(None),
         }
@@ -1196,6 +1284,56 @@ mod inheritance_tests {
         assert_eq!(fields["value"].ty, Type::Number);
         assert_eq!(fields["inherited"].ty, Type::Boolean);
         assert!(fields["inherited"].optional && fields["inherited"].readonly);
+    }
+
+    /// No schema may be built from a declaration that says less than a value
+    /// must be: one of two interfaces of a name, one whose class base the
+    /// front end left out, and one that inherits from such an interface.
+    #[test]
+    fn an_incomplete_declaration_is_no_plain_data() {
+        let interface =
+            |name: &str, bases| TypedTypeDecl::Interface(declaration(name, bases, Type::Number));
+        let mut partial = declaration("Partial", vec![], Type::Number);
+        partial.property_names.insert("inherited".into());
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types = vec![
+            interface("Whole", vec![]),
+            interface("Twice", vec![]),
+            interface("Twice", vec![]),
+            TypedTypeDecl::Interface(partial),
+            interface("Derived", vec![reference("Partial", vec![Type::Number])]),
+        ];
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let body = |name| {
+            bodies.plain_data_body(&reference(name, vec![Type::Number]), &TypeLimits::default())
+        };
+        assert!(body("Whole").is_some());
+        for name in ["Twice", "Partial", "Derived", "Unknown"] {
+            assert_eq!(body(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_expanded_interface_keeps_its_index_signature() {
+        let mut counts = declaration("Counts", vec![], Type::Number);
+        counts.index = Some(crate::IndexSignature {
+            string_keyof_includes_number: true,
+            key: Box::new(Type::String),
+            value: Box::new(Type::TypeVar("T".into())),
+            readonly: false,
+        });
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types = vec![TypedTypeDecl::Interface(counts)];
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { index, .. } = bodies
+            .expand_one(&reference("Counts", vec![Type::Number]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(*index.expect("the index signature").value, Type::Number);
     }
 
     #[test]

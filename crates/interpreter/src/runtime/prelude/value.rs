@@ -425,6 +425,26 @@ pub(super) async fn to_number(
     number(primitive(caller, value).await?)
 }
 
+/// What `Number(value)` gives: [`to_number`], except that a bigint converts,
+/// to the nearest `number`, instead of being refused, and that reading a
+/// string is charged for.
+pub(super) async fn number_call(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<f64> {
+    let converted = primitive(caller, value).await?;
+    match &converted {
+        Primitive::BigInt(value) => return Ok(value.to_f64().unwrap_or(f64::INFINITY)),
+        Primitive::String(units) => crate::runtime::fuel::charge(
+            &mut *caller,
+            crate::runtime::fuel::SCAN,
+            units.len() as u64,
+        )?,
+        _ => {}
+    }
+    number(converted)
+}
+
 pub(super) fn truthy(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
     Ok(match read_primitive(caller, value)? {
         Some(Primitive::Null | Primitive::Undefined) => false,

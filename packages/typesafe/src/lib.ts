@@ -321,8 +321,9 @@ export function decodeBatchResult(result: unknown, questions: Map<string, Questi
     try {
         const wire = result as { model: string; answers: unknown; usage: Usage };
         const answers = new Map<string, Answer>();
-        requireObject(wire.answers);
-        for (const [id, value] of Object.entries(wire.answers)) answers.set(id, decodeAnswer(value));
+        const wireAnswers = wire.answers;
+        requireObject(wireAnswers);
+        for (const [id, value] of Object.entries(wireAnswers)) answers.set(id, decodeAnswer(value));
         const response: BatchResponse = { model: wire.model, answers: answers, usage: wire.usage };
         if (response.model.trim().length === 0 || response.answers.size !== questions.size) throw invalidResponse();
         requireCount(response.usage.input_tokens);
@@ -392,9 +393,10 @@ function decodeAnswer(value: unknown): Answer {
     }
     if (tag.type !== "score") throw invalidResponse();
     const wire = value as { type: string; score: number; probabilities: unknown; legend: unknown; confidence: number };
-    requireObject(wire.legend);
+    const wireLegend = wire.legend;
+    requireObject(wireLegend);
     const legend = new Map<string, unknown>();
-    for (const [key, description] of Object.entries(wire.legend)) legend.set(key, description);
+    for (const [key, description] of Object.entries(wireLegend)) legend.set(key, description);
     return { type: "score", score: wire.score, probabilities: decodeProbabilities(wire.probabilities), legend: legend, confidence: wire.confidence };
 }
 
@@ -405,7 +407,7 @@ function decodeProbabilities(value: unknown): Map<string, number> {
     return probabilities;
 }
 
-function requireObject(value: unknown): void {
+function requireObject(value: unknown): asserts value is object {
     if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalidResponse();
 }
 

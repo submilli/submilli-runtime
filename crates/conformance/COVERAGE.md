@@ -26,7 +26,7 @@ line, a name it declares, or the type `tsc` printed. It is approximate, and
 `COVERAGE_SAMPLE=<feature>` prints what it counted. It shows a feature that
 pruning nearly removed.
 
-Upstream: 5055 TypeScript tests. Suite: 995 TypeScript cases, 715 test262 cases.
+Upstream: 5055 TypeScript tests. Suite: 995 TypeScript cases, 716 test262 cases.
 
 ## Types
 
@@ -201,7 +201,7 @@ Upstream: 5055 TypeScript tests. Suite: 995 TypeScript cases, 715 test262 cases.
 | `Uint8Array` | §1.2 | done | — | — | — | — | — | — | 49 | 280 |  |
 | `TextEncoder` / `TextDecoder` | §1.2 | n/a | — | — | — | — | — | — | — | — | WHATWG Encoding, not ECMAScript: test262 has no tests for it |
 | `Boolean` | §1.6 | done | — | — | — | — | — | — | 6 | 34 |  |
-| `Number` and numeric globals | §1.6 | done | — | — | — | — | — | — | 51 | 314 |  |
+| `Number` and numeric globals | §1.6 | done | — | — | — | — | — | — | 53 | 317 |  |
 | URI functions | §1.6 | done | — | — | — | — | — | — | 129 | 219 |  |
 | `Object` statics | §1.6 | done | — | — | — | — | — | — | 51 | 173 |  |
 | `JSON` | §1.6 | done | — | — | — | — | — | — | 26 | 60 |  |

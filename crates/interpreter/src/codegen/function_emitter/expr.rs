@@ -257,7 +257,7 @@ fn emit_expr_value(
             if args.is_empty() {
                 emit_discarded_call_arguments(emitter, ctx, expr.span)?;
             }
-            emit_symbol_call(emitter, ctx, mangled, args, &expr.ty)?;
+            emit_symbol_call(emitter, ctx, mangled, args, &expr.ty, expr.span)?;
         }
         TypedExprKind::SuperCtorCall { parent, args } => {
             // Direct call of the parent's constructor *init* fn on the current
@@ -418,15 +418,7 @@ fn emit_expr_value(
             if args.is_empty() {
                 emit_discarded_call_arguments(emitter, ctx, expr.span)?;
             }
-            emit_generic_call(
-                emitter,
-                ctx,
-                &expr.ty,
-                mangled,
-                type_args,
-                args,
-                return_cast,
-            )?;
+            emit_generic_call(emitter, ctx, expr, mangled, type_args, args, return_cast)?;
         }
         TypedExprKind::IntrinsicCall { kind, args } => {
             let source_ty = ctx
@@ -1158,6 +1150,7 @@ fn emit_symbol_call(
     mangled: &crate::MangledName,
     args: &[ExprId],
     result_ty: &Type,
+    span: crate::Span,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     // Static dispatch — the typechecker already resolved this to
     // a known top-level symbol (`mangled`), so it must be in the
@@ -1168,9 +1161,9 @@ fn emit_symbol_call(
     //
     // note: variadic callees see one synthesized
     // `ArrayLiteral` in the rest slot — the typechecker
-    // pre-packs the trailing args — so `args.len()` always
-    // matches `target.params.len()` and no codegen branching
-    // is needed.
+    // pre-packs the trailing args. The arguments of an overloaded
+    // function follow the selected overload, and
+    // `emit_fitted_arguments` fits them to the implementation.
     let target = ctx.symbols.top_level_fn(mangled).ok_or_else(|| {
         crate::codegen::internal_failure(format!(
             "Call references unknown top-level fn `{}`",
@@ -1197,15 +1190,21 @@ fn emit_symbol_call(
         crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty, &[])?;
         emitter.instruction(Instruction::Call(target.wasm_idx));
     } else {
-        emit_direct_call(
-            emitter,
-            ctx,
-            target.is_host,
-            target.wasm_idx,
-            &target.params,
-            &target.ret,
-            args,
-        )?;
+        let lowered = args.iter().copied();
+        if let Some(fitted) = fit_to_implementation(ctx, mangled, target, lowered, span)? {
+            emit_fitted_arguments(emitter, ctx, target, &fitted)?;
+            emitter.instruction(Instruction::Call(target.wasm_idx));
+        } else {
+            emit_direct_call(
+                emitter,
+                ctx,
+                target.is_host,
+                target.wasm_idx,
+                &target.params,
+                &target.ret,
+                args,
+            )?;
+        }
         // A declaration may type the result by a bare reference to one of its
         // aliases, which returns in the reference's slot, where the call's own
         // type is the alias body. An overloaded function may also return a
@@ -1862,12 +1861,13 @@ fn emit_conditional_operand(
 fn emit_generic_call(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    result_ty: &Type,
+    call: &crate::TypedExpr,
     mangled: &crate::MangledName,
     type_args: &[Type],
     args: &[crate::GenericArgument],
     return_cast: &Option<Type>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let result_ty = &call.ty;
     // Direct call to a user-declared top-level generic
     // function. Args whose unsubstituted slot is a bare
     // `Type::TypeVar` (`is_generic == true`) box at the
@@ -1881,38 +1881,16 @@ fn emit_generic_call(
     // trailing args pre-packed by the typechecker into a
     // synthesized `ArrayLiteral` filling the rest slot,
     // marked `is_generic: false` (the array's outer type is
-    // concrete). No call-site branching is needed here.
-    let (wasm_idx, target_params, target_return) = match ctx.symbols.top_level_fn(mangled) {
-        Some(target) => (target.wasm_idx, target.params.clone(), target.ret.clone()),
-        None => {
-            return Err(crate::codegen::internal_failure(
-                "generic call target is not registered",
-            ));
-        }
-    };
-    for (i, arg) in args.iter().enumerate() {
-        emit_expr(emitter, ctx, arg.expr)?;
-        if arg.is_generic {
-            let arg_ty = ctx
-                .ta
-                .try_expr(arg.expr)
-                .map_err(crate::codegen::arena_failure)?
-                .ty
-                .clone();
-            crate::codegen::function_emitter::cast::emit_box(emitter, ctx, &arg_ty)?;
-        } else if let Some(param_ty) = target_params.get(i) {
-            // A non-generic arg can still land in a wider erased slot
-            // (`count: number | null`, a `T | null` param): coerce a
-            // primitive into the ref-typed param exactly like the
-            // plain-call path. No-op when the Wasm types line up.
-            let arg_ty = ctx
-                .ta
-                .try_expr(arg.expr)
-                .map_err(crate::codegen::arena_failure)?
-                .ty
-                .clone();
-            cast::emit_coerce_to_slot(emitter, ctx, &arg_ty, param_ty)?;
-        }
+    // concrete).
+    let target = ctx
+        .symbols
+        .top_level_fn(mangled)
+        .ok_or_else(|| crate::codegen::internal_failure("generic call target is not registered"))?;
+    let lowered = args.iter().map(|arg| arg.expr);
+    if let Some(fitted) = fit_to_implementation(ctx, mangled, target, lowered, call.span)? {
+        emit_fitted_arguments(emitter, ctx, target, &fitted)?;
+    } else {
+        emit_generic_arguments(emitter, ctx, target, args)?;
     }
     if crate::codegen::field_guards::guarded_constructor(ctx, mangled, result_ty)? {
         crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty, &[])?;
@@ -1921,16 +1899,48 @@ fn emit_generic_call(
         crate::codegen::runtime_descriptors::require_direct_schema(ctx, mangled, type_args)?;
         crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
     }
-    emitter.instruction(Instruction::Call(wasm_idx));
-    if ctx.symbols.resultless_functions.contains(&wasm_idx) {
+    emitter.instruction(Instruction::Call(target.wasm_idx));
+    if ctx.symbols.resultless_functions.contains(&target.wasm_idx) {
         emit_undefined(emitter, ctx)?;
     }
     if let Some(ty) = return_cast {
         cast::emit_cast_to(emitter, ctx, ty)?;
     } else {
-        cast::emit_coerce_to_slot(emitter, ctx, &target_return, result_ty)?;
+        cast::emit_coerce_to_slot(emitter, ctx, &target.ret, result_ty)?;
     }
 
+    Ok(())
+}
+
+/// Emits the arguments of a generic call, one per parameter of `target`.
+fn emit_generic_arguments(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    target: &crate::codegen::symbol_table::TopLevelFn,
+    args: &[crate::GenericArgument],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if args.len() != target.params.len() {
+        return Err(crate::codegen::internal_failure(
+            "generic call argument count mismatch",
+        ));
+    }
+    for (arg, param) in args.iter().zip(&target.params) {
+        emit_expr(emitter, ctx, arg.expr)?;
+        let ty = &ctx
+            .ta
+            .try_expr(arg.expr)
+            .map_err(crate::codegen::arena_failure)?
+            .ty;
+        if arg.is_generic {
+            cast::emit_box(emitter, ctx, ty)?;
+        } else {
+            // A non-generic arg can still land in a wider erased slot
+            // (`count: number | null`, a `T | null` param): coerce a
+            // primitive into the ref-typed param exactly like the
+            // plain-call path. No-op when the Wasm types line up.
+            cast::emit_coerce_to_slot(emitter, ctx, ty, param)?;
+        }
+    }
     Ok(())
 }
 
@@ -6488,6 +6498,147 @@ fn emit_field_lookup_checked(
     Ok(())
 }
 
+/// The arguments of a call by name of an overloaded function whose selected
+/// overload doesn't line up with the implementation's parameters.
+struct FittedArguments {
+    /// The arguments the call wrote, in source order.
+    args: Vec<ExprId>,
+    /// The implementation's rest parameter, which collects the arguments from
+    /// its position on.
+    rest: Option<usize>,
+}
+
+/// What of `args`, the arguments the front end lowered for the selected
+/// overload, goes to the implementation `target`. `None` when it has no
+/// overloads, or they already line up one to one with its parameters. An overload may have fewer or more parameters than the
+/// implementation, and only one of the two may have a rest parameter.
+fn fit_to_implementation(
+    ctx: &CodegenCtx,
+    mangled: &crate::MangledName,
+    target: &crate::codegen::symbol_table::TopLevelFn,
+    args: impl ExactSizeIterator<Item = ExprId>,
+    span: crate::Span,
+) -> Result<Option<FittedArguments>, crate::compiler_error::CompilerFailure> {
+    if !ctx.symbols.overloaded_functions.contains(mangled) {
+        return Ok(None);
+    }
+    let params = ctx
+        .symbols
+        .function_argument_metadata
+        .get(mangled)
+        .map(|metadata| crate::codegen::call_arguments::parse_metadata(metadata))
+        .transpose()?
+        .unwrap_or_default();
+    let rest = params.iter().position(|param| param.rest);
+    let packed = ctx.ta.is_rest_packed_call(span);
+    if args.len() == target.params.len() && packed == rest.is_some() {
+        return Ok(None);
+    }
+    let mismatch = || {
+        crate::codegen::internal_failure(format!(
+            "the arguments of a call don't fit the parameters of `{}`",
+            mangled.as_str()
+        ))
+    };
+    let mut args: Vec<_> = args.collect();
+    if packed {
+        // The front end packed the arguments of the overload's rest parameter,
+        // which isn't where the implementation has its own.
+        let tail = args.pop().ok_or_else(mismatch)?;
+        args.extend(packed_arguments(ctx, tail)?.ok_or_else(mismatch)?);
+    }
+    if rest.is_some() {
+        // An `undefined` in place of an argument the call leaves out is not
+        // one the rest parameter collects.
+        if let Some(authored) = ctx.ta.authored_call_arguments(span) {
+            args.truncate(argument_count(ctx, authored)?.ok_or_else(mismatch)?);
+        }
+    }
+    let fixed = rest.unwrap_or(target.params.len());
+    let omittable = |index: usize| {
+        params
+            .get(index)
+            .is_some_and(|param| param.default.is_some() || param.accepts_undefined)
+    };
+    if !(args.len()..fixed).all(omittable) {
+        return Err(mismatch());
+    }
+    Ok(Some(FittedArguments { args, rest }))
+}
+
+/// The arguments the front end packed into the array `tail`, or `None` when a
+/// spread is among them.
+fn packed_arguments(
+    ctx: &CodegenCtx,
+    tail: ExprId,
+) -> Result<Option<Vec<ExprId>>, crate::compiler_error::CompilerFailure> {
+    let tail = ctx
+        .ta
+        .try_expr(tail)
+        .map_err(crate::codegen::arena_failure)?;
+    let TypedExprKind::ArrayLiteral { elements, .. } = &tail.kind else {
+        return Ok(None);
+    };
+    Ok(elements
+        .iter()
+        .map(|element| match element {
+            crate::TypedArrayElement::Value(element) => Some(*element),
+            crate::TypedArrayElement::Spread(_) => None,
+        })
+        .collect())
+}
+
+/// How many arguments `authored` passes, or `None` when a spread of unknown
+/// length is among them.
+fn argument_count(
+    ctx: &CodegenCtx,
+    authored: &[crate::TypedArrayElement],
+) -> Result<Option<usize>, crate::compiler_error::CompilerFailure> {
+    let mut count = 0usize;
+    for element in authored {
+        count += match element {
+            crate::TypedArrayElement::Value(_) => 1,
+            crate::TypedArrayElement::Spread(source) => {
+                let source = ctx
+                    .ta
+                    .try_expr(*source)
+                    .map_err(crate::codegen::arena_failure)?;
+                match source.ty.peel() {
+                    Type::Tuple(tuple) if tuple.optional == 0 && !tuple.is_variadic() => {
+                        tuple.elements.len()
+                    }
+                    _ => return Ok(None),
+                }
+            }
+        };
+    }
+    Ok(Some(count))
+}
+
+/// Emits `fitted` into the slots of `target`: an argument the call leaves out
+/// is `undefined`, and one the implementation doesn't declare is evaluated and
+/// ignored.
+fn emit_fitted_arguments(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    target: &crate::codegen::symbol_table::TopLevelFn,
+    fitted: &FittedArguments,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let locals = emit_args_into_locals(emitter, ctx, &fitted.args)?;
+    for (index, param) in target.params.iter().enumerate() {
+        if fitted.rest == Some(index) {
+            emit_packed_rest(emitter, ctx, locals.get(index..).unwrap_or_default())?;
+        } else if let Some((local, ty)) = locals.get(index) {
+            emitter.instruction(Instruction::LocalGet(*local));
+            cast::emit_coerce_to_slot(emitter, ctx, ty, param)?;
+        } else {
+            emit_undefined(emitter, ctx)?;
+            cast::emit_coerce_to_slot(emitter, ctx, &Type::Undefined, param)?;
+        }
+    }
+    Ok(())
+}
+
 /// Emit a direct call to an imported function. Host imports get the
 /// raw-string round-trip applied around the call (extract `(ref
 /// $rawString)` on `Type::String` args, wrap on a `Type::String`
@@ -8130,21 +8281,7 @@ fn emit_args_packing_rest_slot(
             "call ABI argument count mismatch",
         ));
     }
-    let locals: Vec<_> = args
-        .iter()
-        .map(|&arg| {
-            emit_expr(emitter, ctx, arg)?;
-            let ty = ctx
-                .ta
-                .try_expr(arg)
-                .map_err(crate::codegen::arena_failure)?
-                .ty
-                .clone();
-            let local = emitter.add_anonymous_local(ctx.symbols.value_type(&ty)?)?;
-            emitter.instruction(Instruction::LocalSet(local));
-            Ok::<_, crate::compiler_error::CompilerFailure>((local, ty))
-        })
-        .collect::<Result<_, _>>()?;
+    let locals = emit_args_into_locals(emitter, ctx, args)?;
     for (i, ((local, ty), &slot)) in locals.iter().zip(fixed_slots).enumerate() {
         emitter.instruction(Instruction::LocalGet(*local));
         crate::codegen::argument_defaults::emit_argument(
@@ -8156,6 +8293,37 @@ fn emit_args_packing_rest_slot(
             defaults.get(i).and_then(Option::as_ref),
         )?;
     }
+    emit_packed_rest(emitter, ctx, &locals[fixed_slots.len()..])
+}
+
+/// Evaluates `args` left to right, each into a local of its own type.
+fn emit_args_into_locals(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: &[ExprId],
+) -> Result<Vec<(u32, Type)>, crate::compiler_error::CompilerFailure> {
+    args.iter()
+        .map(|&arg| {
+            emit_expr(emitter, ctx, arg)?;
+            let ty = ctx
+                .ta
+                .try_expr(arg)
+                .map_err(crate::codegen::arena_failure)?
+                .ty
+                .clone();
+            let local = emitter.add_anonymous_local(ctx.symbols.value_type(&ty)?)?;
+            emitter.instruction(Instruction::LocalSet(local));
+            Ok((local, ty))
+        })
+        .collect()
+}
+
+/// Packs the evaluated arguments of a rest parameter into its `$Array`.
+fn emit_packed_rest(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    tail: &[(u32, Type)],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let array_idx = ctx.symbols.array_type_idx().ok_or_else(|| {
         crate::codegen::internal_failure("Type::Array requires intrinsic types declared")
     })?;
@@ -8166,7 +8334,6 @@ fn emit_args_packing_rest_slot(
         .symbols
         .prelude_global_idx("array_vtable")
         .ok_or_else(|| crate::codegen::internal_failure("array_vtable imported from prelude"))?;
-    let tail = &locals[fixed_slots.len()..];
     emitter.instruction(Instruction::GlobalGet(array_vtable_global));
     for (local, ty) in tail {
         emitter.instruction(Instruction::LocalGet(*local));

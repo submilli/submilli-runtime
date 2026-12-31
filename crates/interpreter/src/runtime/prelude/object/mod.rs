@@ -1982,16 +1982,14 @@ pub fn declare(defs: &mut PackageDeclaration) {
         "values",
         ctor_key("values"),
         vec![obj()],
-        Type::Array(Box::new(Type::Unknown)),
+        listed_value(Type::Unknown),
     );
     declare_method(
         defs,
         "entries",
         ctor_key("entries"),
         vec![obj()],
-        Type::Array(Box::new(Type::Tuple(
-            vec![Type::String, Type::Unknown].into(),
-        ))),
+        listed_entry(Type::Unknown),
     );
     declare_method(
         defs,
@@ -2034,6 +2032,43 @@ pub fn declare(defs: &mut PackageDeclaration) {
         ],
         Type::Boolean,
     );
+}
+
+/// `{ [s: string]: T } | ArrayLike<T>`, what TypeScript's `Object.values` and
+/// `Object.entries` infer their values' type from. The signature is `readonly`
+/// here: they only read, so an object held at several value types passes too.
+fn enumerable_of(value: Type) -> Type {
+    let record = Type::Object {
+        fields: std::collections::BTreeMap::new(),
+        index: Some(crate::IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(Type::String),
+            value: Box::new(value.clone()),
+            readonly: true,
+        }),
+        more_indexes: Vec::new(),
+    };
+    let array_like = crate::runtime::prelude::array::array_like_of(value);
+    Type::union(vec![record, array_like])
+}
+
+/// The overload of `Object.values` and `Object.entries` for an argument whose
+/// values have no common type, returning `ret`.
+fn any_enumeration(ret: Type) -> crate::MethodOverload {
+    crate::MethodOverload {
+        generics: Default::default(),
+        params: vec![Param::new("obj", Type::empty_object())],
+        ret,
+        predicate: None,
+    }
+}
+
+fn listed_value(value: Type) -> Type {
+    Type::Array(Box::new(value))
+}
+
+fn listed_entry(value: Type) -> Type {
+    Type::Array(Box::new(Type::tuple(vec![Type::String, value])))
 }
 
 fn assign_params() -> Vec<Param> {
@@ -2201,11 +2236,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "values".to_string(),
-                        MethodSig { overloads: Vec::new(),
+                        MethodSig { overloads: vec![any_enumeration(listed_value(Type::Unknown))],
                             optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new("obj", Type::Unknown)],
-                            ret: Type::Array(Box::new(Type::Unknown)),
+                            generics: crate::GenericParameters::unconstrained(vec!["T".into()]),
+                            params: vec![Param::new("obj", enumerable_of(Type::TypeVar("T".into())))],
+                            ret: listed_value(Type::TypeVar("T".into())),
                             predicate: None,
                             doc: doc(
                                 "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string, an array or a `Uint8Array` lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
@@ -2218,14 +2253,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "entries".to_string(),
-                        MethodSig { overloads: Vec::new(),
+                        MethodSig { overloads: vec![any_enumeration(listed_entry(Type::Unknown))],
                             optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new("obj", Type::Unknown)],
-                            ret: Type::Array(Box::new(Type::Tuple(vec![
-                                Type::String,
-                                Type::Unknown,
-                            ].into()))),
+                            generics: crate::GenericParameters::unconstrained(vec!["T".into()]),
+                            params: vec![Param::new("obj", enumerable_of(Type::TypeVar("T".into())))],
+                            ret: listed_entry(Type::TypeVar("T".into())),
                             predicate: None,
                             doc: doc(
                                 "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string, an array or a `Uint8Array` lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",

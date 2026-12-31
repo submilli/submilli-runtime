@@ -42,6 +42,12 @@ pub(crate) fn metadata(params: impl IntoIterator<Item = CallParam>) -> Option<St
     Some(serde_json::to_string(&params).expect("call defaults have JSON-compatible shapes"))
 }
 
+/// The parameters `metadata` was built from.
+pub(crate) fn parse_metadata(metadata: &str) -> Result<Vec<CallParam>, CompilerFailure> {
+    serde_json::from_str(metadata)
+        .map_err(|error| internal_failure(format!("call argument metadata: {error}")))
+}
+
 pub(crate) fn typed_metadata(
     params: &[TypedParam],
     authored_types: Option<&[Type]>,

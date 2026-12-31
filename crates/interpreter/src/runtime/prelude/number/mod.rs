@@ -12,9 +12,9 @@ use wasmtime::{
 
 use crate::runtime::StoreData;
 use crate::runtime::host::{
-    intrinsic_string_type, read_string_arg, register_host_fn, write_submilli_string_struct,
+    intrinsic_string_type, read_string_arg, register_host_fn, register_host_fn_async,
+    write_submilli_string_struct,
 };
-use crate::runtime::intrinsic_types::intrinsic_types;
 use crate::runtime::number::{
     format_number_js, parse_float_js, parse_int_with_radix, to_exponential_js, to_fixed_js,
     to_precision_js, to_string_radix_js,
@@ -44,78 +44,12 @@ const NUMBER_CONSTANTS: [(&str, f64); 8] = [
 /// prelude name (not the `NumberConstructor#` prefix the statics use).
 const GLOBAL_CONSTANTS: [(&str, f64); 2] = [("NaN", f64::NAN), ("Infinity", f64::INFINITY)];
 
-/// `Number(value)`: a boxed `number` is returned as it is; a `$string` parses
-/// with JS `Number(...)` semantics; a `$bigint` converts to f64 (∞ on
-/// overflow); a boxed boolean is 1 or 0; `undefined` is `NaN`. A string may be
-/// a `$string` subtype, such as a key `Object.keys` returns. Anything else mirrors the Wasm wrapper's
-/// failed cast as a catchable error.
-fn number_ctor_call(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<f64> {
-    if super::undefined::is_undefined(caller, value)? {
-        return Ok(f64::NAN);
-    }
-    let Val::AnyRef(Some(any)) = value else {
-        return Err(crate::runtime::host::type_error(
-            "Number(value): value is null",
-        ));
-    };
-    let intr = intrinsic_types(&mut *caller)?;
-    let Some(st) = any.as_struct(&mut *caller)? else {
-        return Err(crate::runtime::host::type_error(
-            "Number(value): not a struct value",
-        ));
-    };
-    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.boxed_number) {
-        let Val::F64(bits) = st.field(&mut *caller, 1)? else {
-            return Err(crate::runtime::host::fatal_host_error(
-                "Number(value): boxed number payload is not an f64",
-            ));
-        };
-        return Ok(f64::from_bits(bits));
-    }
-    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.boxed_boolean) {
-        let Val::I32(value) = st.field(&mut *caller, 1)? else {
-            return Err(crate::runtime::host::fatal_host_error(
-                "Number(value): boxed boolean payload is not an i32",
-            ));
-        };
-        return Ok(f64::from(value != 0));
-    }
-    if st.matches_ty(&*caller, &intr.string)? {
-        let s = read_string_arg(caller, value, "Number(string)")?;
-        return Ok(crate::runtime::number::string_to_number_js(&s));
-    }
-    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.bigint) {
-        use num_traits::ToPrimitive;
-        let (sign, limbs) = crate::runtime::prelude::bigint::ops::read_bigint_struct(
-            caller,
-            value,
-            "Number(bigint)",
-        )?;
-        return Ok(
-            crate::runtime::prelude::bigint::ops::limbs_to_bigint(sign, &limbs)?
-                .to_f64()
-                .unwrap_or(f64::INFINITY),
-        );
-    }
-    Err(crate::runtime::host::type_error(
-        "Number(value): expected a number, boolean, string, bigint, or undefined",
-    ))
-}
-
-/// `Number(value)`'s parameter. `null` and objects stay out: their
-/// JavaScript conversions surprise (`Number(null)` and `Number([])` are 0).
-/// An omitted argument is 0 and an explicit `undefined` is `NaN`, as in
-/// JavaScript.
+/// `Number(value)`'s parameter. An omitted argument is 0 and an explicit
+/// `undefined` is `NaN`, as in JavaScript.
 fn call_value() -> Param {
     Param::with_default(
         "value",
-        Type::Union(vec![
-            Type::Number,
-            Type::Boolean,
-            Type::String,
-            Type::BigInt,
-            Type::Undefined,
-        ]),
+        Type::Unknown,
         crate::DefaultValue::OmittedNumber {
             omitted: 0.0,
             undefined: f64::NAN,
@@ -229,24 +163,25 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     )?;
 
     // `Number(value)` — the conversion call-signature (`Dispatch::Static`, only
-    // the boxed value arrives); see `number_ctor_call`. An omitted argument
-    // arrives as `0` (see `call_value`).
-    // Undefined-containing unions use the nullable erased object ABI.
+    // the boxed value arrives). An omitted argument arrives as `0` (see
+    // `call_value`).
     let obj_param = ValType::Ref(RefType::new(
         true,
         HeapType::ConcreteStruct(
             crate::runtime::intrinsic_types::build_intrinsic_types(&engine)?.object,
         ),
     ));
-    register_host_fn(
+    register_host_fn_async(
         linker,
         MODULE_NAME,
         crate::mangle::call_signature(&crate::mangle::prelude("NumberConstructor")),
         FuncType::new(&engine, [obj_param], [ValType::F64]),
         |caller, params, results| {
-            *abi_result(results, 0)? =
-                Val::F64(number_ctor_call(caller, abi_arg(params, 0)?)?.to_bits());
-            Ok(())
+            Box::pin(async move {
+                let number = super::value::number_call(caller, abi_arg(params, 0)?).await?;
+                *abi_result(results, 0)? = Val::F64(number.to_bits());
+                Ok(())
+            })
         },
     )?;
 
@@ -829,7 +764,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Number,
                             predicate: None,
                             doc: doc(
-                                "/**\n * Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`.\n * - A number is returned as it is; called with no argument, the result is 0.\n * - A boolean becomes 1 for true or 0 for false.\n * - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN.\n * - BigInt input is converted lossily to the nearest representable f64.\n */",
+                                "/**\n * Convert any value to a `number`, as JavaScript does.\n * - A number is returned as it is; called with no argument, the result is 0.\n * - A boolean becomes 1 for true or 0 for false; null becomes 0 and undefined becomes NaN.\n * - String input is parsed (empty / whitespace → 0, malformed → NaN).\n * - BigInt input is converted lossily to the nearest representable f64.\n * - An object is converted by its `valueOf`, then its `toString`: `Number([5])` is 5 and `Number({})` is NaN.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,
@@ -854,7 +789,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             kind: ValueKind::Const {
                 ty: Type::prelude_interface("NumberConstructor".to_string(), Vec::new()),
                 doc: doc(
-                    "/** The `Number` constructor — call `Number(x)` to convert a `number`, `string` or `bigint` to a number. */",
+                    "/** The `Number` constructor — call `Number(x)` to convert a value to a number. */",
                 ),
             },
             type_only: false,

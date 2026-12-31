@@ -73,9 +73,11 @@ fn descriptor_requires_every_companion_registration() {
     let ta = TypedAst::new();
     let mut symbols = super::tests::mock_symbols_with_intrinsics();
     let mut strings = super::StringPool::default();
+    let bodies =
+        super::recursive_validators::ValidatorBodies::collect(&ta, []).expect("validator bodies");
     let interned = |symbols: &mut SymbolTable| {
         let mut strings = super::StringPool::default();
-        super::runtime_descriptors::prepare_descriptor_data(&mut strings, &ta, symbols);
+        super::runtime_descriptors::prepare_descriptor_data(&mut strings, &ta, &bodies, symbols);
         strings
     };
     for step in 0..6 {

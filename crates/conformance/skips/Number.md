@@ -2,8 +2,8 @@
 
 Sources: `test/built-ins/Number/**` (340 files), `test/built-ins/parseInt/**`
 (55), `test/built-ins/parseFloat/**` (54), `test/built-ins/isNaN/**` (15),
-`test/built-ins/isFinite/**` (15). 47 ported (43 passing, 2 `expect-fail`,
-2 `expect-error` pins), under `cases/Number/`, `cases/parseInt/`,
+`test/built-ins/isFinite/**` (15). 49 ported (47 passing, 1 `expect-fail`,
+1 `expect-error` pin), under `cases/Number/`, `cases/parseInt/`,
 `cases/parseFloat/`, `cases/isNaN/`, `cases/isFinite/`. Representative
 rejected originals under `rejected/Number/`, `rejected/parseInt/`,
 `rejected/parseFloat/`, `rejected/isNaN/`.
@@ -11,7 +11,7 @@ rejected originals under `rejected/Number/`, `rejected/parseInt/`,
 Blanket rules (SKIPS.md) cover, without further note: every per-member
 `prop-desc.js` / `length.js` / `name.js` / `not-a-constructor.js` /
 `is-a-constructor.js`, `proto-from-ctor-realm.js`, the
-`return-abrupt-*` / `toprimitive-*` / `toFixed-tonumber-throws-*` /
+other `return-abrupt-*` / `toprimitive-*` / `toFixed-tonumber-throws-*` /
 `numeric-literal-tostring-radix-poisoned.js` /
 `precision-cannot-be-coerced-*` coercion traps, the
 `this-type-not-number-or-number-object.js` receiver-coercion cases, the
@@ -32,7 +32,6 @@ constant-descriptor write tests (`MAX_VALUE`/`MIN_VALUE` `S15.7.3.x_A2-A4`,
 
 | Case | Divergence |
 |:--|:--|
-| `Number/S9.3_A3_T1` | `Number(true)` — `Number(x)` takes `number \| string \| bigint \| undefined`; ToNumber(boolean) does not exist (spec.md "Numeric globals"). |
 | `parseInt/S15.1.2.2_A1_T1` | `parseInt(true)` — the argument is typed `string`; no ToString coercion. |
 
 ## Rejected (design decisions)
@@ -42,7 +41,7 @@ constant-descriptor write tests (`MAX_VALUE`/`MIN_VALUE` `S15.7.3.x_A2-A4`,
 | `new Number(...)` receivers and `Number.prototype` receivers (`S15.7.2.1_A*`, `S15.7.4_A*`, `S15.7.5_A1_T*`, `S9.3_A5_T1`, `S9.1_A1_T1`, the `(new Number(x)).toString/toFixed/...` arms of `prototype/*` cases) | No primitive wrapper objects; `Number` is a call signature, not a constructor. Copied: `rejected/Number/S15.7.2.1_A1.js`. Ports of mixed cases keep only the plain-value arms. |
 | `prototype/valueOf/**` | No boxing. Copied: `rejected/Number/prototype/valueOf/S15.7.4.4_A1_T01.js`. |
 | `prototype/toLocaleString/**` | No locale/ICU. Copied: `rejected/Number/prototype/toLocaleString/prop-desc.js`. |
-| ToNumber/ToString coercion of non-number/non-string arguments (`S9.3_A2-A3`, `isInteger`/`isSafeInteger`/`isNaN`/`isFinite` `arg-is-not-number.js`, `isNaN`/`isFinite` `tonumber-operations.js`, `parseInt` `S15.1.2.2_A1_T2-T7` and radix coercion `S15.1.2.2_A3.1_T1-T7`, `parseFloat` `S15.1.2.3_A1_T*` and `15.1.2.3-2-1`-adjacent object cases) | Arguments are statically typed; the coercing calls are compile errors. Two are pinned as `expect-error` (above); representatives copied: `rejected/parseInt/S15.1.2.2_A3.1_T1.js`, `rejected/parseFloat/S15.1.2.3_A1_T1.js`, `rejected/isNaN/tonumber-operations.js`. |
+| ToNumber/ToString coercion of non-number/non-string arguments (`isInteger`/`isSafeInteger`/`isNaN`/`isFinite` `arg-is-not-number.js`, `isNaN`/`isFinite` `tonumber-operations.js`, `parseInt` `S15.1.2.2_A1_T2-T7` and radix coercion `S15.1.2.2_A3.1_T1-T7`, `parseFloat` `S15.1.2.3_A1_T*` and `15.1.2.3-2-1`-adjacent object cases) | Arguments are statically typed; the coercing calls are compile errors. One is pinned as `expect-error` (above); representatives copied: `rejected/parseInt/S15.1.2.2_A3.1_T1.js`, `rejected/parseFloat/S15.1.2.3_A1_T1.js`, `rejected/isNaN/tonumber-operations.js`. |
 | Constant property-descriptor tests (`MAX_SAFE_INTEGER.js`, `MIN_SAFE_INTEGER.js`, `EPSILON.js`/`NaN.js` `verifyProperty` arms) | No descriptors. The value assertions are ported (`cases/Number/NaN.ts`, `EPSILON.ts`); the descriptor-only constants are covered by the fixture `number_static_constants.subm`. Copied: `rejected/Number/MAX_SAFE_INTEGER.js`, `rejected/Number/prop-desc.js`. |
 
 ## Not ported (below the curation bar)
