@@ -28,7 +28,7 @@ export interface ActivityInput {
     /** When it happened, `YYYY-MM-DD` (`ActivityDate`); default none. */
     date?: string;
     /** Other fields by API name. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** A calendar event to create. */
@@ -48,7 +48,7 @@ export interface EventInput {
     /** Notes (`Description`). */
     description?: string;
     /** Other fields by API name. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** Options of `listActivities`. */
@@ -132,7 +132,7 @@ export interface DownloadedFile {
 /** Options of `postToFeed`. */
 export interface PostOptions {
     /** Users to mention (`@`), by user id; each is notified. */
-    mentions?: string[];
+    mentions?: readonly string[];
 }
 
 /** Options of `readFeed`. */
@@ -174,7 +174,7 @@ export interface FeedPage {
 /** An email to send as the token's user. */
 export interface EmailInput {
     /** Recipients' addresses, 1 to 5. */
-    to: string[];
+    to: readonly string[];
     /** Subject line. */
     subject: string;
     /** Plain-text body. */

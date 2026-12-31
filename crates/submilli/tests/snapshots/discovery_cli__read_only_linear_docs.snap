@@ -71,7 +71,7 @@ function getIssue(id: string): Issue | null;
  * @capability linear.app/listIssues { teamId: string }
  * @returns One page of issues in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  */
-function listIssues(filter?: IssueFilter, page?: PageOptions): Page<Issue>;
+function listIssues(filter?: Readonly<IssueFilter>, page?: Readonly<PageOptions>): Page<Issue>;
 
 /**
  * List teams, paginated.
@@ -79,7 +79,7 @@ function listIssues(filter?: IssueFilter, page?: PageOptions): Page<Issue>;
  * @capability linear.app/listTeams
  * @returns One page of teams in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  */
-function listTeams(page?: PageOptions): Page<Team>;
+function listTeams(page?: Readonly<PageOptions>): Page<Team>;
 
 /**
  * A Linear cycle.

@@ -451,7 +451,7 @@ export interface BooleanCondition {
     /** Condition operator (e.g. `"ONE_OF_LIST"`, `"NUMBER_GREATER"`, `"CUSTOM_FORMULA"`). */
     type: ConditionType;
     /** Condition operand values (0, 1, or 2 entries depending on `type`). */
-    values?: ConditionValue[];
+    values?: readonly Readonly<ConditionValue>[];
 }
 
 /** Data validation rule attached to a cell or range. */
@@ -487,7 +487,7 @@ export interface SortSpec {
 /** Filter criterion for one column in a basic filter or filter view. */
 export interface FilterCriteria {
     /** Exact values to hide from the filtered view. */
-    hiddenValues?: string[];
+    hiddenValues?: readonly string[];
     /** Optional boolean condition rows must satisfy to remain visible. */
     condition?: BooleanCondition;
 }
@@ -497,7 +497,7 @@ export interface BasicFilter {
     /** Range covered by the basic filter. */
     range: GridRange;
     /** Sort specifications applied by the filter. */
-    sortSpecs?: SortSpec[];
+    sortSpecs?: readonly Readonly<SortSpec>[];
     /** Per-column filter criteria keyed by zero-based column index (as decimal string). */
     criteria?: Record<string, FilterCriteria>;
 }
@@ -648,7 +648,7 @@ export interface ValueRangeInput {
     /** Target range in A1 notation (e.g. `"Sheet1!A1:C3"`). */
     range: string;
     /** 2D array of values to write. */
-    values: CellValue[][];
+    values: readonly (readonly CellValue[])[];
     /** Organization of `values` (`"ROWS"` default, or `"COLUMNS"`). */
     majorDimension?: Dimension;
 }
@@ -772,7 +772,7 @@ export interface GetSpreadsheetOptions {
     /** Include full cell/grid data (default `false` for fast metadata-only reads). */
     includeGridData?: boolean;
     /** Restrict returned grid data to these A1 ranges (implies scoped data when `includeGridData: true`). */
-    ranges?: string[];
+    ranges?: readonly string[];
     /** How comment threads and cell anchors are returned (default `COMMENTS_VIEW_MODE_OMITTED`). */
     commentsViewMode?: CommentsViewMode;
     /** Shorthand for `commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED"`. */
@@ -800,9 +800,9 @@ export interface InitialSheetSpec {
     /** Tab title. */
     title: string;
     /** Optional header row written to row 1 (styled bold with light header fill by default). */
-    headers?: string[];
+    headers?: readonly string[];
     /** Optional data rows written starting at row 2 (or row 1 when `headers` is omitted). */
-    rows?: CellValue[][];
+    rows?: readonly (readonly CellValue[])[];
     /** Freeze row 1 when `headers` is provided (default `true`). */
     freezeHeaderRow?: boolean;
     /** Custom header row background hex color (default `"#f1f3f4"` when `headers` is provided). */
@@ -822,7 +822,7 @@ export interface CreateSpreadsheetOptions {
     /** Optional IANA time zone (e.g. `"America/New_York"`). */
     timeZone?: string;
     /** Optional initial tabs with optional headers, rows, header styling, and freeze settings. */
-    sheets?: InitialSheetSpec[];
+    sheets?: readonly Readonly<InitialSheetSpec>[];
 }
 
 // ---------------------------------------------------------------------------
@@ -960,7 +960,7 @@ export interface BasicChartSpecInput {
     /** Domain (X-axis / category labels) source range. */
     domainRange: GridRange;
     /** One or more series (Y-axis value) source ranges. */
-    seriesRanges: GridRange[];
+    seriesRanges: readonly Readonly<GridRange>[];
     /** Number of header rows/columns in the source ranges (default `1`). */
     headerCount?: number;
 }
@@ -1054,7 +1054,7 @@ export interface UpdateCellsUpdate {
     /** Explicit target range (mutually exclusive with `start`). */
     range?: GridRange;
     /** 2D array of `CellInput` cells to write (rows of cells). */
-    rows: CellInput[][];
+    rows: readonly (readonly Readonly<CellInput>[])[];
 }
 
 /** Append structured `CellInput` rows (with formatting/formulas/notes) to the end of a sheet. */
@@ -1064,7 +1064,7 @@ export interface AppendCellsUpdate {
     /** Target numeric sheet ID. */
     sheetId: number;
     /** Rows of `CellInput` cells to append. */
-    rows: CellInput[][];
+    rows: readonly (readonly Readonly<CellInput>[])[];
 }
 
 /** Update outer and inner borders across a `GridRange`. */
@@ -1275,7 +1275,7 @@ export interface SortRangeUpdate {
     /** Range to sort (exclude header row via `startRowIndex: 1` when headers exist). */
     range: GridRange;
     /** Ordered sort specifications (primary sort key first). */
-    sortSpecs: SortSpec[];
+    sortSpecs: readonly Readonly<SortSpec>[];
 }
 
 /** Set or replace the basic filter on a sheet. */
@@ -1303,7 +1303,7 @@ export interface AddFilterViewUpdate {
     /** Range covered by the filter view. */
     range: GridRange;
     /** Optional sort specs. */
-    sortSpecs?: SortSpec[];
+    sortSpecs?: readonly Readonly<SortSpec>[];
     /** Optional per-column filter criteria. */
     criteria?: Record<string, FilterCriteria>;
 }
@@ -1341,7 +1341,7 @@ export interface DeleteDuplicatesUpdate {
     /** Range to deduplicate. */
     range: GridRange;
     /** Optional specific columns to compare (defaults to all columns in `range`). */
-    comparisonColumns?: DimensionRange[];
+    comparisonColumns?: readonly Readonly<DimensionRange>[];
 }
 
 /** Split single-column delimited text into multiple columns. */
@@ -1393,7 +1393,7 @@ export interface AddConditionalFormatRuleUpdate {
     /** Discriminator. */
     kind: "addConditionalFormatRule";
     /** Ranges where the rule applies. */
-    ranges: GridRange[];
+    ranges: readonly Readonly<GridRange>[];
     /** Condition that triggers the format. */
     condition: BooleanCondition;
     /** Cell format applied when `condition` evaluates true. */
@@ -1413,7 +1413,7 @@ export interface UpdateConditionalFormatRuleUpdate {
     /** Replacement rule definition (mutually exclusive with `newIndex`). */
     rule?: {
         /** Ranges where the rule applies. */
-        ranges: GridRange[];
+        ranges: readonly Readonly<GridRange>[];
         /** Condition that triggers the format. */
         condition: BooleanCondition;
         /** Cell format applied when `condition` evaluates true. */
@@ -1446,9 +1446,9 @@ export interface AddProtectedRangeUpdate {
     /** Show warning instead of blocking edits (default `false`). */
     warningOnly?: boolean;
     /** Users allowed to edit when `warningOnly` is `false`. */
-    editorUsers?: string[];
+    editorUsers?: readonly string[];
     /** Groups allowed to edit when `warningOnly` is `false`. */
-    editorGroups?: string[];
+    editorGroups?: readonly string[];
 }
 
 /** Update an existing protected range's description, bounds, or editors. */
@@ -1464,9 +1464,9 @@ export interface UpdateProtectedRangeUpdate {
     /** Optional updated warning-only toggle. */
     warningOnly?: boolean;
     /** Optional replacement list of editor emails. */
-    editorUsers?: string[];
+    editorUsers?: readonly string[];
     /** Optional replacement list of editor group emails. */
-    editorGroups?: string[];
+    editorGroups?: readonly string[];
 }
 
 /** Delete a protected range by ID. */
@@ -1619,7 +1619,7 @@ export interface BatchUpdateOptions {
     /** Return the updated `Spreadsheet` in `BatchUpdateResult.updatedSpreadsheet` (default `false`). */
     includeSpreadsheetInResponse?: boolean;
     /** Optional A1 ranges to include when `includeSpreadsheetInResponse: true`. */
-    responseRanges?: string[];
+    responseRanges?: readonly string[];
     /** Include grid cell data when `includeSpreadsheetInResponse: true` (default `false`). */
     responseIncludeGridData?: boolean;
     /** Comments view mode applied to `updatedSpreadsheet` when `includeSpreadsheetInResponse: true`. */

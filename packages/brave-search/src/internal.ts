@@ -109,7 +109,7 @@ export class BraveSearchError extends Error {
  * @param options Optional search settings; omitted fields use the defaults.
  * @returns Query string beginning with `?`, with every value percent-encoded.
  */
-export function buildSearchQuery(query: string, options: SearchOptions = {}): string {
+export function buildSearchQuery(query: string, options: Readonly<SearchOptions> = {}): string {
     const parts = commonQuery(query, options.country, options.searchLanguage, options.freshness, options.safeSearch);
     add(parts, "count", bounded(options.count, 10, 1, 20, "count").toString());
     add(parts, "offset", bounded(options.offset, 0, 0, 9, "offset").toString());
@@ -126,7 +126,7 @@ export function buildSearchQuery(query: string, options: SearchOptions = {}): st
  * @param options Optional context settings; omitted fields use the defaults.
  * @returns Query string beginning with `?`, with every value percent-encoded.
  */
-export function buildContextQuery(query: string, options: ContextOptions = {}): string {
+export function buildContextQuery(query: string, options: Readonly<ContextOptions> = {}): string {
     const parts = commonQuery(query, options.country, options.searchLanguage, options.freshness, options.safeSearch);
     add(parts, "count", bounded(options.count, 20, 1, 50, "count").toString());
     add(parts, "maximum_number_of_urls", bounded(options.maxUrls, 10, 1, 50, "maxUrls").toString());

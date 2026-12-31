@@ -13,7 +13,7 @@ export interface SubmitOptions {
     /** The approval process's API name; default the first process whose entry criteria the record meets. */
     processName?: string;
     /** The first approver, when the process lets the submitter choose. */
-    nextApproverIds?: string[];
+    nextApproverIds?: readonly string[];
     /** Skip the process's entry criteria; needs `processName`. */
     skipEntryCriteria?: boolean;
 }
@@ -23,7 +23,7 @@ export interface DecisionOptions {
     /** A comment recorded with the decision. */
     comment?: string;
     /** The next approver, when the process lets the approver choose. */
-    nextApproverIds?: string[];
+    nextApproverIds?: readonly string[];
 }
 
 /** The outcome of an approval request. */

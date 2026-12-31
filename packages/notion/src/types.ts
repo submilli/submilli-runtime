@@ -186,16 +186,16 @@ export interface PropertyValue {
     number?: number | null;
     checked?: boolean;
     value?: string | null;
-    values?: string[];
+    values?: readonly string[];
     start?: string | null;
     end?: string;
     timeZone?: string;
-    ids?: string[];
-    files?: FileReference[];
+    ids?: readonly string[];
+    files?: readonly Readonly<FileReference>[];
 }
 
 export interface PropertyBag {
-    values?: PropertyValue[];
+    values?: readonly Readonly<PropertyValue>[];
     custom?: Map<string, unknown>;
 }
 
@@ -228,7 +228,7 @@ export interface TemplatePageContent {
 export interface PageContent {
     type: "none" | "markdown" | "blocks" | "template";
     markdown?: string;
-    children?: unknown[];
+    children?: readonly unknown[];
     template?: "default" | "none" | "template_id";
     templateId?: string;
     timeZone?: string;
@@ -279,8 +279,8 @@ export interface UpdateDataSourceInput {
 
 export interface QueryDataSourceOptions {
     filter?: unknown;
-    sorts?: unknown[];
-    filterProperties?: string[];
+    sorts?: readonly unknown[];
+    filterProperties?: readonly string[];
     inTrash?: boolean;
     resultType?: "page" | "data_source";
     pageSize?: number;
@@ -313,7 +313,7 @@ export interface CreateViewInput {
     name: string;
     type: "table" | "board" | "list" | "calendar" | "timeline" | "gallery" | "form" | "chart" | "map" | "dashboard";
     filter?: unknown;
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     configuration?: unknown;
     position?: unknown;
 }
@@ -321,7 +321,7 @@ export interface CreateViewInput {
 export interface UpdateViewInput {
     name?: string;
     filter?: unknown;
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     quickFilters?: unknown;
     configuration?: unknown;
     clearFilter?: boolean;
@@ -358,12 +358,12 @@ export interface NotionComment {
 export interface CreateCommentInput {
     target: CommentTarget;
     markdown: string;
-    attachments?: FileReference[];
+    attachments?: readonly Readonly<FileReference>[];
 }
 
 export interface MeetingNotesOptions {
     filter?: unknown;
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     limit?: number;
 }
 
@@ -373,7 +373,7 @@ export interface MeetingNotesResult {
 }
 
 export interface AppendBlockChildrenInput {
-    childrenJson: string[];
+    childrenJson: readonly string[];
     positionJson?: string;
 }
 

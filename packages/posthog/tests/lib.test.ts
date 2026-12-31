@@ -132,6 +132,13 @@ function main(): void {
 
     label("operations validate before any check, secret or request");
     const window: ListEventsOptions = { events: ["$pageview"], after: "2026-10-24T06:50:00Z", before: "2026-10-24T08:50:00Z" };
+    const eventFields: ("$virt_is_bot" | "$virt_bot_name")[] = ["$virt_is_bot"];
+    const events: readonly string[] = ["$pageview"];
+    const filters: { property: string; scope?: "event" | "person"; key?: string; operator: "in"; values: string[] }[] = [];
+    filters.push({ property: "country", operator: "in", values: ["US"] });
+    expectException(() => { listEvents(602724, { events, fields: eventFields, filters, after: window.after, before: window.before, limit: 0 }); }, "PostHogError");
+    window.fields = eventFields;
+    window.cursor = cursor;
     expectException(() => { listEvents(0, window); }, "PostHogError");
     expectException(() => { listEvents(602724, { events: [], after: window.after, before: window.before }); }, "PostHogError");
     expectException(() => { listEvents(602724, { events: ["x') OR 1=1 --"], after: window.after, before: window.before }); }, "PostHogError");

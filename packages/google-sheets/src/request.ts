@@ -26,7 +26,6 @@ import {
     GridCoordinate,
     GridRange,
     InitialSheetSpec,
-    InsertCommentUpdate,
     InsertDataOption,
     Padding,
     SheetPropertiesPatch,
@@ -125,7 +124,7 @@ export function validateCommentsViewMode(mode: CommentsViewMode): CommentsViewMo
     return mode;
 }
 
-export function resolveCommentsViewMode(options: GetSpreadsheetOptions): CommentsViewMode | undefined {
+export function resolveCommentsViewMode(options: Readonly<GetSpreadsheetOptions>): CommentsViewMode | undefined {
     let commentsViewMode = options.commentsViewMode !== undefined
         ? validateCommentsViewMode(options.commentsViewMode)
         : undefined;
@@ -167,7 +166,7 @@ export function encodeColorStyle(input: ColorHex, label: string): Record<string,
     return colorStyleApi(input, label);
 }
 
-export function encodeValuesGrid(values: CellValue[][], label: string = "values"): CellValue[][] {
+export function encodeValuesGrid(values: readonly (readonly CellValue[])[], label: string = "values"): CellValue[][] {
     const out: CellValue[][] = [];
     for (let r = 0; r < values.length; r += 1) {
         const row = values[r];
@@ -184,7 +183,7 @@ export function encodeValuesGrid(values: CellValue[][], label: string = "values"
     return out;
 }
 
-export function encodeValueRangeInput(entry: ValueRangeInput): Record<string, unknown> {
+export function encodeValueRangeInput(entry: Readonly<ValueRangeInput>): Record<string, unknown> {
     const range = requireRange(entry.range, "data[].range");
     const out: Record<string, unknown> = {
         range: range,
@@ -196,7 +195,7 @@ export function encodeValueRangeInput(entry: ValueRangeInput): Record<string, un
     return out;
 }
 
-export function validateInitialSheets(sheets: InitialSheetSpec[]): void {
+export function validateInitialSheets(sheets: readonly Readonly<InitialSheetSpec>[]): void {
     const seen = new Set<string>();
     for (const spec of sheets) {
         const title = requireNonEmpty(spec.title, "sheets[].title");
@@ -220,7 +219,7 @@ export function validateInitialSheets(sheets: InitialSheetSpec[]): void {
     }
 }
 
-export function encodeUpdate(update: SheetUpdate): Record<string, unknown> {
+export function encodeUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> {
     const s = encodeSpreadsheetAndSheetUpdate(update);
     if (s !== null) return s;
     const c = encodeCellAndFormatUpdate(update);
@@ -240,7 +239,7 @@ export function encodeUpdate(update: SheetUpdate): Record<string, unknown> {
 // Category encoders (kept compact so WasmGC functions stay well within local limits)
 // ---------------------------------------------------------------------------
 
-function encodeSpreadsheetAndSheetUpdate(update: SheetUpdate): Record<string, unknown> | null {
+function encodeSpreadsheetAndSheetUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> | null {
     if (update.kind === "updateSpreadsheetProperties") {
         const encoded = encodeSpreadsheetPropertiesPatch(update.properties);
         return {
@@ -296,7 +295,7 @@ function encodeSpreadsheetAndSheetUpdate(update: SheetUpdate): Record<string, un
     return null;
 }
 
-function encodeCellAndFormatUpdate(update: SheetUpdate): Record<string, unknown> | null {
+function encodeCellAndFormatUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> | null {
     if (update.kind === "repeatCell") {
         const encoded = encodeCellInput(update.cell, "repeatCell.cell");
         return {
@@ -457,7 +456,7 @@ function encodeCellAndFormatUpdate(update: SheetUpdate): Record<string, unknown>
     return null;
 }
 
-function encodeDimensionAndRangeUpdate(update: SheetUpdate): Record<string, unknown> | null {
+function encodeDimensionAndRangeUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> | null {
     if (update.kind === "insertDimension") {
         const payload: Record<string, unknown> = {
             range: dimensionRangeApi(update.range, "insertDimension.range", true),
@@ -521,7 +520,7 @@ function encodeDimensionAndRangeUpdate(update: SheetUpdate): Record<string, unkn
     return null;
 }
 
-function encodeDataAndFilterUpdate(update: SheetUpdate): Record<string, unknown> | null {
+function encodeDataAndFilterUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> | null {
     if (update.kind === "sortRange") {
         if (update.sortSpecs.length === 0) {
             throw validationError("invalid_input", "sortRange.sortSpecs cannot be empty");
@@ -603,7 +602,7 @@ function encodeDataAndFilterUpdate(update: SheetUpdate): Record<string, unknown>
     return null;
 }
 
-function encodeRuleAndChartUpdate(update: SheetUpdate): Record<string, unknown> | null {
+function encodeRuleAndChartUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> | null {
     if (update.kind === "addNamedRange") {
         const nr: Record<string, unknown> = {
             name: requireNonEmpty(update.name, "addNamedRange.name"),
@@ -764,7 +763,7 @@ function encodeRuleAndChartUpdate(update: SheetUpdate): Record<string, unknown> 
     return null;
 }
 
-function encodeCommentUpdate(update: SheetUpdate): Record<string, unknown> | null {
+function encodeCommentUpdate(update: Readonly<SheetUpdate>): Record<string, unknown> | null {
     if (update.kind === "insertComment") {
         return encodeInsertComment(update);
     }
@@ -785,7 +784,9 @@ function encodeCommentUpdate(update: SheetUpdate): Record<string, unknown> | nul
 
 // Individual comment encoders are exported for top-level comment helpers in `lib.ts` so they
 // bypass the full `encodeUpdate` dispatcher and stay within the compiler's authority-analysis limit.
-export function encodeInsertComment(update: InsertCommentUpdate): Record<string, unknown> {
+export function encodeInsertComment(
+    update: { readonly coordinate: Readonly<GridCoordinate>; readonly content: string; readonly assigneeEmailAddress?: string },
+): Record<string, unknown> {
     const payload: Record<string, unknown> = {
         coordinate: gridCoordinateApi(update.coordinate, "insertComment.coordinate"),
         content: requireBoundedText(update.content, "insertComment.content"),
@@ -799,7 +800,7 @@ export function encodeInsertComment(update: InsertCommentUpdate): Record<string,
     return { insertComment: payload };
 }
 
-export function encodeUpdateCommentPost(update: UpdateCommentPostUpdate): Record<string, unknown> {
+export function encodeUpdateCommentPost(update: Readonly<UpdateCommentPostUpdate>): Record<string, unknown> {
     return {
         updateCommentPost: {
             commentId: requireNonEmpty(update.commentId, "updateCommentPost.commentId"),
@@ -809,7 +810,7 @@ export function encodeUpdateCommentPost(update: UpdateCommentPostUpdate): Record
     };
 }
 
-export function encodeDeleteComment(update: DeleteCommentUpdate): Record<string, unknown> {
+export function encodeDeleteComment(update: Readonly<DeleteCommentUpdate>): Record<string, unknown> {
     return {
         deleteComment: {
             commentId: requireNonEmpty(update.commentId, "deleteComment.commentId"),
@@ -817,7 +818,7 @@ export function encodeDeleteComment(update: DeleteCommentUpdate): Record<string,
     };
 }
 
-export function encodeDeleteCommentReply(update: DeleteCommentReplyUpdate): Record<string, unknown> {
+export function encodeDeleteCommentReply(update: Readonly<DeleteCommentReplyUpdate>): Record<string, unknown> {
     return {
         deleteCommentReply: {
             commentId: requireNonEmpty(update.commentId, "deleteCommentReply.commentId"),
@@ -826,7 +827,7 @@ export function encodeDeleteCommentReply(update: DeleteCommentReplyUpdate): Reco
     };
 }
 
-export function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
+export function encodeAddCommentReply(update: Readonly<AddCommentReplyUpdate>): Record<string, unknown> {
     const commentId = requireNonEmpty(update.commentId, "addCommentReply.commentId");
     const post: Record<string, unknown> = {};
     let action: CommentAction | undefined;
@@ -971,7 +972,7 @@ function encodeDimensionPropertiesPatch(patch: DimensionPropertiesPatch): Encode
 }
 
 function encodeCellRows(
-    rows: CellInput[][],
+    rows: readonly (readonly Readonly<CellInput>[])[],
     label: string,
     requireUniformMask: boolean,
 ): { rows: Record<string, unknown>[]; fields: string[] } {
@@ -1022,7 +1023,7 @@ function encodeCellRows(
     return { rows: outRows, fields: fields };
 }
 
-function encodeCellInput(cell: CellInput, label: string): EncodedPatch {
+function encodeCellInput(cell: Readonly<CellInput>, label: string): EncodedPatch {
     if (cell.value !== undefined && cell.formula !== undefined) {
         throw validationError("invalid_input", label + " cannot specify both value and formula");
     }
@@ -1250,7 +1251,7 @@ function extendedValueApi(value: string | number | boolean, label: string): Reco
     return { numberValue: value };
 }
 
-function gridCoordinateApi(coord: GridCoordinate, label: string): Record<string, unknown> {
+function gridCoordinateApi(coord: Readonly<GridCoordinate>, label: string): Record<string, unknown> {
     return {
         sheetId: requireNonNegInt(coord.sheetId, label + ".sheetId"),
         rowIndex: requireNonNegInt(coord.rowIndex, label + ".rowIndex"),
@@ -1258,7 +1259,7 @@ function gridCoordinateApi(coord: GridCoordinate, label: string): Record<string,
     };
 }
 
-function gridRangeApi(range: GridRange, label: string): Record<string, unknown> {
+function gridRangeApi(range: Readonly<GridRange>, label: string): Record<string, unknown> {
     const out: Record<string, unknown> = {
         sheetId: requireNonNegInt(range.sheetId, label + ".sheetId"),
     };
@@ -1279,7 +1280,7 @@ function gridRangeApi(range: GridRange, label: string): Record<string, unknown> 
     return out;
 }
 
-function dimensionRangeApi(range: DimensionRange, label: string, requireBounds: boolean): Record<string, unknown> {
+function dimensionRangeApi(range: Readonly<DimensionRange>, label: string, requireBounds: boolean): Record<string, unknown> {
     const out: Record<string, unknown> = {
         sheetId: requireNonNegInt(range.sheetId, label + ".sheetId"),
         dimension: validateDimension(range.dimension),
@@ -1329,7 +1330,7 @@ function dataValidationRuleApi(rule: DataValidationRule): Record<string, unknown
     return out;
 }
 
-function sortSpecsApi(specs: SortSpec[]): Record<string, unknown>[] {
+function sortSpecsApi(specs: readonly Readonly<SortSpec>[]): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (const s of specs) {
         const item: Record<string, unknown> = {
@@ -1364,7 +1365,7 @@ function basicFilterApi(filter: BasicFilter): Record<string, unknown> {
 }
 
 function conditionalRuleApi(
-    ranges: GridRange[],
+    ranges: readonly Readonly<GridRange>[],
     condition: BooleanCondition,
     format: CellFormatPatch,
     label: string,
@@ -1407,14 +1408,14 @@ function booleanConditionApi(cond: BooleanCondition): Record<string, unknown> {
     return out;
 }
 
-function editorsApi(users: string[] | undefined, groups: string[] | undefined): Record<string, unknown> | null {
+function editorsApi(users: readonly string[] | undefined, groups: readonly string[] | undefined): Record<string, unknown> | null {
     const out: Record<string, unknown> = {};
     if (users !== undefined && users.length > 0) out["users"] = requireNonEmptyList(users, "editorUsers");
     if (groups !== undefined && groups.length > 0) out["groups"] = requireNonEmptyList(groups, "editorGroups");
     return Object.keys(out).length > 0 ? out : null;
 }
 
-function requireNonEmptyList(list: string[], label: string): string[] {
+function requireNonEmptyList(list: readonly string[], label: string): string[] {
     const out: string[] = [];
     for (const item of list) {
         out.push(requireNonEmpty(item, label));

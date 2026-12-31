@@ -146,7 +146,7 @@ const MAX_MERGE = 5;
 /** Which tickets `findTickets` and `countTickets` match. Every filter given must match. */
 export interface TicketFilter {
     /** Any of these statuses. */
-    status?: TicketStatus[];
+    status?: readonly TicketStatus[];
     /** In this group. */
     groupId?: string;
     /** Assigned to this agent; null for unassigned tickets. */
@@ -205,13 +205,13 @@ export interface TicketInput {
     /** `question`, `incident`, `problem` or `task`. */
     type?: TicketType;
     /** Tags to set. */
-    tags?: string[];
+    tags?: readonly string[];
     /** Custom fields to set. */
-    customFields?: CustomFieldWrite[];
+    customFields?: readonly Readonly<CustomFieldWrite>[];
     /** A task's due date-time. */
     dueAt?: string;
     /** `token`s from `uploadAttachment`. */
-    attachments?: string[];
+    attachments?: readonly string[];
 }
 
 /** Changes to a ticket. A field left out keeps its value; null clears it. */
@@ -225,13 +225,13 @@ export interface TicketUpdate {
     /** A new type; null clears it. */
     type?: TicketType | null;
     /** Replaces every tag. */
-    tags?: string[];
+    tags?: readonly string[];
     /** Adds these tags, keeping the others, also those added meanwhile. */
-    addTags?: string[];
+    addTags?: readonly string[];
     /** Removes these tags. */
-    removeTags?: string[];
+    removeTags?: readonly string[];
     /** Custom fields to set. */
-    customFields?: CustomFieldWrite[];
+    customFields?: readonly Readonly<CustomFieldWrite>[];
     /** A task's due date-time; null clears it. */
     dueAt?: string | null;
 }
@@ -249,7 +249,7 @@ export interface CommentOptions {
     /** True when the body is HTML. */
     html?: boolean;
     /** `token`s from `uploadAttachment`. */
-    attachments?: string[];
+    attachments?: readonly string[];
 }
 
 /** A reply's options. */
@@ -295,13 +295,13 @@ export interface UserInput {
     /** The organization to add the user to. */
     organizationId?: string;
     /** Tags to set. */
-    tags?: string[];
+    tags?: readonly string[];
     /** Notes about it, which only agents see. */
     notes?: string;
     /** Details, such as an address, which only agents see. */
     details?: string;
     /** Custom user fields to set. */
-    userFields?: UserFieldWrite[];
+    userFields?: readonly Readonly<UserFieldWrite>[];
 }
 
 /** Changes to a user. A field left out keeps its value. */
@@ -311,13 +311,13 @@ export interface UserUpdate {
     /** A new phone number; null clears it. */
     phone?: string | null;
     /** Replaces every tag. */
-    tags?: string[];
+    tags?: readonly string[];
     /** Notes about it, which only agents see. */
     notes?: string;
     /** Details, such as an address, which only agents see. */
     details?: string;
     /** Custom user fields to set. */
-    userFields?: UserFieldWrite[];
+    userFields?: readonly Readonly<UserFieldWrite>[];
 }
 
 /** Which articles `searchArticles` reads. */
@@ -380,7 +380,7 @@ export function getTicket(id: string): Ticket | null {
  * @returns One page of tickets and how many match.
  * @capability zendesk.com/tickets.find { group: string, organization: string, brand: string, assignee: string, requester: string, status: string[], tag: string }
  */
-export function findTickets(filter: TicketFilter = {}, options: FindOptions = {}): SearchPage<Ticket> {
+export function findTickets(filter: Readonly<TicketFilter> = {}, options: Readonly<FindOptions> = {}): SearchPage<Ticket> {
     const { status, groupId, assigneeId, requesterId, organizationId, brandId, tag, createdAfter, createdBefore, updatedAfter, updatedBefore, text } = filter;
     const statuses: string[] = [];
     for (const item of status ?? []) statuses.push(ticketStatus(item, "status"));
@@ -420,7 +420,7 @@ export function findTickets(filter: TicketFilter = {}, options: FindOptions = {}
  * @returns How many tickets match.
  * @capability zendesk.com/tickets.count { group: string, organization: string, brand: string, assignee: string, requester: string, status: string[], tag: string }
  */
-export function countTickets(filter: TicketFilter = {}): number {
+export function countTickets(filter: Readonly<TicketFilter> = {}): number {
     const { status, groupId, assigneeId, requesterId, organizationId, brandId, tag, createdAfter, createdBefore, updatedAfter, updatedBefore, text } = filter;
     const statuses: string[] = [];
     for (const item of status ?? []) statuses.push(ticketStatus(item, "status"));
@@ -452,7 +452,7 @@ export function countTickets(filter: TicketFilter = {}): number {
  * @capability zendesk.com/tickets.create { group: string, organization: string, brand: string, assignee: string, requester: string, public: boolean, fields: string[] }
  * @capability zendesk.com/comments.reply { group: string, organization: string, brand: string, assignee: string, requester: string, status: string, previousStatus: string }
  */
-export function createTicket(input: TicketInput): Ticket {
+export function createTicket(input: Readonly<TicketInput>): Ticket {
     const {
         subject, body: text, html, public: visible, requesterId, groupId, assigneeId, organizationId, brandId,
         priority, type, tags, customFields, dueAt, attachments,
@@ -533,7 +533,7 @@ export function createTicket(input: TicketInput): Ticket {
  * @returns The ticket as changed.
  * @capability zendesk.com/tickets.update { group: string, organization: string, brand: string, assignee: string, requester: string, status: string, previousStatus: string, fields: string[] }
  */
-export function updateTicket(id: string, changes: TicketUpdate): Ticket {
+export function updateTicket(id: string, changes: Readonly<TicketUpdate>): Ticket {
     const ticketId = normalizeId(id, "id");
     const { subject, status, priority, type, tags, addTags, removeTags, customFields, dueAt } = changes;
     const tagList: string[] = [];
@@ -611,7 +611,7 @@ export function updateTicket(id: string, changes: TicketUpdate): Ticket {
  * @returns The ticket as changed.
  * @capability zendesk.com/tickets.assign { group: string, organization: string, brand: string, assignee: string, requester: string, status: string, toGroup: string, toAssignee: string }
  */
-export function assignTicket(id: string, assignment: Assignment): Ticket {
+export function assignTicket(id: string, assignment: Readonly<Assignment>): Ticket {
     const ticketId = normalizeId(id, "id");
     const { groupId, assigneeId } = assignment;
     const toGroup = optionalId(groupId, "groupId");
@@ -649,7 +649,7 @@ export function assignTicket(id: string, assignment: Assignment): Ticket {
  * @capability zendesk.com/tickets.merge { role: string, group: string, organization: string, brand: string, assignee: string, requester: string, status: string }
  * @capability zendesk.com/comments.reply { group: string, organization: string, brand: string, assignee: string, requester: string, status: string, previousStatus: string }
  */
-export function mergeTickets(targetId: string, sourceIds: string[], options: MergeOptions = {}): MergeJob {
+export function mergeTickets(targetId: string, sourceIds: readonly string[], options: Readonly<MergeOptions> = {}): MergeJob {
     const target = normalizeId(targetId, "targetId");
     const sources: string[] = [];
     for (const source of sourceIds) sources.push(normalizeId(source, "sourceIds"));
@@ -719,7 +719,7 @@ export function ticketMetrics(id: string): TicketMetrics | null {
  * @returns One page of comments.
  * @capability zendesk.com/comments.list { group: string, organization: string, brand: string, assignee: string, requester: string, status: string }
  */
-export function listComments(id: string, page: PageOptions = {}): Page<Comment> {
+export function listComments(id: string, page: Readonly<PageOptions> = {}): Page<Comment> {
     const ticketId = normalizeId(id, "id");
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
@@ -742,7 +742,7 @@ export function listComments(id: string, page: PageOptions = {}): Page<Comment> 
  * @returns The ticket as changed.
  * @capability zendesk.com/comments.note { group: string, organization: string, brand: string, assignee: string, requester: string, status: string }
  */
-export function addNote(id: string, text: string, options: CommentOptions = {}): Ticket {
+export function addNote(id: string, text: string, options: Readonly<CommentOptions> = {}): Ticket {
     const ticketId = normalizeId(id, "id");
     const note = requireText(text, "text");
     const { html, attachments } = options;
@@ -765,7 +765,7 @@ export function addNote(id: string, text: string, options: CommentOptions = {}):
  * @returns The ticket as changed.
  * @capability zendesk.com/comments.reply { group: string, organization: string, brand: string, assignee: string, requester: string, status: string, previousStatus: string }
  */
-export function reply(id: string, text: string, options: ReplyOptions = {}): Ticket {
+export function reply(id: string, text: string, options: Readonly<ReplyOptions> = {}): Ticket {
     const ticketId = normalizeId(id, "id");
     const message = requireText(text, "text");
     const { html, attachments, status } = options;
@@ -790,7 +790,7 @@ export function reply(id: string, text: string, options: ReplyOptions = {}): Tic
  * @returns The token to pass in `attachments`, and the attachment.
  * @capability zendesk.com/attachments.upload { path: string, fileName: string, contentType: string }
  */
-export function uploadAttachment(path: string, options: UploadOptions = {}): Upload {
+export function uploadAttachment(path: string, options: Readonly<UploadOptions> = {}): Upload {
     const file = requireText(path, "path");
     const { fileName, contentType } = options;
     const slash = file.lastIndexOf("/");
@@ -832,7 +832,7 @@ export function getUser(id: string): User | null {
  * @returns One page of users.
  * @capability zendesk.com/users.find { query: string }
  */
-export function findUsers(query: string, page: PageOptions = {}): SearchPage<User> {
+export function findUsers(query: string, page: Readonly<PageOptions> = {}): SearchPage<User> {
     const text = requireText(query, "query");
     const { pageSize, cursor } = page;
     const window = searchWindow({ pageSize: pageSize, cursor: cursor });
@@ -850,7 +850,7 @@ export function findUsers(query: string, page: PageOptions = {}): SearchPage<Use
  * @returns The new user.
  * @capability zendesk.com/users.create { organization: string, fields: string[] }
  */
-export function createUser(input: UserInput): User {
+export function createUser(input: Readonly<UserInput>): User {
     const { name, email, phone, organizationId, tags, notes, details, userFields } = input;
     const tagList: string[] = [];
     for (const tag of tags ?? []) tagList.push(normalizeTag(tag, "tags"));
@@ -910,7 +910,7 @@ export function createUser(input: UserInput): User {
  * @returns The user as changed.
  * @capability zendesk.com/users.update { role: string, organization: string, fields: string[] }
  */
-export function updateUser(id: string, changes: UserUpdate): User {
+export function updateUser(id: string, changes: Readonly<UserUpdate>): User {
     const userId = normalizeId(id, "id");
     const { name, phone, tags, notes, details, userFields } = changes;
     const tagList: string[] = [];
@@ -987,7 +987,7 @@ export function getOrganization(id: string): Organization | null {
  * @returns One page of organizations.
  * @capability zendesk.com/organizations.find { name: string }
  */
-export function findOrganizations(name: string, page: PageOptions = {}): SearchPage<Organization> {
+export function findOrganizations(name: string, page: Readonly<PageOptions> = {}): SearchPage<Organization> {
     const text = requireText(name, "name");
     if (text.length < 2) throw validationError("invalid_input", "name must have at least two characters");
     const { pageSize, cursor } = page;
@@ -1005,7 +1005,7 @@ export function findOrganizations(name: string, page: PageOptions = {}): SearchP
  * @returns One page of groups.
  * @capability zendesk.com/groups.list {}
  */
-export function listGroups(page: PageOptions = {}): Page<Group> {
+export function listGroups(page: Readonly<PageOptions> = {}): Page<Group> {
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
     check("zendesk.com/groups.list", {});
@@ -1022,7 +1022,7 @@ export function listGroups(page: PageOptions = {}): Page<Group> {
  * @returns One page of agents.
  * @capability zendesk.com/groups.members { group: string }
  */
-export function listAgents(groupId: string, page: PageOptions = {}): Page<User> {
+export function listAgents(groupId: string, page: Readonly<PageOptions> = {}): Page<User> {
     const group = normalizeId(groupId, "groupId");
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
@@ -1043,7 +1043,7 @@ export function listAgents(groupId: string, page: PageOptions = {}): Page<User> 
  * @returns One page of active views.
  * @capability zendesk.com/views.list {}
  */
-export function listViews(page: PageOptions = {}): Page<View> {
+export function listViews(page: Readonly<PageOptions> = {}): Page<View> {
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
     check("zendesk.com/views.list", {});
@@ -1063,7 +1063,7 @@ export function listViews(page: PageOptions = {}): Page<View> {
  * @capability zendesk.com/views.read { view: string }
  * @capability zendesk.com/tickets.get { group: string, organization: string, brand: string, assignee: string, requester: string, status: string }
  */
-export function viewTickets(viewId: string, page: PageOptions = {}): Page<Ticket> {
+export function viewTickets(viewId: string, page: Readonly<PageOptions> = {}): Page<Ticket> {
     const view = normalizeId(viewId, "viewId");
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
@@ -1100,7 +1100,7 @@ export function countView(viewId: string): number | null {
  * @returns One page of active macros.
  * @capability zendesk.com/macros.list {}
  */
-export function listMacros(page: PageOptions = {}): Page<Macro> {
+export function listMacros(page: Readonly<PageOptions> = {}): Page<Macro> {
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
     check("zendesk.com/macros.list", {});
@@ -1218,7 +1218,7 @@ export function listBrands(): Brand[] {
  * @returns One page of articles with matching excerpts.
  * @capability zendesk.com/articles.search { query: string, locale: string, section: string }
  */
-export function searchArticles(query: string, options: ArticleSearchOptions = {}): SearchPage<ArticleHit> {
+export function searchArticles(query: string, options: Readonly<ArticleSearchOptions> = {}): SearchPage<ArticleHit> {
     const text = requireText(query, "query");
     const { locale, sectionId, pageSize, cursor } = options;
     const window = searchWindow({ pageSize: pageSize, cursor: cursor });
@@ -1241,7 +1241,7 @@ export function searchArticles(query: string, options: ArticleSearchOptions = {}
  * @returns The article, or null.
  * @capability zendesk.com/articles.get { section: string, locale: string }
  */
-export function getArticle(id: string, options: LocaleOptions = {}): Article | null {
+export function getArticle(id: string, options: Readonly<LocaleOptions> = {}): Article | null {
     const articleId = normalizeId(id, "id");
     const { locale } = options;
     const language = locale === undefined ? "" : localeOf(locale);
@@ -1258,7 +1258,7 @@ export function getArticle(id: string, options: LocaleOptions = {}): Article | n
  * @returns Every section, up to 100.
  * @capability zendesk.com/articles.browse {}
  */
-export function listSections(options: SectionOptions = {}): Section[] {
+export function listSections(options: Readonly<SectionOptions> = {}): Section[] {
     const { locale, categoryId } = options;
     const language = locale === undefined ? "" : localeOf(locale);
     const category = optionalId(categoryId, "categoryId");
@@ -1277,7 +1277,7 @@ export function listSections(options: SectionOptions = {}): Section[] {
  * @returns Every category, up to 100.
  * @capability zendesk.com/articles.browse {}
  */
-export function listCategories(options: LocaleOptions = {}): Category[] {
+export function listCategories(options: Readonly<LocaleOptions> = {}): Category[] {
     const { locale } = options;
     const language = locale === undefined ? "" : localeOf(locale);
     check("zendesk.com/articles.browse", {});
@@ -1298,7 +1298,7 @@ export function listCategories(options: LocaleOptions = {}): Category[] {
  * @returns One page of ratings.
  * @capability zendesk.com/ratings.list { score: string }
  */
-export function listSatisfactionRatings(options: RatingOptions = {}): Page<SatisfactionRating> {
+export function listSatisfactionRatings(options: Readonly<RatingOptions> = {}): Page<SatisfactionRating> {
     const { score, pageSize, cursor } = options;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
     const wanted = score ?? "";
@@ -1323,7 +1323,7 @@ export function listSatisfactionRatings(options: RatingOptions = {}): Page<Satis
  * @returns One page of results.
  * @capability zendesk.com/search.raw { query: string, type: string }
  */
-export function search(query: string, options: SearchOptions = {}): SearchPage<Record<string, unknown>> {
+export function search(query: string, options: Readonly<SearchOptions> = {}): SearchPage<Record<string, unknown>> {
     const text = requireText(query, "query");
     const { type, pageSize, cursor } = options;
     const window = searchWindow({ pageSize: pageSize, cursor: cursor });

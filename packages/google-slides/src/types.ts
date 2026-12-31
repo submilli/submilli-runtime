@@ -299,11 +299,11 @@ export interface TextReplacement {
     find: string;
     replace: string;
     matchCase?: boolean;
-    pageObjectIds?: string[];
+    pageObjectIds?: readonly string[];
 }
 
 export interface ReplaceAllTextOptions {
-    pageObjectIds?: string[];
+    pageObjectIds?: readonly string[];
     requiredRevisionId?: string;
 }
 
@@ -332,7 +332,7 @@ export interface ObjectIdMapping {
 
 export interface DuplicateSlideOptions {
     /** Optional mapping of source element object IDs to desired copy object IDs. */
-    objectIds?: ObjectIdMapping[];
+    objectIds?: readonly Readonly<ObjectIdMapping>[];
     requiredRevisionId?: string;
 }
 
@@ -376,7 +376,7 @@ export interface ReplaceAllTextUpdate {
     find: string;
     replace: string;
     matchCase?: boolean;
-    pageObjectIds?: string[];
+    pageObjectIds?: readonly string[];
 }
 
 export interface InsertTextUpdate {
@@ -428,7 +428,7 @@ export interface CreateSlideUpdate {
 export interface DuplicateObjectUpdate {
     kind: "duplicateObject";
     objectId: string;
-    objectIds?: ObjectIdMapping[];
+    objectIds?: readonly Readonly<ObjectIdMapping>[];
 }
 
 export interface DeleteObjectUpdate {
@@ -438,7 +438,7 @@ export interface DeleteObjectUpdate {
 
 export interface UpdateSlidesPositionUpdate {
     kind: "updateSlidesPosition";
-    slideObjectIds: string[];
+    slideObjectIds: readonly string[];
     insertionIndex: number;
 }
 
@@ -466,7 +466,7 @@ export interface ReplaceAllShapesWithImageUpdate {
     containsText: string;
     matchCase?: boolean;
     imageReplaceMethod?: ImageReplaceMethod;
-    pageObjectIds?: string[];
+    pageObjectIds?: readonly string[];
 }
 
 export interface ReplaceImageUpdate {

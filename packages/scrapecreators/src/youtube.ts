@@ -8,7 +8,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getChannel(options: YouTubeGetChannelOptions = {}): Result<YouTubeGetChannelData> {
+    getChannel(options: Readonly<YouTubeGetChannelOptions> = {}): Result<YouTubeGetChannelData> {
         const params = new Map<string, string>();
         stringParam(params, "channelId", options.channelId, false);
         stringParam(params, "handle", options.handle, false);
@@ -31,7 +31,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listChannelVideos(options: YouTubeListChannelVideosOptions = {}): Result<YouTubeListChannelVideosData> {
+    listChannelVideos(options: Readonly<YouTubeListChannelVideosOptions> = {}): Result<YouTubeListChannelVideosData> {
         const params = new Map<string, string>();
         stringParam(params, "channelId", options.channelId, false);
         stringParam(params, "handle", options.handle, false);
@@ -58,7 +58,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listChannelPlaylists(options: YouTubeListChannelPlaylistsOptions = {}): Result<YouTubeListChannelPlaylistsData> {
+    listChannelPlaylists(options: Readonly<YouTubeListChannelPlaylistsOptions> = {}): Result<YouTubeListChannelPlaylistsData> {
         const params = new Map<string, string>();
         stringParam(params, "channelId", options.channelId, false);
         stringParam(params, "handle", options.handle, false);
@@ -80,7 +80,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listChannelLives(options: YouTubeListChannelLivesOptions = {}): Result<YouTubeListChannelLivesData> {
+    listChannelLives(options: Readonly<YouTubeListChannelLivesOptions> = {}): Result<YouTubeListChannelLivesData> {
         const params = new Map<string, string>();
         stringParam(params, "channelId", options.channelId, false);
         stringParam(params, "handle", options.handle, false);
@@ -102,7 +102,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listChannelCommunityPosts(options: YouTubeListChannelCommunityPostsOptions = {}): Result<YouTubeListChannelCommunityPostsData> {
+    listChannelCommunityPosts(options: Readonly<YouTubeListChannelCommunityPostsOptions> = {}): Result<YouTubeListChannelCommunityPostsData> {
         const params = new Map<string, string>();
         stringParam(params, "channelId", options.channelId, false);
         stringParam(params, "handle", options.handle, false);
@@ -124,7 +124,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listChannelShorts(options: YouTubeListChannelShortsOptions = {}): Result<YouTubeListChannelShortsData> {
+    listChannelShorts(options: Readonly<YouTubeListChannelShortsOptions> = {}): Result<YouTubeListChannelShortsData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, false);
         stringParam(params, "channelId", options.channelId, false);
@@ -147,7 +147,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getVideo(options: YouTubeGetVideoOptions): Result<YouTubeGetVideoData> {
+    getVideo(options: Readonly<YouTubeGetVideoOptions>): Result<YouTubeGetVideoData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         stringParam(params, "language", options.language, false);
@@ -168,7 +168,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getTranscript(options: YouTubeGetTranscriptOptions): Result<YouTubeGetTranscriptData> {
+    getTranscript(options: Readonly<YouTubeGetTranscriptOptions>): Result<YouTubeGetTranscriptData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         stringParam(params, "language", options.language, false);
@@ -190,7 +190,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getSponsors(options: YouTubeGetSponsorsOptions): Result<YouTubeGetSponsorsData> {
+    getSponsors(options: Readonly<YouTubeGetSponsorsOptions>): Result<YouTubeGetSponsorsData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         stringParam(params, "language", options.language, false);
@@ -210,7 +210,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    search(options: YouTubeSearchOptions): Result<YouTubeSearchData> {
+    search(options: Readonly<YouTubeSearchOptions>): Result<YouTubeSearchData> {
         const params = new Map<string, string>();
         stringParam(params, "query", options.query, true);
         stringParam(params, "uploadDate", options.uploadDate, false, ["today", "this_week", "this_month", "this_year"]);
@@ -236,7 +236,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    searchTypeahead(options: YouTubeSearchTypeaheadOptions): Result<YouTubeSearchTypeaheadData> {
+    searchTypeahead(options: Readonly<YouTubeSearchTypeaheadOptions>): Result<YouTubeSearchTypeaheadData> {
         const params = new Map<string, string>();
         stringParam(params, "query", options.query, true);
         const response = get("https://api.scrapecreators.com/v1/youtube/search/typeahead" + queryString(params), authHeaders());
@@ -255,7 +255,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    searchHashtag(options: YouTubeSearchHashtagOptions): Result<YouTubeSearchHashtagData> {
+    searchHashtag(options: Readonly<YouTubeSearchHashtagOptions>): Result<YouTubeSearchHashtagData> {
         const params = new Map<string, string>();
         stringParam(params, "hashtag", options.hashtag, true);
         stringParam(params, "continuationToken", options.continuationToken, false);
@@ -276,7 +276,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listComments(options: YouTubeListCommentsOptions): Result<YouTubeListCommentsData> {
+    listComments(options: Readonly<YouTubeListCommentsOptions>): Result<YouTubeListCommentsData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         stringParam(params, "continuationToken", options.continuationToken, false);
@@ -297,7 +297,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listCommentReplies(options: YouTubeListCommentRepliesOptions): Result<YouTubeListCommentRepliesData> {
+    listCommentReplies(options: Readonly<YouTubeListCommentRepliesOptions>): Result<YouTubeListCommentRepliesData> {
         const params = new Map<string, string>();
         stringParam(params, "continuationToken", options.continuationToken, true);
         const response = get("https://api.scrapecreators.com/v1/youtube/video/comment/replies" + queryString(params), authHeaders());
@@ -334,7 +334,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getPlaylist(options: YouTubeGetPlaylistOptions): Result<YouTubeGetPlaylistData> {
+    getPlaylist(options: Readonly<YouTubeGetPlaylistOptions>): Result<YouTubeGetPlaylistData> {
         const params = new Map<string, string>();
         stringParam(params, "playlist_id", options.playlistId, true);
         stringParam(params, "continuationToken", options.continuationToken, false);
@@ -354,7 +354,7 @@ export class YouTubeTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getCommunityPost(options: YouTubeGetCommunityPostOptions): Result<YouTubeGetCommunityPostData> {
+    getCommunityPost(options: Readonly<YouTubeGetCommunityPostOptions>): Result<YouTubeGetCommunityPostData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/youtube/community-post" + queryString(params), authHeaders());

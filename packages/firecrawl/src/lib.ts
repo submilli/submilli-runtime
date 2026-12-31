@@ -70,7 +70,7 @@ export {
  * @returns Web results in provider order, each with title, description and URL; `content` is set only when `scrapeOptions` was requested. `results` is empty when nothing matched.
  * @capability firecrawl.dev/search { limit: number }
  */
-export function search(query: string, options: SearchOptions = {}): SearchResponse {
+export function search(query: string, options: Readonly<SearchOptions> = {}): SearchResponse {
     const { limit, includeDomains, excludeDomains, tbs, location, country, safe, timeout, scrapeOptions } = options;
     // Snapshot nested inputs before schema serialization can invoke caller code.
     const opts: SearchOptions = {};
@@ -143,7 +143,7 @@ function snapshotSchema(schema: unknown): unknown {
  * @capability firecrawl.dev/scrape { host: string }
  * @capability firecrawl.dev/delegatedFetch {}
  */
-export function scrape(url: string, options: ScrapeOptions = {}): Page {
+export function scrape(url: string, options: Readonly<ScrapeOptions> = {}): Page {
     const body = buildScrapeBody(url, options);
     check("firecrawl.dev/scrape", { host: urlHost(url) });
     check("firecrawl.dev/delegatedFetch", {});
@@ -157,7 +157,7 @@ export function scrape(url: string, options: ScrapeOptions = {}): Page {
  * @capability firecrawl.dev/map { host: string, limit: number, includeSubdomains: boolean }
  * @capability firecrawl.dev/delegatedFetch {}
  */
-export function map(url: string, options: MapOptions = {}): MapResponse {
+export function map(url: string, options: Readonly<MapOptions> = {}): MapResponse {
     const { limit: requestedLimit, search, sitemap, includeSubdomains, ignoreQueryParameters, ignoreCache } = options;
     // The body builder reads its options again, so it gets these reads, not the caller's object.
     const body = buildMapBody(url, { limit: requestedLimit, search, sitemap, includeSubdomains, ignoreQueryParameters, ignoreCache });
@@ -174,7 +174,7 @@ export function map(url: string, options: MapOptions = {}): MapResponse {
  * @capability firecrawl.dev/batch.start { host: string, count: number }
  * @capability firecrawl.dev/delegatedFetch {}
  */
-export function startBatch(urls: string[], options: ScrapeOptions = {}): Job {
+export function startBatch(urls: readonly string[], options: Readonly<ScrapeOptions> = {}): Job {
     const ownedUrls: string[] = [];
     for (const url of urls) ownedUrls.push(url);
     // Validated before the checks, as `buildBatchBody` does; the body is built after them.
@@ -193,7 +193,7 @@ export function startBatch(urls: string[], options: ScrapeOptions = {}): Job {
  * @capability firecrawl.dev/crawl.start { host: string, limit: number, allowSubdomains: boolean, allowExternalLinks: boolean, crawlEntireDomain: boolean }
  * @capability firecrawl.dev/delegatedFetch {}
  */
-export function startCrawl(url: string, options: CrawlOptions): Job {
+export function startCrawl(url: string, options: Readonly<CrawlOptions>): Job {
     const { limit, maxDiscoveryDepth, includePaths, excludePaths, sitemap, ignoreQueryParameters,
         crawlEntireDomain, allowSubdomains, allowExternalLinks, scrapeOptions } = options;
     // The body builder reads its options again, so it gets these reads, not the caller's object.
@@ -254,7 +254,7 @@ export function cancelJob(kind: JobKind, jobId: string): Cancellation {
  * @capability fs.write { path: string, max_bytes: number }
  */
 export function downloadJobPage(kind: JobKind, jobId: string, path: string, next: string | null = null,
-    options: SaveOptions = {}): DownloadResult {
+    options: Readonly<SaveOptions> = {}): DownloadResult {
     const endpoint = jobPagePath(kind, jobId, next);
     const { maxBytes: requestedMaxBytes, overwrite } = options;
     const maxBytes = requestedMaxBytes ?? 20000000;

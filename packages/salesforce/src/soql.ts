@@ -34,7 +34,7 @@ export interface Condition {
     /** Text, a number, a checkbox, or null for an empty field. */
     value?: string | number | boolean | null;
     /** The list for `in`, `not in`, `includes` and `excludes`. */
-    values?: (string | number)[];
+    values?: readonly (string | number)[];
     /** A date, `YYYY-MM-DD`, for a date field. */
     date?: string;
     /** A date-time with a zone, such as `2026-11-01T09:30:00Z`, for a date-time field. */
@@ -58,11 +58,11 @@ export interface QuerySpec {
     /** Object API name, such as `Opportunity` or `Invoice__c`. */
     object: string;
     /** Fields to read: API names or relationship paths such as `Account.Name`. `Id` is always read. */
-    fields: string[];
+    fields: readonly string[];
     /** Conditions, combined with AND. */
-    where?: Condition[];
+    where?: readonly Readonly<Condition>[];
     /** Sort keys, first one first. */
-    orderBy?: OrderBy[];
+    orderBy?: readonly Readonly<OrderBy>[];
     /** The most records the query returns across all its pages, 1 to 50000; default no limit. */
     limit?: number;
 }
@@ -102,13 +102,13 @@ export interface AggregateSpec {
     /** Object API name. */
     object: string;
     /** Groupings; leave out for one row over every matching record. */
-    groupBy?: GroupKey[];
+    groupBy?: readonly Readonly<GroupKey>[];
     /** At least one measure. */
-    measures: Measure[];
+    measures: readonly Readonly<Measure>[];
     /** Conditions on records, combined with AND. */
-    where?: Condition[];
+    where?: readonly Readonly<Condition>[];
     /** Sort keys, by label. */
-    orderBy?: AggregateOrder[];
+    orderBy?: readonly Readonly<AggregateOrder>[];
     /** The most rows, 1 to 2000 (default 2000; Salesforce returns at most 2000 groups). */
     limit?: number;
 }
@@ -118,7 +118,7 @@ export interface SearchObject {
     /** Object API name, such as `Account`. */
     object: string;
     /** Fields to return for its matches; `Id` is always returned. */
-    fields?: string[];
+    fields?: readonly string[];
     /** The most matches of this object, 1 to 2000. */
     limit?: number;
 }
@@ -128,7 +128,7 @@ export interface SearchSpec {
     /** Words to find, at least two characters. SOSL's reserved characters are searched as given; the words AND, OR and NOT act as operators. */
     text: string;
     /** The objects to search, at least one. */
-    objects: SearchObject[];
+    objects: readonly Readonly<SearchObject>[];
     /** The most matches across all objects, 1 to 2000 (default 200). */
     limit?: number;
 }
@@ -304,7 +304,7 @@ export function buildSearch(spec: SearchSpec): PreparedSearch {
  * @param conditions The conditions as given.
  * @returns Each condition's SOQL and field key.
  */
-export function prepareConditions(conditions: Condition[]): PreparedCondition[] {
+export function prepareConditions(conditions: readonly Readonly<Condition>[]): PreparedCondition[] {
     const out: PreparedCondition[] = [];
     for (const condition of conditions) out.push(prepareCondition(condition));
     return out;
@@ -315,7 +315,7 @@ export function prepareConditions(conditions: Condition[]): PreparedCondition[] 
  * @param condition The condition as given.
  * @returns Its SOQL and field key.
  */
-export function prepareCondition(condition: Condition): PreparedCondition {
+export function prepareCondition(condition: Readonly<Condition>): PreparedCondition {
     const field = normalizePath(condition.field, "where field");
     const op = condition.op;
     const forms = (condition.value !== undefined ? 1 : 0) + (condition.values !== undefined ? 1 : 0)

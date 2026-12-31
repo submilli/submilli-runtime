@@ -18,9 +18,9 @@ export interface ListIssuesOptions {
     /** Opaque cursor returned by a previous page. */
     cursor?: string;
     /** Repeated project ID filters. */
-    projects?: string[];
+    projects?: readonly string[];
     /** Repeated environment filters. */
-    environments?: string[];
+    environments?: readonly string[];
     /** Sentry search query; an explicit empty string includes all issues. */
     query?: string;
     /** Relative time period such as 24h. */
@@ -44,7 +44,7 @@ export interface ListIssueEventsOptions {
     /** Opaque cursor returned by a previous page. */
     cursor?: string;
     /** Repeated environment filters. */
-    environments?: string[];
+    environments?: readonly string[];
     /** Sentry event search query. */
     query?: string;
     /** Relative time period such as 24h. */
@@ -176,7 +176,7 @@ export function buildEventQuery(options: ListIssueEventsOptions): string {
     return "?" + parts.join("&");
 }
 
-function addRepeated(parts: string[], key: string, values: string[] | undefined): void {
+function addRepeated(parts: string[], key: string, values: readonly string[] | undefined): void {
     if (values === undefined) return;
     for (const value of values) addQuery(parts, key, value);
 }

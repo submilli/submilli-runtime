@@ -106,7 +106,7 @@ const DEFAULT_PAGE_SIZE = 50;
  * @param page Optional pagination; omitting it or its `first` uses the default page size of 50.
  * @returns `first`/`after` variables; `after` is present only when a cursor was given.
  */
-export function buildPageVars(page?: PageOptions): PageVars {
+export function buildPageVars(page?: Readonly<PageOptions>): PageVars {
     return { first: page?.first ?? DEFAULT_PAGE_SIZE, after: page?.after ?? undefined };
 }
 
@@ -116,7 +116,7 @@ export function buildPageVars(page?: PageOptions): PageVars {
  * @param page Optional pagination; omitting it or its `first` uses the default page size of 50.
  * @returns Variables for the issues query: `first`, optional `after`, and optional `filter`.
  */
-export function buildListIssuesVars(filter?: IssueFilter, page?: PageOptions): ListIssuesVars {
+export function buildListIssuesVars(filter?: IssueFilter, page?: Readonly<PageOptions>): ListIssuesVars {
     const pagination = buildPageVars(page);
     return {
         first: pagination.first,

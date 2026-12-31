@@ -129,6 +129,21 @@ Call `check` directly in the body of a function the package root
 root does not re-export, or a nested function. Helpers take values the
 exported function already checked.
 
+### Accept read-only inputs
+
+For exported functions and methods that only read an input, put `Readonly`
+on the parameter, as in `options: Readonly<ListOptions>`. Keep the properties
+of `ListOptions` assignable so a caller can set `options.cursor` between calls.
+
+`Readonly` is shallow. Declare array members as `fields?: readonly Field[]`,
+including arrays in nested input types. Callers can then supply a narrower
+array or replace the entire field. For arrays of objects, use
+`filters?: readonly Readonly<Filter>[]` when the package only reads the
+elements. This lets callers supply filters with narrower property types.
+For a separate array or record parameter,
+use `ids: readonly string[]` or `labels: Readonly<Record<string, string>>`.
+Carry these types through helpers that read the same values.
+
 ### Read caller values once
 
 An object, array or `Map` argument belongs to the caller. `main` can pass a
@@ -175,7 +190,7 @@ export interface MessageInput {
  * @param input The channel and the text to post.
  * @capability pied-piper.example/messages.post { channelId: $input.channelId }
  */
-export function postMessage(input: MessageInput): void {
+export function postMessage(input: Readonly<MessageInput>): void {
     const { channelId, text } = input;
     check("pied-piper.example/messages.post", { channelId: channelId });
     send(channelId, text);
@@ -188,7 +203,7 @@ export function postMessage(input: MessageInput): void {
  * @param text The message body.
  * @capability pied-piper.example/messages.broadcast { channelIds }
  */
-export function broadcast(channelIds: string[], text: string): void {
+export function broadcast(channelIds: readonly string[], text: string): void {
     const targets: string[] = [];
     for (const channelId of channelIds) {
         targets.push(channelId);
@@ -319,7 +334,7 @@ export interface CancelInput {
  * List one customer's orders, newest first.
  * @capability pied-piper.example/orders.list { customerId }
  */
-export function listOrders(customerId: string, page?: PageOptions): Page<Order> {
+export function listOrders(customerId: string, page?: Readonly<PageOptions>): Page<Order> {
     const query = pageQuery(page?.limit, page?.cursor);
     check("pied-piper.example/orders.list", { customerId: customerId });
     const path = "/customers/" + encodeComponent(customerId) + "/orders" + query;
@@ -332,7 +347,7 @@ export function listOrders(customerId: string, page?: PageOptions): Page<Order> 
  * policy filter sees the real customer even though the caller passes only an id.
  * @capability pied-piper.example/orders.cancel { customerId: string, orderId: $orderId, totalCents: number }
  */
-export function cancelOrder(orderId: string, input?: CancelInput): Order {
+export function cancelOrder(orderId: string, input?: Readonly<CancelInput>): Order {
     const reason = input?.reason;
     const order = fetchOrder(orderId);
     if (order === null) {

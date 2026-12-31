@@ -8,7 +8,7 @@ export class LinkedInTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getProfile(options: LinkedInGetProfileOptions): Result<LinkedInGetProfileData> {
+    getProfile(options: Readonly<LinkedInGetProfileOptions>): Result<LinkedInGetProfileData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         // The provider charges for, then refuses, company and school pages.
@@ -30,7 +30,7 @@ export class LinkedInTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getCompany(options: LinkedInGetCompanyOptions): Result<LinkedInGetCompanyData> {
+    getCompany(options: Readonly<LinkedInGetCompanyOptions>): Result<LinkedInGetCompanyData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/linkedin/company" + queryString(params), authHeaders());
@@ -49,7 +49,7 @@ export class LinkedInTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listCompanyPosts(options: LinkedInListCompanyPostsOptions): Result<LinkedInListCompanyPostsData> {
+    listCompanyPosts(options: Readonly<LinkedInListCompanyPostsOptions>): Result<LinkedInListCompanyPostsData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         integerParam(params, "page", options.page, false);
@@ -69,7 +69,7 @@ export class LinkedInTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    searchPosts(options: LinkedInSearchPostsOptions): Result<LinkedInSearchPostsData> {
+    searchPosts(options: Readonly<LinkedInSearchPostsOptions>): Result<LinkedInSearchPostsData> {
         const params = new Map<string, string>();
         stringParam(params, "query", options.query, true);
         stringParam(params, "date_posted", options.datePosted, false, ["last-hour", "last-day", "last-week", "last-month", "last-year"]);
@@ -91,7 +91,7 @@ export class LinkedInTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getPost(options: LinkedInGetPostOptions): Result<LinkedInGetPostData> {
+    getPost(options: Readonly<LinkedInGetPostOptions>): Result<LinkedInGetPostData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/linkedin/post" + queryString(params), authHeaders());
@@ -110,7 +110,7 @@ export class LinkedInTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getTranscript(options: LinkedInGetTranscriptOptions): Result<LinkedInGetTranscriptData> {
+    getTranscript(options: Readonly<LinkedInGetTranscriptOptions>): Result<LinkedInGetTranscriptData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/linkedin/post/transcript" + queryString(params), authHeaders());

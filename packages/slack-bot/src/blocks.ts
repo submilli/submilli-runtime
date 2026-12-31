@@ -6,8 +6,8 @@ import { SlackError } from "./error";
  * @param blocks Blocks to send, or `undefined` when omitted.
  */
 export function attachMessageBlocks(
-    body: { blocks?: Record<string, unknown>[] },
-    blocks: Record<string, unknown>[] | undefined,
+    body: { blocks?: readonly Readonly<Record<string, unknown>>[] },
+    blocks: readonly Readonly<Record<string, unknown>>[] | undefined,
 ): void {
     if (blocks === undefined || blocks.length === 0) return;
     if (blocks.length > 50) {

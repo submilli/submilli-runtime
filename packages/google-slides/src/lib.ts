@@ -174,7 +174,7 @@ export function getPage(presentationRef: string, pageObjectId: string): Page | n
 export function getThumbnail(
     presentationRef: string,
     pageObjectId: string,
-    options: GetThumbnailOptions = {},
+    options: Readonly<GetThumbnailOptions> = {},
 ): Thumbnail | null {
     const presentationId = normalizePresentationId(presentationRef);
     const cleanPageId = requireObjectId(pageObjectId, "pageObjectId");
@@ -236,8 +236,8 @@ export function createPresentation(title: string): Presentation {
  */
 export function replaceAllText(
     presentationRef: string,
-    replacements: TextReplacement[],
-    options: ReplaceAllTextOptions = {},
+    replacements: readonly Readonly<TextReplacement>[],
+    options: Readonly<ReplaceAllTextOptions> = {},
 ): ReplaceAllTextResult {
     const presentationId = normalizePresentationId(presentationRef);
     // Snapshot caller-supplied arrays/objects into fresh locals before validation and `check()`.
@@ -299,7 +299,7 @@ export function updateSpeakerNotes(
     presentationRef: string,
     slideObjectId: string,
     text: string,
-    options: UpdateSpeakerNotesOptions = {},
+    options: Readonly<UpdateSpeakerNotesOptions> = {},
 ): UpdateSpeakerNotesResult {
     const presentationId = normalizePresentationId(presentationRef);
     const cleanSlideId = requireObjectId(slideObjectId, "slideObjectId");
@@ -387,7 +387,7 @@ export function updateSpeakerNotes(
 export function duplicateSlide(
     presentationRef: string,
     slideObjectId: string,
-    options: DuplicateSlideOptions = {},
+    options: Readonly<DuplicateSlideOptions> = {},
 ): DuplicateSlideResult {
     const presentationId = normalizePresentationId(presentationRef);
     const cleanSlideId = requireObjectId(slideObjectId, "slideObjectId");
@@ -422,7 +422,7 @@ export function duplicateSlide(
 export function deleteSlide(
     presentationRef: string,
     slideObjectId: string,
-    options: DeleteSlideOptions = {},
+    options: Readonly<DeleteSlideOptions> = {},
 ): DeleteSlideResult {
     const presentationId = normalizePresentationId(presentationRef);
     const cleanSlideId = requireObjectId(slideObjectId, "slideObjectId");
@@ -453,8 +453,8 @@ export function deleteSlide(
  */
 export function batchUpdate(
     presentationRef: string,
-    updates: SlideUpdate[],
-    options: BatchUpdateOptions = {},
+    updates: readonly Readonly<SlideUpdate>[],
+    options: Readonly<BatchUpdateOptions> = {},
 ): BatchUpdateResult {
     const presentationId = normalizePresentationId(presentationRef);
     const { requiredRevisionId: rawRevisionId } = options;

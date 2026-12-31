@@ -70,7 +70,7 @@ const CODE_BG = "#f1f3f4";
 // Public entry points (helpers below callers)
 // ---------------------------------------------------------------------------
 
-export function validateBlocks(blocks: DocBlock[]): void {
+export function validateBlocks(blocks: readonly Readonly<DocBlock>[]): void {
     if (blocks.length === 0) {
         throw validationError("empty_blocks", "blocks cannot be empty");
     }
@@ -131,8 +131,8 @@ export function validateBlocks(blocks: DocBlock[]): void {
 
 export function executeWriteBlocks(
     runner: BlockRunner,
-    blocks: DocBlock[],
-    location: DocLocation,
+    blocks: readonly Readonly<DocBlock>[],
+    location: Readonly<DocLocation>,
     defaultTabId: string | undefined,
     requiredRevisionId: string | undefined,
 ): WriteBlocksResult {
@@ -185,7 +185,7 @@ export function executeWriteBlocks(
     while (i < blocks.length) {
         const current = blocks[i];
         if (isTextualBlock(current)) {
-            const chunk: DocBlock[] = [];
+            const chunk: Readonly<DocBlock>[] = [];
             while (i < blocks.length && isTextualBlock(blocks[i])) {
                 chunk.push(blocks[i]);
                 i += 1;
@@ -384,12 +384,12 @@ function validateInlineContent(content: InlineContent): void {
     }
 }
 
-function normalizeSpans(content: InlineContent): TextSpan[] {
+function normalizeSpans(content: InlineContent): readonly Readonly<TextSpan>[] {
     if (typeof content === "string") return [{ text: content }];
     return content;
 }
 
-function spanToTextStyle(span: TextSpan, forceBold: boolean): TextStylePatch | null {
+function spanToTextStyle(span: Readonly<TextSpan>, forceBold: boolean): TextStylePatch | null {
     const patch: TextStylePatch = {};
     let hasAny = false;
     if (forceBold || span.bold !== undefined) {
@@ -413,7 +413,7 @@ function spanToTextStyle(span: TextSpan, forceBold: boolean): TextStylePatch | n
     return hasAny ? patch : null;
 }
 
-function flattenListItems(items: ListItem[], baseLevel: number, out: FlatListItem[]): void {
+function flattenListItems(items: readonly Readonly<ListItem>[], baseLevel: number, out: FlatListItem[]): void {
     for (const item of items) {
         const level = item.nestingLevel !== undefined ? item.nestingLevel : baseLevel;
         if (!Number.isSafeInteger(level) || level < 0 || level > 8) {
@@ -501,7 +501,7 @@ function listTables(elements: StructuralElement[]): TableBlockElement[] {
 // Compilation of contiguous text/list blocks
 // ---------------------------------------------------------------------------
 
-function isTextualBlock(block: DocBlock): boolean {
+function isTextualBlock(block: Readonly<DocBlock>): boolean {
     return block.kind === "heading"
         || block.kind === "title"
         || block.kind === "subtitle"
@@ -512,7 +512,7 @@ function isTextualBlock(block: DocBlock): boolean {
 }
 
 function compileTextChunk(
-    blocks: DocBlock[],
+    blocks: readonly Readonly<DocBlock>[],
     startIndex: number,
     prependNewline: boolean,
     clearInheritedBullets: boolean,
@@ -688,11 +688,11 @@ function countLeadingTabs(text: string): number {
 
 function buildTablePopulateUpdates(
     tableEl: TableBlockElement,
-    block: TableBlock,
+    block: Readonly<TableBlock>,
     segmentId: string | undefined,
     tabId: string | undefined,
 ): DocUpdate[] {
-    const allRows: InlineContent[][] = [];
+    const allRows: (readonly InlineContent[])[] = [];
     if (block.headers !== undefined) allRows.push(block.headers);
     for (const row of block.rows) allRows.push(row);
 

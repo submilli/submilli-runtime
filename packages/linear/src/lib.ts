@@ -170,7 +170,7 @@ export interface IssueCreateInput {
     /** Priority: 0=none, 1=urgent, 2=high, 3=medium, 4=low. */
     priority?: number;
     /** Label UUIDs. */
-    labelIds?: string[];
+    labelIds?: readonly string[];
     /** Project UUID. */
     projectId?: string;
 }
@@ -188,7 +188,7 @@ export interface IssueUpdateInput {
     /** New priority 0-4. */
     priority?: number;
     /** Replace the label set. */
-    labelIds?: string[];
+    labelIds?: readonly string[];
     /** Move to this project UUID. */
     projectId?: string;
 }
@@ -295,7 +295,7 @@ export interface AgentSignalMetadata {
     /** Provider shown in the authentication prompt. */
     providerName?: string | null;
     /** Choices shown for a select signal. */
-    options?: AgentSelectOption[] | null;
+    options?: readonly Readonly<AgentSelectOption>[] | null;
 }
 
 /** One recorded session activity, including incoming user prompts. */
@@ -333,13 +333,13 @@ export interface AgentActivityCreateInput {
 /** Partial update; omitted fields remain unchanged. */
 export interface AgentSessionUpdateInput {
     /** Named external links; on update, replaces the entire list. */
-    externalUrls?: AgentSessionExternalUrl[];
+    externalUrls?: readonly Readonly<AgentSessionExternalUrl>[];
     /** Links to add without replacing existing links. */
-    addedExternalUrls?: AgentSessionExternalUrl[];
+    addedExternalUrls?: readonly Readonly<AgentSessionExternalUrl>[];
     /** URLs to remove. */
-    removedExternalUrls?: string[];
+    removedExternalUrls?: readonly string[];
     /** Replaces the complete plan. */
-    plan?: AgentPlanStep[];
+    plan?: readonly Readonly<AgentPlanStep>[];
     /** Session title, or null. */
     summary?: string | null;
 }
@@ -349,7 +349,7 @@ export interface AgentSessionCreateOnIssueInput {
     /** Target issue UUID. */
     issueId: string;
     /** Named external links; on update, replaces the entire list. */
-    externalUrls?: AgentSessionExternalUrl[];
+    externalUrls?: readonly Readonly<AgentSessionExternalUrl>[];
 }
 
 /** Input for proactively starting a session on a comment. */
@@ -357,7 +357,7 @@ export interface AgentSessionCreateOnCommentInput {
     /** Target comment UUID. */
     commentId: string;
     /** Named external links; on update, replaces the entire list. */
-    externalUrls?: AgentSessionExternalUrl[];
+    externalUrls?: readonly Readonly<AgentSessionExternalUrl>[];
 }
 
 
@@ -421,7 +421,7 @@ export function getIssue(id: string): Issue | null {
  * @returns One page of issues in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  * @capability linear.app/listIssues { teamId: string }
  */
-export function listIssues(filter?: IssueFilter, page?: PageOptions): Page<Issue> {
+export function listIssues(filter?: Readonly<IssueFilter>, page?: Readonly<PageOptions>): Page<Issue> {
     const teamId = filter?.teamId;
     let owned: IssueFilter | undefined;
     if (filter !== undefined) {
@@ -460,7 +460,7 @@ export function getTeam(id: string): Team | null {
  * @returns One page of teams in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  * @capability linear.app/listTeams {}
  */
-export function listTeams(page?: PageOptions): Page<Team> {
+export function listTeams(page?: Readonly<PageOptions>): Page<Team> {
     check("linear.app/listTeams", {});
     const envelope = graphqlPost(LIST_TEAMS_QUERY, buildPageVars(page)).json<GraphQlResponse<ListTeamsData>>();
     return requireData(envelope).teams;
@@ -472,7 +472,7 @@ export function listTeams(page?: PageOptions): Page<Team> {
  * @returns One page of projects in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  * @capability linear.app/listProjects {}
  */
-export function listProjects(page?: PageOptions): Page<Project> {
+export function listProjects(page?: Readonly<PageOptions>): Page<Project> {
     check("linear.app/listProjects", {});
     const envelope = graphqlPost(LIST_PROJECTS_QUERY, buildPageVars(page)).json<GraphQlResponse<ListProjectsData>>();
     return requireData(envelope).projects;
@@ -484,7 +484,7 @@ export function listProjects(page?: PageOptions): Page<Project> {
  * @returns One page of users in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  * @capability linear.app/listUsers {}
  */
-export function listUsers(page?: PageOptions): Page<User> {
+export function listUsers(page?: Readonly<PageOptions>): Page<User> {
     check("linear.app/listUsers", {});
     const envelope = graphqlPost(LIST_USERS_QUERY, buildPageVars(page)).json<GraphQlResponse<ListUsersData>>();
     return requireData(envelope).users;
@@ -500,7 +500,7 @@ export function listUsers(page?: PageOptions): Page<User> {
  * @returns The created issue.
  * @capability linear.app/createIssue { teamId: string }
  */
-export function createIssue(input: IssueCreateInput): Issue {
+export function createIssue(input: Readonly<IssueCreateInput>): Issue {
     const teamId = input.teamId;
     const title = input.title;
     const description = input.description;
@@ -532,7 +532,7 @@ export function createIssue(input: IssueCreateInput): Issue {
  * @returns The issue after the update.
  * @capability linear.app/updateIssue { teamId: string, projectId: string }
  */
-export function updateIssue(id: string, input: IssueUpdateInput): Issue {
+export function updateIssue(id: string, input: Readonly<IssueUpdateInput>): Issue {
     const title = input.title;
     const description = input.description;
     const assigneeId = input.assigneeId;
@@ -562,7 +562,7 @@ export function updateIssue(id: string, input: IssueUpdateInput): Issue {
  * @returns The created comment.
  * @capability linear.app/createComment { teamId: string }
  */
-export function createComment(input: CommentCreateInput): Comment {
+export function createComment(input: Readonly<CommentCreateInput>): Comment {
     const issueId = input.issueId;
     const body = input.body;
     const parentId = input.parentId;
@@ -618,7 +618,7 @@ function agentSessionTeamId(sessionId: string): string {
  * @returns One page of comments in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  * @capability linear.app/listComments { teamId: string }
  */
-export function listComments(issueId: string, page?: PageOptions): Page<Comment> {
+export function listComments(issueId: string, page?: Readonly<PageOptions>): Page<Comment> {
     check("linear.app/listComments", { teamId: issueTeamId(issueId) });
     const vars = buildEntityPageVars(issueId, page);
     const envelope = graphqlPost(LIST_COMMENTS_QUERY, vars).json<GraphQlResponse<IssueCommentsData>>();
@@ -643,7 +643,7 @@ export function getAgentSession(id: string): AgentSession {
  * @returns One page of session activities, including user prompts in `nodes`; while `pageInfo.hasNextPage` is true, pass `pageInfo.endCursor` as `after` for the next page.
  * @capability linear.app/listAgentActivities { teamId: string }
  */
-export function listAgentActivities(id: string, page?: PageOptions): Page<AgentActivity> {
+export function listAgentActivities(id: string, page?: Readonly<PageOptions>): Page<AgentActivity> {
     check("linear.app/listAgentActivities", { teamId: agentSessionTeamId(id) });
     const vars = buildEntityPageVars(id, page);
     const envelope = graphqlPost(LIST_AGENT_ACTIVITIES_QUERY, vars).json<GraphQlResponse<AgentActivitiesData>>();
@@ -655,7 +655,7 @@ export function listAgentActivities(id: string, page?: PageOptions): Page<AgentA
  * @returns The recorded activity.
  * @capability linear.app/createAgentActivity { teamId: string }
  */
-export function createAgentActivity(input: AgentActivityCreateInput): AgentActivity {
+export function createAgentActivity(input: Readonly<AgentActivityCreateInput>): AgentActivity {
     const { agentSessionId, content, ephemeral, id, signal, signalMetadata } = input;
     check("linear.app/createAgentActivity", { teamId: agentSessionTeamId(agentSessionId) });
     const owned: AgentActivityCreateInput = { agentSessionId: agentSessionId, content: content };
@@ -678,7 +678,7 @@ export function createAgentActivity(input: AgentActivityCreateInput): AgentActiv
  * @returns The session after the update.
  * @capability linear.app/updateAgentSession { teamId: string }
  */
-export function updateAgentSession(id: string, input: AgentSessionUpdateInput): AgentSession {
+export function updateAgentSession(id: string, input: Readonly<AgentSessionUpdateInput>): AgentSession {
     check("linear.app/updateAgentSession", { teamId: agentSessionTeamId(id) });
     const vars: UpdateAgentSessionVars = { id: id, input: input };
     const envelope = graphqlPost(UPDATE_AGENT_SESSION_QUERY, vars).json<GraphQlResponse<AgentSessionUpdateData>>();
@@ -690,7 +690,7 @@ export function updateAgentSession(id: string, input: AgentSessionUpdateInput): 
  * @returns The newly created agent session.
  * @capability linear.app/createAgentSessionOnIssue { teamId: string }
  */
-export function createAgentSessionOnIssue(input: AgentSessionCreateOnIssueInput): AgentSession {
+export function createAgentSessionOnIssue(input: Readonly<AgentSessionCreateOnIssueInput>): AgentSession {
     const { issueId, externalUrls } = input;
     check("linear.app/createAgentSessionOnIssue", { teamId: issueTeamId(issueId) });
     const owned: AgentSessionCreateOnIssueInput = { issueId: issueId };
@@ -705,7 +705,7 @@ export function createAgentSessionOnIssue(input: AgentSessionCreateOnIssueInput)
  * @returns The newly created agent session.
  * @capability linear.app/createAgentSessionOnComment { teamId: string }
  */
-export function createAgentSessionOnComment(input: AgentSessionCreateOnCommentInput): AgentSession {
+export function createAgentSessionOnComment(input: Readonly<AgentSessionCreateOnCommentInput>): AgentSession {
     const { commentId, externalUrls } = input;
     check("linear.app/createAgentSessionOnComment", { teamId: commentTeamId(commentId) });
     const owned: AgentSessionCreateOnCommentInput = { commentId: commentId };
@@ -722,7 +722,7 @@ function requireAgentSession(payload: AgentSessionPayload, operation: string): A
     return payload.agentSession;
 }
 
-function buildEntityPageVars(id: string, page: PageOptions | undefined): EntityPageVars {
+function buildEntityPageVars(id: string, page: Readonly<PageOptions> | undefined): EntityPageVars {
     const pagination = buildPageVars(page);
     return { id: id, first: pagination.first, after: pagination.after };
 }
@@ -814,7 +814,7 @@ interface AgentSessionUpdateData { agentSessionUpdate: AgentSessionPayload; }
 interface AgentSessionCreateOnIssueData { agentSessionCreateOnIssue: AgentSessionPayload; }
 interface AgentSessionCreateOnCommentData { agentSessionCreateOnComment: AgentSessionPayload; }
 interface CreateAgentActivityVars { input: AgentActivityCreateInput; }
-interface UpdateAgentSessionVars { id: string; input: AgentSessionUpdateInput; }
+interface UpdateAgentSessionVars { id: string; input: Readonly<AgentSessionUpdateInput>; }
 interface CreateAgentSessionOnIssueVars { input: AgentSessionCreateOnIssueInput; }
 interface CreateAgentSessionOnCommentVars { input: AgentSessionCreateOnCommentInput; }
 

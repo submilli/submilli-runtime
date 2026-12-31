@@ -27,7 +27,7 @@ import {
  * @param doc Document returned by `getDocument` or `createDocument`.
  * @returns Flat array of every tab in the document.
  */
-export function flattenTabs(doc: Document): Tab[] {
+export function flattenTabs(doc: Readonly<Document>): Tab[] {
     return flattenTabList(doc.tabs);
 }
 
@@ -37,7 +37,7 @@ export function flattenTabs(doc: Document): Tab[] {
  * @param tabIdOrTitle Exact tab ID or tab title.
  * @returns The matching `Tab`, or `null` when not found.
  */
-export function getTab(doc: Document, tabIdOrTitle: string): Tab | null {
+export function getTab(doc: Readonly<Document>, tabIdOrTitle: string): Tab | null {
     const all = flattenTabs(doc);
     for (const tab of all) {
         if (tab.tabProperties.tabId === tabIdOrTitle) return tab;
@@ -54,7 +54,7 @@ export function getTab(doc: Document, tabIdOrTitle: string): Tab | null {
  * @param options Optional tab selector and header/footer toggle.
  * @returns Plain text string.
  */
-export function toPlainText(doc: Document, options: PlainTextOptions = {}): string {
+export function toPlainText(doc: Readonly<Document>, options: Readonly<PlainTextOptions> = {}): string {
     const tabs = selectTabs(doc, options.tabId);
     const sections: string[] = [];
     for (const tab of tabs) {
@@ -90,7 +90,7 @@ export function toPlainText(doc: Document, options: PlainTextOptions = {}): stri
  * @param options Optional tab selector.
  * @returns Markdown string.
  */
-export function toMarkdown(doc: Document, options: TabFilterOptions = {}): string {
+export function toMarkdown(doc: Readonly<Document>, options: Readonly<TabFilterOptions> = {}): string {
     const tabs = selectTabs(doc, options.tabId);
     const sections: string[] = [];
     for (const tab of tabs) {
@@ -110,7 +110,7 @@ export function toMarkdown(doc: Document, options: TabFilterOptions = {}): strin
  * @param options Optional tab selector (`tabId`).
  * @returns Array of extracted tables with cell text and UTF-16 ranges.
  */
-export function extractTables(doc: Document, options: TabFilterOptions = {}): ExtractedTable[] {
+export function extractTables(doc: Readonly<Document>, options: Readonly<TabFilterOptions> = {}): ExtractedTable[] {
     const tabs = selectTabs(doc, options.tabId);
     const out: ExtractedTable[] = [];
     for (const tab of tabs) {
@@ -127,7 +127,7 @@ export function extractTables(doc: Document, options: TabFilterOptions = {}): Ex
  * @param options Optional tab filter, `matchCase` (default `true`), and `includeHeadersFooters`.
  * @returns Exact UTF-16 matches ready to pass into `batchUpdate`.
  */
-export function findText(doc: Document, query: string, options: FindTextOptions = {}): TextMatch[] {
+export function findText(doc: Readonly<Document>, query: string, options: Readonly<FindTextOptions> = {}): TextMatch[] {
     if (query.length === 0) return [];
     const matchCase = options.matchCase !== false;
     const tabs = selectTabs(doc, options.tabId);
@@ -153,7 +153,7 @@ export function findText(doc: Document, query: string, options: FindTextOptions 
  * @param anchorIdOrComment Either a `CommentThread` or its `anchorId` string.
  * @returns Anchored `DocRange` entries with `tabId` populated, or `[]` when unanchored/not found.
  */
-export function getCommentRanges(doc: Document, anchorIdOrComment: string | CommentThread): DocRange[] {
+export function getCommentRanges(doc: Readonly<Document>, anchorIdOrComment: string | Readonly<CommentThread>): DocRange[] {
     const anchorId = typeof anchorIdOrComment === "string" ? anchorIdOrComment : anchorIdOrComment.anchorId;
     if (anchorId.length === 0) return [];
     const out: DocRange[] = [];
@@ -234,7 +234,7 @@ function collectTabs(tab: Tab, out: Tab[]): void {
     }
 }
 
-function selectTabs(doc: Document, tabId: string | undefined): Tab[] {
+function selectTabs(doc: Readonly<Document>, tabId: string | undefined): Tab[] {
     if (tabId !== undefined && tabId.length > 0) {
         const found = getTab(doc, tabId);
         return found !== null ? [found] : [];

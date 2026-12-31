@@ -56,7 +56,7 @@ export interface PreparedPageMove {
  *
  * @param input Page creation input to validate.
  */
-export function validateCreatePageInput(input: CreatePageInput): void {
+export function validateCreatePageInput(input: Readonly<CreatePageInput>): void {
     // Called for its validation; `createPage` resolves the ID again when it creates the page.
     parentIdFrom(input.parent.type, input.parent.id);
     validatePageFields(input);
@@ -67,7 +67,7 @@ export function validateCreatePageInput(input: CreatePageInput): void {
  *
  * @param input Page creation input whose properties, content, icon, and cover are validated.
  */
-export function validatePageFields(input: CreatePageInput): void {
+export function validatePageFields(input: Readonly<CreatePageInput>): void {
     if (input.properties !== undefined) propertyObject(input.properties);
     if (input.content !== undefined) contentJson(input.content);
     if (input.icon !== undefined) fileReferenceJson(input.icon);
@@ -97,7 +97,7 @@ export function createPage(parentId: string, input: CreatePageInput): NotionPage
  * @param input Fields to change; at least one must be set. A `null` icon or cover removes it, as the clear flags do.
  * @returns The updated page.
  */
-export function updatePage(pageId: string, input: UpdatePageInput): NotionPage {
+export function updatePage(pageId: string, input: Readonly<UpdatePageInput>): NotionPage {
     const fields: string[] = [];
     const icon = input.icon;
     const cover = input.cover;

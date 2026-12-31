@@ -9,7 +9,7 @@ interface MessageBody {
     thread_ts?: string;
     unfurl_links?: boolean;
     unfurl_media?: boolean;
-    blocks?: Record<string, unknown>[];
+    blocks?: readonly Readonly<Record<string, unknown>>[];
     metadata?: MessageMetadata;
 }
 

@@ -8,7 +8,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    searchPosts(options: TwitterSearchPostsOptions): Result<TwitterSearchPostsData> {
+    searchPosts(options: Readonly<TwitterSearchPostsOptions>): Result<TwitterSearchPostsData> {
         const params = new Map<string, string>();
         stringParam(params, "query", options.query, true);
         stringParam(params, "cursor", options.cursor, false);
@@ -29,7 +29,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getProfile(options: TwitterGetProfileOptions): Result<TwitterGetProfileData> {
+    getProfile(options: Readonly<TwitterGetProfileOptions>): Result<TwitterGetProfileData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, true);
         stringParam(params, "cache_max_age", options.cacheMaxAge, false, ["1d", "3d", "7d", "14d", "30d"]);
@@ -49,7 +49,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listUserTweets(options: TwitterListUserTweetsOptions): Result<TwitterListUserTweetsData> {
+    listUserTweets(options: Readonly<TwitterListUserTweetsOptions>): Result<TwitterListUserTweetsData> {
         const params = new Map<string, string>();
         stringParam(params, "handle", options.handle, true);
         booleanParam(params, "trim", options.trim, false);
@@ -69,7 +69,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getTweet(options: TwitterGetTweetOptions): Result<TwitterGetTweetData> {
+    getTweet(options: Readonly<TwitterGetTweetOptions>): Result<TwitterGetTweetData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         booleanParam(params, "trim", options.trim, false);
@@ -90,7 +90,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getTranscript(options: TwitterGetTranscriptOptions): Result<TwitterGetTranscriptData> {
+    getTranscript(options: Readonly<TwitterGetTranscriptOptions>): Result<TwitterGetTranscriptData> {
         const params = new Map<string, string>();
         booleanParam(params, "allow_long_transcription", options.allowLongTranscription, false);
         stringParam(params, "url", options.url, true);
@@ -111,7 +111,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getCommunity(options: TwitterGetCommunityOptions): Result<TwitterGetCommunityData> {
+    getCommunity(options: Readonly<TwitterGetCommunityOptions>): Result<TwitterGetCommunityData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/twitter/community" + queryString(params), authHeaders());
@@ -130,7 +130,7 @@ export class TwitterTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listCommunityTweets(options: TwitterListCommunityTweetsOptions): Result<TwitterListCommunityTweetsData> {
+    listCommunityTweets(options: Readonly<TwitterListCommunityTweetsOptions>): Result<TwitterListCommunityTweetsData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/twitter/community/tweets" + queryString(params), authHeaders());

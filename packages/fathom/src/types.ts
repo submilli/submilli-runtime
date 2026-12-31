@@ -15,13 +15,13 @@ export interface ListMeetingsOptions {
     /** Return meetings created before this RFC 3339 timestamp (with timezone). */
     createdBefore?: string;
     /** Filter by email addresses of users who recorded the meetings. */
-    recordedBy?: string[];
+    recordedBy?: readonly string[];
     /** Filter by one or more Fathom team names. */
-    teams?: string[];
+    teams?: readonly string[];
     /** Filter by calendar invitee email addresses. */
-    calendarInvitees?: string[];
+    calendarInvitees?: readonly string[];
     /** Filter by company email domains of calendar invitees (e.g. `acme.com`). */
-    calendarInviteesDomains?: string[];
+    calendarInviteesDomains?: readonly string[];
     /** Filter by internal vs external calendar invitees. */
     calendarInviteesDomainsType?: InviteeDomainFilter;
     /** Filter by meeting type name (discoverable via `listMeetingTypes`). */

@@ -240,7 +240,7 @@ const API = "https://docs.googleapis.com/v1/";
  * @returns The parsed `Document`, or `null` when the document does not exist (HTTP 404).
  * @capability submilli/google-docs.getDocument { documentId: string }
  */
-export function getDocument(docRef: string, options: GetDocumentOptions = {}): Document | null {
+export function getDocument(docRef: string, options: Readonly<GetDocumentOptions> = {}): Document | null {
     const documentId = normalizeDocumentId(docRef);
     const modes = resolveDocumentViewModes(options);
     check("submilli/google-docs.getDocument", { documentId: documentId });
@@ -254,7 +254,7 @@ export function getDocument(docRef: string, options: GetDocumentOptions = {}): D
  * @returns The created `Document` with its `documentId`, `revisionId`, and `tabs`.
  * @capability submilli/google-docs.createDocument {}
  */
-export function createDocument(title: string, options: CreateDocumentOptions = {}): Document {
+export function createDocument(title: string, options: Readonly<CreateDocumentOptions> = {}): Document {
     const cleanTitle = title.trim();
     if (cleanTitle.length === 0) {
         throw validationError("invalid_input", "title cannot be empty");
@@ -285,8 +285,8 @@ export function createDocument(title: string, options: CreateDocumentOptions = {
  */
 export function batchUpdate(
     docRef: string,
-    updates: DocUpdate[],
-    options: BatchUpdateOptions = {},
+    updates: readonly Readonly<DocUpdate>[],
+    options: Readonly<BatchUpdateOptions> = {},
 ): BatchUpdateResult {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.batchUpdate", { documentId: documentId });
@@ -305,16 +305,16 @@ export function batchUpdate(
  */
 export function addComment(
     docRef: string,
-    range: DocRange,
+    range: Readonly<DocRange>,
     content: string,
-    options: AddCommentOptions = {},
+    options: Readonly<AddCommentOptions> = {},
 ): CommentThread {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.addComment", { documentId: documentId });
     const first = sendCommentRequest(
         documentId,
         encodeInsertComment(
-            { kind: "insertComment", range: range, content: content, assigneeEmailAddress: options.assigneeEmailAddress },
+            { range: range, content: content, assigneeEmailAddress: options.assigneeEmailAddress },
             undefined,
         ),
         options,
@@ -337,8 +337,8 @@ export function addComment(
 export function replyToComment(
     docRef: string,
     commentId: string,
-    input: ReplyToCommentInput,
-    options: CommentMutationOptions = {},
+    input: Readonly<ReplyToCommentInput>,
+    options: Readonly<CommentMutationOptions> = {},
 ): CommentPost {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.replyToComment", { documentId: documentId });
@@ -373,7 +373,7 @@ export function updateCommentPost(
     commentId: string,
     postId: string,
     content: string,
-    options: CommentMutationOptions = {},
+    options: Readonly<CommentMutationOptions> = {},
 ): void {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.updateCommentPost", { documentId: documentId });
@@ -394,7 +394,7 @@ export function updateCommentPost(
 export function deleteComment(
     docRef: string,
     commentId: string,
-    options: CommentMutationOptions = {},
+    options: Readonly<CommentMutationOptions> = {},
 ): void {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.deleteComment", { documentId: documentId });
@@ -417,7 +417,7 @@ export function deleteCommentReply(
     docRef: string,
     commentId: string,
     postId: string,
-    options: CommentMutationOptions = {},
+    options: Readonly<CommentMutationOptions> = {},
 ): void {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.deleteCommentReply", { documentId: documentId });
@@ -439,8 +439,8 @@ export function deleteCommentReply(
  */
 export function appendBlocks(
     docRef: string,
-    blocks: DocBlock[],
-    options: WriteBlocksOptions = {},
+    blocks: readonly Readonly<DocBlock>[],
+    options: Readonly<WriteBlocksOptions> = {},
 ): WriteBlocksResult {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.appendBlocks", { documentId: documentId });
@@ -465,9 +465,9 @@ export function appendBlocks(
  */
 export function insertBlocks(
     docRef: string,
-    location: DocLocation,
-    blocks: DocBlock[],
-    options: WriteBlocksOptions = {},
+    location: Readonly<DocLocation>,
+    blocks: readonly Readonly<DocBlock>[],
+    options: Readonly<WriteBlocksOptions> = {},
 ): WriteBlocksResult {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.insertBlocks", { documentId: documentId });
@@ -491,8 +491,8 @@ export function insertBlocks(
  */
 export function replaceAllText(
     docRef: string,
-    replacements: TextReplacement[],
-    options: ReplaceAllTextOptions = {},
+    replacements: readonly Readonly<TextReplacement>[],
+    options: Readonly<ReplaceAllTextOptions> = {},
 ): ReplaceTextResult {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.replaceAllText", { documentId: documentId });
@@ -543,7 +543,7 @@ function blockRunner(documentId: string): BlockRunner {
 function sendCommentRequest(
     documentId: string,
     request: Record<string, unknown>,
-    options: CommentMutationOptions,
+    options: Readonly<CommentMutationOptions>,
 ): UpdateReply | undefined {
     const res = postBatchUpdate(documentId, [request], {
         requiredRevisionId: options.requiredRevisionId,
@@ -557,8 +557,8 @@ function sendCommentRequest(
 
 function sendBatchUpdate(
     documentId: string,
-    updates: DocUpdate[],
-    options: BatchUpdateOptions,
+    updates: readonly Readonly<DocUpdate>[],
+    options: Readonly<BatchUpdateOptions>,
 ): BatchUpdateResult {
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
@@ -573,7 +573,7 @@ function sendBatchUpdate(
 function postBatchUpdate(
     documentId: string,
     requests: Record<string, unknown>[],
-    options: BatchUpdateOptions,
+    options: Readonly<BatchUpdateOptions>,
 ): BatchUpdateResult {
     const requiredRevisionId = options.requiredRevisionId;
     const targetRevisionId = options.targetRevisionId;

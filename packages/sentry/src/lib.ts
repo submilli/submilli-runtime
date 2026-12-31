@@ -92,7 +92,7 @@ export interface PageResult<T> {
  * @returns One page of organizations visible to the token, with the cursor for the next page.
  * @capability sentry.io/organizations.list {}
  */
-export function listOrganizations(page: PageOptions = {}): PageResult<Organization> {
+export function listOrganizations(page: Readonly<PageOptions> = {}): PageResult<Organization> {
     const { limit, cursor } = page;
     check("sentry.io/organizations.list", {});
     const response = sentryGet("/organizations/" + buildPageQuery(limit, cursor));
@@ -107,7 +107,7 @@ export function listOrganizations(page: PageOptions = {}): PageResult<Organizati
  * @returns One page of the organization's projects, with the cursor for the next page.
  * @capability sentry.io/projects.list { organization: string }
  */
-export function listProjects(organization: string, page: PageOptions = {}): PageResult<Project> {
+export function listProjects(organization: string, page: Readonly<PageOptions> = {}): PageResult<Project> {
     const slug = requireText(organization, "organization");
     const { limit, cursor } = page;
     check("sentry.io/projects.list", { organization: slug });
@@ -123,7 +123,7 @@ export function listProjects(organization: string, page: PageOptions = {}): Page
  * @returns One page of issues, with the cursor for the next page; empty `items` when nothing matches.
  * @capability sentry.io/issues.list { organization: string, projects: string[] }
  */
-export function listIssues(organization: string, options: ListIssuesOptions = {}): PageResult<Issue> {
+export function listIssues(organization: string, options: Readonly<ListIssuesOptions> = {}): PageResult<Issue> {
     const slug = requireText(organization, "organization");
     const {
         limit,
@@ -193,7 +193,7 @@ export function listIssueEvents(
     organization: string,
     project: string,
     issueId: string,
-    options: ListIssueEventsOptions = {},
+    options: Readonly<ListIssueEventsOptions> = {},
 ): PageResult<EventSummary> {
     const slug = requireText(organization, "organization");
     const projectSlug = requireText(project, "project");
@@ -255,7 +255,7 @@ export function getIssueEvent(
  * @returns The issue as updated by Sentry.
  * @capability sentry.io/issues.update { organization: string, project: string, issue: string }
  */
-export function updateIssue(organization: string, project: string, issueId: string, input: UpdateIssueInput): Issue {
+export function updateIssue(organization: string, project: string, issueId: string, input: Readonly<UpdateIssueInput>): Issue {
     const slug = requireText(organization, "organization");
     const projectSlug = requireText(project, "project");
     const issue = requireText(issueId, "issueId");

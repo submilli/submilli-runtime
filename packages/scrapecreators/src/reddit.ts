@@ -65,7 +65,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getSubreddit(options: RedditGetSubredditOptions = {}): Result<RedditGetSubredditData> {
+    getSubreddit(options: Readonly<RedditGetSubredditOptions> = {}): Result<RedditGetSubredditData> {
         const params = new Map<string, string>();
         stringParam(params, "subreddit", options.subreddit, false);
         stringParam(params, "url", options.url, false);
@@ -87,7 +87,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listSubredditPosts(options: RedditListSubredditPostsOptions): Result<RedditListSubredditPostsData> {
+    listSubredditPosts(options: Readonly<RedditListSubredditPostsOptions>): Result<RedditListSubredditPostsData> {
         const params = new Map<string, string>();
         stringParam(params, "subreddit", options.subreddit, true);
         stringParam(params, "timeframe", options.timeframe, false, ["all", "day", "week", "month", "year"]);
@@ -113,7 +113,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    searchSubreddit(options: RedditSearchSubredditOptions): Result<RedditSearchSubredditData> {
+    searchSubreddit(options: Readonly<RedditSearchSubredditOptions>): Result<RedditSearchSubredditData> {
         const params = new Map<string, string>();
         stringParam(params, "subreddit", options.subreddit, true);
         stringParam(params, "query", options.query, false);
@@ -140,7 +140,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getPost(options: RedditGetPostOptions): Result<RedditGetPostData> {
+    getPost(options: Readonly<RedditGetPostOptions>): Result<RedditGetPostData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         const response = get("https://api.scrapecreators.com/v1/reddit/post" + queryString(params), authHeaders());
@@ -161,7 +161,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    listComments(options: RedditListCommentsOptions): Result<RedditListCommentsData> {
+    listComments(options: Readonly<RedditListCommentsOptions>): Result<RedditListCommentsData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         stringParam(params, "cursor", options.cursor, false);
@@ -189,7 +189,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    getTranscript(options: RedditGetTranscriptOptions): Result<RedditGetTranscriptData> {
+    getTranscript(options: Readonly<RedditGetTranscriptOptions>): Result<RedditGetTranscriptData> {
         const params = new Map<string, string>();
         stringParam(params, "url", options.url, true);
         stringParam(params, "language", options.language, false);
@@ -210,7 +210,7 @@ export class RedditTransport {
      * @param options Provider controls; omit optional values to retain provider defaults.
      * @returns One typed response and its complete raw JSON.
      */
-    search(options: RedditSearchOptions): Result<RedditSearchData> {
+    search(options: Readonly<RedditSearchOptions>): Result<RedditSearchData> {
         const params = new Map<string, string>();
         stringParam(params, "query", options.query, true);
         stringParam(params, "filter", options.filter, false, ["posts", "comments"]);

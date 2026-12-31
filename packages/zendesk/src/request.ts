@@ -27,7 +27,7 @@ const TYPES = ["question", "incident", "problem", "task"];
  * A custom field's value: text (also dates `YYYY-MM-DD` and drop-down tags), a
  * number, a checkbox, a multi-select's tags, or null to clear it.
  */
-export type CustomValue = string | number | boolean | string[] | null;
+export type CustomValue = string | number | boolean | readonly string[] | null;
 
 /** One custom field to write: its id, from `listTicketFields`, and its value. */
 export interface CustomFieldWrite {
@@ -152,7 +152,7 @@ export function requireDate(value: string, argument: string): string {
  */
 export function customValue(value: CustomValue, argument: string): CustomValue {
     if (typeof value === "number" && !Number.isFinite(value)) throw validationError("invalid_input", argument + " must be a finite number");
-    if (Array.isArray(value)) {
+    if (value !== null && typeof value === "object") {
         const tags: string[] = [];
         for (const tag of value) tags.push(normalizeTag(tag, argument));
         return tags;

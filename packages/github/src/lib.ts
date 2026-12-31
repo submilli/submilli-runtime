@@ -704,7 +704,7 @@ export interface CommitFilesInput {
     /** Commit message. */
     message: string;
     /** File writes and deletions; aggregate written content must stay within 10485760 bytes. */
-    changes: CommitFileChange[];
+    changes: readonly Readonly<CommitFileChange>[];
 }
 
 /** Input for creating a branch. */
@@ -720,7 +720,7 @@ export interface ListIssuesOptions {
     /** Filter by state; both states when omitted. */
     state?: "OPEN" | "CLOSED";
     /** Only issues carrying these label names. */
-    labels?: string[];
+    labels?: readonly string[];
     /** Sort field (default UPDATED_AT). */
     orderBy?: "CREATED_AT" | "UPDATED_AT" | "COMMENTS";
     /** Sort direction (default DESC). */
@@ -750,9 +750,9 @@ export interface CreateIssueInput {
     /** Issue body (Markdown). */
     body?: string;
     /** Logins of users to assign. */
-    assignees?: string[];
+    assignees?: readonly string[];
     /** Label names to apply. */
-    labels?: string[];
+    labels?: readonly string[];
     /** Milestone number to associate. */
     milestone?: number;
 }
@@ -766,9 +766,9 @@ export interface UpdateIssueInput {
     /** True to remove the body. */
     clearBody?: boolean;
     /** Replacement assignee logins. */
-    assignees?: string[];
+    assignees?: readonly string[];
     /** Replacement label names. */
-    labels?: string[];
+    labels?: readonly string[];
     /** Milestone number to set. */
     milestone?: number;
     /** True to remove the milestone. */
@@ -866,7 +866,7 @@ export interface CreateReviewInput {
     /** Commit SHA the review applies to; the head commit when omitted. */
     commitId?: string;
     /** Inline comments to attach. */
-    comments?: ReviewCommentInput[];
+    comments?: readonly Readonly<ReviewCommentInput>[];
 }
 
 /** A GitHub API or package validation error with retry and rate-limit metadata. */
@@ -1411,7 +1411,7 @@ export function getViewer(): User {
  * @returns One page of teams the authenticated user belongs to; `nextPageToken` is "" on the last page.
  * @capability github.com/teams.list {}
  */
-export function listTeams(options: PageOptions = {}): PageResult<Team> {
+export function listTeams(options: Readonly<PageOptions> = {}): PageResult<Team> {
     check("github.com/teams.list", {});
     const response = githubGet("/user/teams", pageQuery(options));
     const data = response.json<ApiTeam[]>();
@@ -1427,7 +1427,7 @@ export function listTeams(options: PageOptions = {}): PageResult<Team> {
  * @returns One page of team members; `nextPageToken` is "" on the last page.
  * @capability github.com/teamMembers.list { org: string, teamSlug: string }
  */
-export function listTeamMembers(org: string, teamSlug: string, options: PageOptions = {}): PageResult<User> {
+export function listTeamMembers(org: string, teamSlug: string, options: Readonly<PageOptions> = {}): PageResult<User> {
     check("github.com/teamMembers.list", { org: org, teamSlug: teamSlug });
     const path = "/orgs/" + segment(org, "organization") + "/teams/" + segment(teamSlug, "team slug") + "/members";
     const response = githubGet(path, pageQuery(options));
@@ -1443,7 +1443,7 @@ export function listTeamMembers(org: string, teamSlug: string, options: PageOpti
  * @returns One page of repository hits, each with a relevance `score`, plus `totalCount` and `incompleteResults`; `nextPageToken` is "" on the last page.
  * @capability github.com/repositories.search { query: string }
  */
-export function searchRepositories(query: string, options: SearchOptions = {}): SearchPageResult<RepositorySearchHit> {
+export function searchRepositories(query: string, options: Readonly<SearchOptions> = {}): SearchPageResult<RepositorySearchHit> {
     requireText(query, "query");
     check("github.com/repositories.search", { query: query });
     const response = githubGet("/search/repositories", searchQuery(query, options));
@@ -1462,7 +1462,7 @@ export function searchRepositories(query: string, options: SearchOptions = {}): 
  * @returns One page of code hits, each with file name, path, SHA and repository, plus `totalCount` and `incompleteResults`; `nextPageToken` is "" on the last page.
  * @capability github.com/code.search { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function searchCode(repository: RepositoryRef, query: string, options: SearchOptions = {}): SearchPageResult<CodeSearchHit> {
+export function searchCode(repository: Readonly<RepositoryRef>, query: string, options: Readonly<SearchOptions> = {}): SearchPageResult<CodeSearchHit> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -1489,7 +1489,7 @@ export function searchCode(repository: RepositoryRef, query: string, options: Se
  * @returns One page of user hits, each with a relevance `score`, plus `totalCount` and `incompleteResults`; `nextPageToken` is "" on the last page.
  * @capability github.com/users.search {}
  */
-export function searchUsers(query: string, options: SearchOptions = {}): SearchPageResult<UserSearchHit> {
+export function searchUsers(query: string, options: Readonly<SearchOptions> = {}): SearchPageResult<UserSearchHit> {
     check("github.com/users.search", {});
     requireText(query, "query");
     const response = githubGet("/search/users", searchQuery(query, options));
@@ -1519,7 +1519,7 @@ export function getRateLimit(): RateLimit {
  * @returns The repository metadata, or `null` when it does not exist or is not visible to the token.
  * @capability github.com/repositories.get { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function getRepository(repository: RepositoryRef): Repository | null {
+export function getRepository(repository: Readonly<RepositoryRef>): Repository | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -1534,7 +1534,7 @@ export function getRepository(repository: RepositoryRef): Repository | null {
  * @returns The branch with its head commit SHA, or `null` when it does not exist.
  * @capability github.com/branches.get { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function getBranch(repository: RepositoryRef, branch: string): Branch | null {
+export function getBranch(repository: Readonly<RepositoryRef>, branch: string): Branch | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryContext(owner, name, "branch", branch);
@@ -1549,7 +1549,7 @@ export function getBranch(repository: RepositoryRef, branch: string): Branch | n
  * @returns One page of branches; `nextPageToken` is "" on the last page.
  * @capability github.com/branches.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listBranches(repository: RepositoryRef, options: PageOptions = {}): PageResult<Branch> {
+export function listBranches(repository: Readonly<RepositoryRef>, options: Readonly<PageOptions> = {}): PageResult<Branch> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -1567,7 +1567,7 @@ export function listBranches(repository: RepositoryRef, options: PageOptions = {
  * @returns One page of commits without stats or file lists; `nextPageToken` is "" on the last page.
  * @capability github.com/commits.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listCommits(repository: RepositoryRef, options: ListCommitsOptions = {}): PageResult<Commit> {
+export function listCommits(repository: Readonly<RepositoryRef>, options: Readonly<ListCommitsOptions> = {}): PageResult<Commit> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { sha, path, author, since, until, limit, pageToken } = options;
@@ -1595,7 +1595,7 @@ export function listCommits(repository: RepositoryRef, options: ListCommitsOptio
  * @returns The commit at the requested detail level, or `null` when the ref does not exist.
  * @capability github.com/commits.get { owner: string, repo: string, ref: string, branch: string, path: string, treeSha: string, head: string, base: string }
  */
-export function getCommit(repository: RepositoryRef, ref: string, detail: CommitDetail = "stats"): Commit | null {
+export function getCommit(repository: Readonly<RepositoryRef>, ref: string, detail: CommitDetail = "stats"): Commit | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryContext(owner, name, "ref", ref);
@@ -1610,7 +1610,7 @@ export function getCommit(repository: RepositoryRef, ref: string, detail: Commit
  * @returns One page of releases; `nextPageToken` is "" on the last page.
  * @capability github.com/releases.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listReleases(repository: RepositoryRef, options: PageOptions = {}): PageResult<Release> {
+export function listReleases(repository: Readonly<RepositoryRef>, options: Readonly<PageOptions> = {}): PageResult<Release> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -1627,7 +1627,7 @@ export function listReleases(repository: RepositoryRef, options: PageOptions = {
  * @returns The latest published release, or `null` when the repository has none.
  * @capability github.com/releases.getLatest { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function getLatestRelease(repository: RepositoryRef): Release | null {
+export function getLatestRelease(repository: Readonly<RepositoryRef>): Release | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -1644,7 +1644,7 @@ export function getLatestRelease(repository: RepositoryRef): Release | null {
  * @returns The file with its raw `bytes`, SHA and size, or `null` when the path does not exist.
  * @capability github.com/contents.readFile { owner: string, repo: string, path: string, ref: string, branch: string, treeSha: string, head: string, base: string }
  */
-export function readFile(repository: RepositoryRef, path: string, options: FileReadOptions = {}): RepositoryFile | null {
+export function readFile(repository: Readonly<RepositoryRef>, path: string, options: Readonly<FileReadOptions> = {}): RepositoryFile | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { ref, maxBytes } = options;
@@ -1661,7 +1661,7 @@ export function readFile(repository: RepositoryRef, path: string, options: FileR
  * @returns The file with its decoded `text`, SHA and size, or `null` when the path does not exist.
  * @capability github.com/contents.readTextFile { owner: string, repo: string, path: string, ref: string, branch: string, treeSha: string, head: string, base: string }
  */
-export function readTextFile(repository: RepositoryRef, path: string, options: FileReadOptions = {}): RepositoryTextFile | null {
+export function readTextFile(repository: Readonly<RepositoryRef>, path: string, options: Readonly<FileReadOptions> = {}): RepositoryTextFile | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { ref, maxBytes } = options;
@@ -1705,7 +1705,7 @@ function strictUtf8(path: string, bytes: Uint8Array): string {
  * @returns The direct entries of the directory, each with its type, name, path, SHA and size.
  * @capability github.com/contents.listDirectory { owner: string, repo: string, path: string, ref: string, branch: string, treeSha: string, head: string, base: string }
  */
-export function listDirectory(repository: RepositoryRef, path: string, options: DirectoryOptions = {}): DirectoryEntry[] {
+export function listDirectory(repository: Readonly<RepositoryRef>, path: string, options: Readonly<DirectoryOptions> = {}): DirectoryEntry[] {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { ref } = options;
@@ -1738,7 +1738,7 @@ export function listDirectory(repository: RepositoryRef, path: string, options: 
  * @returns The tree with its SHA, entries and a `truncated` flag, or `null` when the tree does not exist.
  * @capability github.com/trees.get { owner: string, repo: string, treeSha: string, branch: string, path: string, ref: string, head: string, base: string }
  */
-export function getTree(repository: RepositoryRef, treeSha: string, recursive: boolean = false): RepositoryTree | null {
+export function getTree(repository: Readonly<RepositoryRef>, treeSha: string, recursive: boolean = false): RepositoryTree | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryContext(owner, name, "treeSha", treeSha);
@@ -1767,7 +1767,7 @@ export function getTree(repository: RepositoryRef, treeSha: string, recursive: b
  * @returns The created branch with its name and starting SHA.
  * @capability github.com/branches.create { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function createBranch(repository: RepositoryRef, input: CreateBranchInput): Branch {
+export function createBranch(repository: Readonly<RepositoryRef>, input: Readonly<CreateBranchInput>): Branch {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name: repo } = canonicalRepository(requestedOwner, requestedName);
     const { name: requested, fromSha } = input;
@@ -1785,7 +1785,7 @@ export function createBranch(repository: RepositoryRef, input: CreateBranchInput
  * @param branch Branch name to delete.
  * @capability github.com/branches.delete { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function deleteBranch(repository: RepositoryRef, branch: string): void {
+export function deleteBranch(repository: Readonly<RepositoryRef>, branch: string): void {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name: repo } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryContext(owner, repo, "branch", branch);
@@ -1800,7 +1800,7 @@ export function deleteBranch(repository: RepositoryRef, branch: string): void {
  * @returns The created commit, including its stats and per-file patches.
  * @capability github.com/commits.create { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function commitFiles(repository: RepositoryRef, input: CommitFilesInput): Commit {
+export function commitFiles(repository: Readonly<RepositoryRef>, input: Readonly<CommitFilesInput>): Commit {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { branch: requestedBranch, expectedHeadSha, message, changes } = input;
@@ -1863,7 +1863,7 @@ export function commitFiles(repository: RepositoryRef, input: CommitFilesInput):
  * @returns The issue, or `null` when the number does not exist; throws if the number is a pull request.
  * @capability github.com/issues.get { owner: string, repo: string, number: number, base: string }
  */
-export function getIssue(repository: RepositoryRef, number: number): Issue | null {
+export function getIssue(repository: Readonly<RepositoryRef>, number: number): Issue | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -1883,7 +1883,7 @@ export function getIssue(repository: RepositoryRef, number: number): Issue | nul
  * @returns One page of issues, excluding pull requests; `nextPageToken` is "" on the last page.
  * @capability github.com/issues.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listIssues(repository: RepositoryRef, options: ListIssuesOptions = {}): PageResult<Issue> {
+export function listIssues(repository: Readonly<RepositoryRef>, options: Readonly<ListIssuesOptions> = {}): PageResult<Issue> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { state, labels: requestedLabels, orderBy, direction, limit, pageToken: cursor } = options;
@@ -1943,7 +1943,7 @@ export function listIssues(repository: RepositoryRef, options: ListIssuesOptions
  * @returns One page of issues with `totalCount` and `incompleteResults`; `nextPageToken` is "" on the last page.
  * @capability github.com/issues.search { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function searchIssues(repository: RepositoryRef, query: string, options: SearchOptions = {}): SearchPageResult<Issue> {
+export function searchIssues(repository: Readonly<RepositoryRef>, query: string, options: Readonly<SearchOptions> = {}): SearchPageResult<Issue> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -1957,7 +1957,7 @@ export function searchIssues(repository: RepositoryRef, query: string, options: 
  * @returns The created issue.
  * @capability github.com/issues.create { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function createIssue(repository: RepositoryRef, input: CreateIssueInput): Issue {
+export function createIssue(repository: Readonly<RepositoryRef>, input: Readonly<CreateIssueInput>): Issue {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const {
@@ -1998,7 +1998,7 @@ export function createIssue(repository: RepositoryRef, input: CreateIssueInput):
  * @returns The updated issue.
  * @capability github.com/issues.update { owner: string, repo: string, number: number, base: string }
  */
-export function updateIssue(repository: RepositoryRef, number: number, input: UpdateIssueInput): Issue {
+export function updateIssue(repository: Readonly<RepositoryRef>, number: number, input: Readonly<UpdateIssueInput>): Issue {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const {
@@ -2048,7 +2048,7 @@ export function updateIssue(repository: RepositoryRef, number: number, input: Up
  * @returns One page of comments on the issue; `nextPageToken` is "" on the last page.
  * @capability github.com/issueComments.list { owner: string, repo: string, number: number, base: string }
  */
-export function listIssueComments(repository: RepositoryRef, number: number, options: PageOptions = {}): PageResult<Comment> {
+export function listIssueComments(repository: Readonly<RepositoryRef>, number: number, options: Readonly<PageOptions> = {}): PageResult<Comment> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2063,7 +2063,7 @@ export function listIssueComments(repository: RepositoryRef, number: number, opt
  * @returns The created comment.
  * @capability github.com/issueComments.create { owner: string, repo: string, number: number, base: string }
  */
-export function addIssueComment(repository: RepositoryRef, number: number, body: string): Comment {
+export function addIssueComment(repository: Readonly<RepositoryRef>, number: number, body: string): Comment {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2077,7 +2077,7 @@ export function addIssueComment(repository: RepositoryRef, number: number, body:
  * @returns One page of labels defined in the repository; `nextPageToken` is "" on the last page.
  * @capability github.com/labels.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listLabels(repository: RepositoryRef, options: PageOptions = {}): PageResult<Label> {
+export function listLabels(repository: Readonly<RepositoryRef>, options: Readonly<PageOptions> = {}): PageResult<Label> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -2095,7 +2095,7 @@ export function listLabels(repository: RepositoryRef, options: PageOptions = {})
  * @returns The pull request, or `null` when the number does not exist or is not a pull request.
  * @capability github.com/pulls.get { owner: string, repo: string, number: number, base: string }
  */
-export function getPullRequest(repository: RepositoryRef, number: number): PullRequest | null {
+export function getPullRequest(repository: Readonly<RepositoryRef>, number: number): PullRequest | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2109,7 +2109,7 @@ export function getPullRequest(repository: RepositoryRef, number: number): PullR
  * @returns One page of pull requests; `nextPageToken` is "" on the last page.
  * @capability github.com/pulls.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listPullRequests(repository: RepositoryRef, options: ListPullRequestsOptions = {}): PageResult<PullRequest> {
+export function listPullRequests(repository: Readonly<RepositoryRef>, options: Readonly<ListPullRequestsOptions> = {}): PageResult<PullRequest> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { state, head, base, sort, direction } = options;
@@ -2134,7 +2134,7 @@ export function listPullRequests(repository: RepositoryRef, options: ListPullReq
  * @returns Reaction summary, or null if the pull request is missing or GitHub omits the summary.
  * @capability github.com/pulls.getReactions { owner: string, repo: string, number: number }
  */
-export function getPullRequestReactions(repository: RepositoryRef, number: number): ReactionSummary | null {
+export function getPullRequestReactions(repository: Readonly<RepositoryRef>, number: number): ReactionSummary | null {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     requireIssueNumber(number);
@@ -2154,7 +2154,7 @@ export function getPullRequestReactions(repository: RepositoryRef, number: numbe
  * @returns One page with repository identity, reactions, pagination and partial-result flags.
  * @capability github.com/issues.searchAcrossRepositories { query: string, author: string, createdSince: string, createdUntil: string }
  */
-export function searchIssuesAcrossRepositories(query: string, options: ResearchSearchOptions = {}): ResearchPageResult<IssueSearchHit> {
+export function searchIssuesAcrossRepositories(query: string, options: Readonly<ResearchSearchOptions> = {}): ResearchPageResult<IssueSearchHit> {
     const { author, createdSince, createdUntil, sort, order, limit, pageToken } = options;
     const request = researchRequest(query, { author, createdSince, createdUntil, sort, order, limit, pageToken }, "is:issue");
     check("github.com/issues.searchAcrossRepositories", {
@@ -2178,7 +2178,7 @@ export function searchIssuesAcrossRepositories(query: string, options: ResearchS
  * @returns One metadata page; select hits for explicit detail enrichment.
  * @capability github.com/pulls.searchAcrossRepositories { query: string, author: string, createdSince: string, createdUntil: string }
  */
-export function searchPullRequestsAcrossRepositories(query: string, options: ResearchSearchOptions = {}): ResearchPageResult<PullRequestSearchHit> {
+export function searchPullRequestsAcrossRepositories(query: string, options: Readonly<ResearchSearchOptions> = {}): ResearchPageResult<PullRequestSearchHit> {
     const { author, createdSince, createdUntil, sort, order, limit, pageToken } = options;
     const request = researchRequest(query, { author, createdSince, createdUntil, sort, order, limit, pageToken }, "is:pr");
     check("github.com/pulls.searchAcrossRepositories", {
@@ -2194,7 +2194,7 @@ export function searchPullRequestsAcrossRepositories(query: string, options: Res
  * @returns One repository-restricted metadata page without per-hit HTTP requests.
  * @capability github.com/pulls.searchSummaries { owner: string, repo: string }
  */
-export function searchPullRequestSummaries(repository: RepositoryRef, query: string, options: ResearchSearchOptions = {}): ResearchPageResult<PullRequestSearchHit> {
+export function searchPullRequestSummaries(repository: Readonly<RepositoryRef>, query: string, options: Readonly<ResearchSearchOptions> = {}): ResearchPageResult<PullRequestSearchHit> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { author, createdSince, createdUntil, sort, order, limit, pageToken } = options;
@@ -2213,7 +2213,7 @@ export function searchPullRequestSummaries(repository: RepositoryRef, query: str
  * @returns One page of pull requests with `totalCount` and `incompleteResults`; `nextPageToken` is "" on the last page.
  * @capability github.com/pulls.search { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function searchPullRequests(repository: RepositoryRef, query: string, options: SearchOptions = {}): SearchPageResult<PullRequest> {
+export function searchPullRequests(repository: Readonly<RepositoryRef>, query: string, options: Readonly<SearchOptions> = {}): SearchPageResult<PullRequest> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = checkedRepository(owner, name);
@@ -2239,7 +2239,7 @@ export function searchPullRequests(repository: RepositoryRef, query: string, opt
  * @returns The created pull request.
  * @capability github.com/pulls.create { owner: string, repo: string, head: string, base: string, branch: string, path: string, ref: string, treeSha: string }
  */
-export function createPullRequest(repository: RepositoryRef, input: CreatePullRequestInput): PullRequest {
+export function createPullRequest(repository: Readonly<RepositoryRef>, input: Readonly<CreatePullRequestInput>): PullRequest {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { title, head, base, body: description, draft, maintainerCanModify } = input;
@@ -2272,7 +2272,7 @@ export function createPullRequest(repository: RepositoryRef, input: CreatePullRe
  * @returns The updated pull request.
  * @capability github.com/pulls.update { owner: string, repo: string, number: number, base: string }
  */
-export function updatePullRequest(repository: RepositoryRef, number: number, input: UpdatePullRequestInput): PullRequest {
+export function updatePullRequest(repository: Readonly<RepositoryRef>, number: number, input: Readonly<UpdatePullRequestInput>): PullRequest {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { title, body: description, clearBody, base, state, maintainerCanModify } = input;
@@ -2300,7 +2300,7 @@ export function updatePullRequest(repository: RepositoryRef, number: number, inp
  * @returns The merge result with `merged`, GitHub's `message` and the merge commit `sha`.
  * @capability github.com/pulls.merge { owner: string, repo: string, number: number, base: string }
  */
-export function mergePullRequest(repository: RepositoryRef, number: number, input: MergePullRequestInput = {}): MergeResult {
+export function mergePullRequest(repository: Readonly<RepositoryRef>, number: number, input: Readonly<MergePullRequestInput> = {}): MergeResult {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { commitTitle, commitMessage, method, expectedHeadSha } = input;
@@ -2322,7 +2322,7 @@ export function mergePullRequest(repository: RepositoryRef, number: number, inpu
  * @returns The unified diff of the whole pull request as text.
  * @capability github.com/pulls.diff { owner: string, repo: string, number: number, base: string }
  */
-export function getPullRequestDiff(repository: RepositoryRef, number: number): string {
+export function getPullRequestDiff(repository: Readonly<RepositoryRef>, number: number): string {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2338,7 +2338,7 @@ export function getPullRequestDiff(repository: RepositoryRef, number: number): s
  * @returns One page of files changed by the pull request; `nextPageToken` is "" on the last page.
  * @capability github.com/pullFiles.list { owner: string, repo: string, number: number, base: string }
  */
-export function listPullRequestFiles(repository: RepositoryRef, number: number, options: PageOptions = {}): PageResult<PullRequestFile> {
+export function listPullRequestFiles(repository: Readonly<RepositoryRef>, number: number, options: Readonly<PageOptions> = {}): PageResult<PullRequestFile> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2357,7 +2357,7 @@ export function listPullRequestFiles(repository: RepositoryRef, number: number, 
  * @returns One page of reviews of the pull request; `nextPageToken` is "" on the last page.
  * @capability github.com/pullReviews.list { owner: string, repo: string, number: number, base: string }
  */
-export function listPullRequestReviews(repository: RepositoryRef, number: number, options: PageOptions = {}): PageResult<PullRequestReview> {
+export function listPullRequestReviews(repository: Readonly<RepositoryRef>, number: number, options: Readonly<PageOptions> = {}): PageResult<PullRequestReview> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2376,7 +2376,7 @@ export function listPullRequestReviews(repository: RepositoryRef, number: number
  * @returns The created review.
  * @capability github.com/pullReviews.create { owner: string, repo: string, number: number, base: string }
  */
-export function createPullRequestReview(repository: RepositoryRef, number: number, input: CreateReviewInput): PullRequestReview {
+export function createPullRequestReview(repository: Readonly<RepositoryRef>, number: number, input: Readonly<CreateReviewInput>): PullRequestReview {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const { body: summary, event, commitId, comments } = input;
@@ -2413,7 +2413,7 @@ export function createPullRequestReview(repository: RepositoryRef, number: numbe
  * @returns One page of general (non-inline) comments on the pull request; `nextPageToken` is "" on the last page.
  * @capability github.com/pullComments.list { owner: string, repo: string, number: number, base: string }
  */
-export function listPullRequestComments(repository: RepositoryRef, number: number, options: PageOptions = {}): PageResult<Comment> {
+export function listPullRequestComments(repository: Readonly<RepositoryRef>, number: number, options: Readonly<PageOptions> = {}): PageResult<Comment> {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2428,7 +2428,7 @@ export function listPullRequestComments(repository: RepositoryRef, number: numbe
  * @returns The created comment.
  * @capability github.com/pullComments.create { owner: string, repo: string, number: number, base: string }
  */
-export function addPullRequestComment(repository: RepositoryRef, number: number, body: string): Comment {
+export function addPullRequestComment(repository: Readonly<RepositoryRef>, number: number, body: string): Comment {
     const { owner: requestedOwner, name: requestedName } = repository;
     const { owner, name } = canonicalRepository(requestedOwner, requestedName);
     const context = repositoryNumberContext(owner, name, number);
@@ -2443,7 +2443,7 @@ export function addPullRequestComment(repository: RepositoryRef, number: number,
  * @returns One page of events of every type, for the caller to filter by `type`; `nextPageToken` is "" on the last page. A missing repository throws `GitHubError` with code `not_found`.
  * @capability github.com/events.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listRepositoryEvents(owner: string, repo: string, options: PageOptions = {}): PageResult<RepositoryEvent> {
+export function listRepositoryEvents(owner: string, repo: string, options: Readonly<PageOptions> = {}): PageResult<RepositoryEvent> {
     const context = checkedRepository(owner, repo);
     check("github.com/events.list", context);
     const response = githubGet(repositoryPath(context.owner, context.repo) + "/events", pageQuery(options));
@@ -2460,7 +2460,7 @@ export function listRepositoryEvents(owner: string, repo: string, options: PageO
  * @returns One page of stargazers; `nextPageToken` is "" on the last page. GitHub restricts this list to a repository's admins and collaborators, so another token gets a `GitHubError`; use `listRepositoryEvents` then. A missing repository throws with code `not_found`.
  * @capability github.com/stargazers.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listStargazers(owner: string, repo: string, options: PageOptions = {}): PageResult<Stargazer> {
+export function listStargazers(owner: string, repo: string, options: Readonly<PageOptions> = {}): PageResult<Stargazer> {
     const context = checkedRepository(owner, repo);
     check("github.com/stargazers.list", context);
     // This media type is what adds `starred_at`, and it nests each account under `user`.
@@ -2478,7 +2478,7 @@ export function listStargazers(owner: string, repo: string, options: PageOptions
  * @returns One page of forks; `nextPageToken` is "" on the last page. A missing repository throws `GitHubError` with code `not_found`.
  * @capability github.com/forks.list { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function listForks(owner: string, repo: string, options: PageOptions = {}): PageResult<RepositoryFork> {
+export function listForks(owner: string, repo: string, options: Readonly<PageOptions> = {}): PageResult<RepositoryFork> {
     const context = checkedRepository(owner, repo);
     check("github.com/forks.list", context);
     const query = pageQuery(options);
@@ -2503,7 +2503,7 @@ export interface TrafficOptions {
  * @returns Total views and unique visitors, with one entry per period. GitHub requires push access to the repository (OAuth app or classic token) or the Administration: read permission (fine-grained token or GitHub App); without it this throws `GitHubError` with code `forbidden`, or `not_found` when the token cannot see the repository.
  * @capability github.com/traffic.views { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function getTrafficViews(owner: string, repo: string, options: TrafficOptions = {}): TrafficViews {
+export function getTrafficViews(owner: string, repo: string, options: Readonly<TrafficOptions> = {}): TrafficViews {
     const query = trafficQuery(options);
     const context = checkedRepository(owner, repo);
     check("github.com/traffic.views", context);
@@ -2518,7 +2518,7 @@ export function getTrafficViews(owner: string, repo: string, options: TrafficOpt
  * @returns Total clones and unique cloners, with one entry per period. GitHub requires push access to the repository (OAuth app or classic token) or the Administration: read permission (fine-grained token or GitHub App); without it this throws `GitHubError` with code `forbidden`, or `not_found` when the token cannot see the repository.
  * @capability github.com/traffic.clones { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
  */
-export function getTrafficClones(owner: string, repo: string, options: TrafficOptions = {}): TrafficClones {
+export function getTrafficClones(owner: string, repo: string, options: Readonly<TrafficOptions> = {}): TrafficClones {
     const query = trafficQuery(options);
     const context = checkedRepository(owner, repo);
     check("github.com/traffic.clones", context);
@@ -2547,7 +2547,7 @@ export function getUser(login: string): UserProfile {
  * @returns One page of public memberships only; `nextPageToken` is "" on the last page. An unknown login throws `GitHubError` with code `not_found`.
  * @capability github.com/userOrganizations.list { login: string }
  */
-export function listUserOrganizations(login: string, options: PageOptions = {}): PageResult<UserOrganization> {
+export function listUserOrganizations(login: string, options: Readonly<PageOptions> = {}): PageResult<UserOrganization> {
     const canonical = canonicalLogin(login);
     check("github.com/userOrganizations.list", { login: canonical });
     const response = githubGet(userPath(canonical) + "/orgs", pageQuery(options));
@@ -2563,7 +2563,7 @@ export function listUserOrganizations(login: string, options: PageOptions = {}):
  * @returns One page of social accounts; `nextPageToken` is "" on the last page. An unknown login throws `GitHubError` with code `not_found`.
  * @capability github.com/userSocialAccounts.list { login: string }
  */
-export function listUserSocialAccounts(login: string, options: PageOptions = {}): PageResult<UserSocialAccount> {
+export function listUserSocialAccounts(login: string, options: Readonly<PageOptions> = {}): PageResult<UserSocialAccount> {
     const canonical = canonicalLogin(login);
     check("github.com/userSocialAccounts.list", { login: canonical });
     const response = githubGet(userPath(canonical) + "/social_accounts", pageQuery(options));
@@ -2582,7 +2582,7 @@ function listCommentsUnchecked(
     owner: string,
     name: string,
     number: number,
-    options: PageOptions,
+    options: Readonly<PageOptions>,
 ): PageResult<Comment> {
     const response = githubGet(repositoryPath(owner, name) + "/issues/" + issueNumber(number) + "/comments", pageQuery(options));
     const data = response.json<ApiComment[]>();
@@ -2714,7 +2714,7 @@ function searchIssuesOrPulls(
     owner: string,
     name: string,
     query: string,
-    options: SearchOptions,
+    options: Readonly<SearchOptions>,
     kind: string,
     allowPulls: boolean,
 ): SearchPageResult<Issue> {
@@ -2889,7 +2889,7 @@ function toRfc3339(value: string, param: string): string {
     }
 }
 
-function pageQuery(options: PageOptions): Map<string, string> {
+function pageQuery(options: Readonly<PageOptions>): Map<string, string> {
     const query = new Map<string, string>();
     query.set("per_page", pageLimit(options.limit).toString());
     const page = pageToken(options.pageToken, true);
@@ -2898,7 +2898,7 @@ function pageQuery(options: PageOptions): Map<string, string> {
 }
 
 // An omitted `per` is not sent, so GitHub's default (day) applies.
-function trafficQuery(options: TrafficOptions): Map<string, string> {
+function trafficQuery(options: Readonly<TrafficOptions>): Map<string, string> {
     const query = new Map<string, string>();
     const per = options.per;
     if (per === undefined) return query;
@@ -2907,7 +2907,7 @@ function trafficQuery(options: TrafficOptions): Map<string, string> {
     return query;
 }
 
-function searchQuery(value: string, options: SearchOptions): Map<string, string> {
+function searchQuery(value: string, options: Readonly<SearchOptions>): Map<string, string> {
     const query = pageQuery(options);
     query.set("q", value);
     putQuery(query, "sort", options.sort);
@@ -3171,7 +3171,7 @@ function booleanJson(value: boolean): string {
     return value ? "true" : "false";
 }
 
-function validateChanges(changes: CommitFileChange[]): void {
+function validateChanges(changes: readonly Readonly<CommitFileChange>[]): void {
     if (changes.length === 0) throw validationError("empty_commit", "Commit must include at least one file change");
     const paths = new Map<string, boolean>();
     let bytes = 0;
@@ -3199,7 +3199,7 @@ function validateChanges(changes: CommitFileChange[]): void {
     }
 }
 
-function validateReviewComment(comment: ReviewCommentInput): void {
+function validateReviewComment(comment: Readonly<ReviewCommentInput>): void {
     repositoryFilePath(comment.path);
     requireText(comment.body, "review comment body");
     if (comment.line < 1 || comment.line !== Math.floor(comment.line)) {

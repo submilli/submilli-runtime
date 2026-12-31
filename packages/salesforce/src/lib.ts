@@ -354,25 +354,25 @@ const MAX_UPLOAD_BYTES = 37 * 1000 * 1000;
 /** Options of `getRecord`. */
 export interface GetRecordOptions {
     /** Fields to return; default every field the user may read. */
-    fields?: string[];
+    fields?: readonly string[];
 }
 
 /** Options of the typed gets: extra fields, such as custom fields, returned in `custom`. */
 export interface ReadOptions {
     /** Field API names or relationship paths, such as `Region__c` or `Account.Industry`. */
-    fields?: string[];
+    fields?: readonly string[];
 }
 
 /** Options of the typed finds: extra fields and the page. */
 export interface FindOptions extends PageOptions {
     /** Field API names or relationship paths, returned in each record's `custom`. */
-    fields?: string[];
+    fields?: readonly string[];
 }
 
 /** Options of `getRelated`. */
 export interface RelatedOptions extends PageOptions {
     /** Fields of the related records; default every field the user may read. */
-    fields?: string[];
+    fields?: readonly string[];
 }
 
 /** One record of `updateRecords`. */
@@ -380,7 +380,7 @@ export interface RecordUpdate {
     /** Record id. */
     id: string;
     /** The fields to change. */
-    values: FieldWrite[];
+    values: readonly Readonly<FieldWrite>[];
 }
 
 /** Options of `exportQuery`. */
@@ -415,7 +415,7 @@ export interface ExportResult {
  * @returns The record, or null.
  * @capability salesforce.com/records.get { object: string, fields: string[], ownerId: string, accountId: string }
  */
-export function getRecord(object: string, id: string, options: GetRecordOptions = {}): SalesforceRecord | null {
+export function getRecord(object: string, id: string, options: Readonly<GetRecordOptions> = {}): SalesforceRecord | null {
     const name = normalizeName(object, "object");
     const recordId = normalizeId(id, "id");
     const fields: ApiName[] = [];
@@ -442,7 +442,7 @@ export function getRecord(object: string, id: string, options: GetRecordOptions 
  * @returns The new record's id.
  * @capability salesforce.com/records.create { object: string, fields: string[], ownerId: string, accountId: string }
  */
-export function createRecord(object: string, values: FieldWrite[]): string {
+export function createRecord(object: string, values: readonly Readonly<FieldWrite>[]): string {
     const name = normalizeName(object, "object");
     const given: FieldWrite[] = [];
     for (const write of values) {
@@ -467,7 +467,7 @@ export function createRecord(object: string, values: FieldWrite[]): string {
  * @param values The fields to write, by API name.
  * @capability salesforce.com/records.update { object: string, fields: string[], ownerId: string, accountId: string }
  */
-export function updateRecord(object: string, id: string, values: FieldWrite[]): void {
+export function updateRecord(object: string, id: string, values: readonly Readonly<FieldWrite>[]): void {
     const name = normalizeName(object, "object");
     const recordId = normalizeId(id, "id");
     const given: FieldWrite[] = [];
@@ -517,7 +517,7 @@ export function deleteRecord(object: string, id: string): boolean {
  * @returns The record's id and whether it was created.
  * @capability salesforce.com/records.upsert { object: string, externalIdField: string, externalId: string, fields: string[], ownerId: string, accountId: string }
  */
-export function upsertRecord(object: string, externalIdField: string, externalId: string, values: FieldWrite[]): UpsertResult {
+export function upsertRecord(object: string, externalIdField: string, externalId: string, values: readonly Readonly<FieldWrite>[]): UpsertResult {
     const name = normalizeName(object, "object");
     const field = normalizeName(externalIdField, "externalIdField");
     const key = requireText(externalId, "externalId");
@@ -562,7 +562,7 @@ export function upsertRecord(object: string, externalIdField: string, externalId
  * @returns Each record's outcome, in order.
  * @capability salesforce.com/records.createMany { object: string, fields: string[], count: number, ownerIds: string[], accountIds: string[] }
  */
-export function createRecords(object: string, records: FieldWrite[][]): BatchOutcome[] {
+export function createRecords(object: string, records: readonly (readonly Readonly<FieldWrite>[])[]): BatchOutcome[] {
     const name = normalizeName(object, "object");
     const copies: FieldWrite[][] = [];
     for (const record of records) {
@@ -603,7 +603,7 @@ export function createRecords(object: string, records: FieldWrite[][]): BatchOut
  * @returns Each record's outcome, in order.
  * @capability salesforce.com/records.updateMany { object: string, fields: string[], count: number, ownerIds: string[], accountIds: string[] }
  */
-export function updateRecords(object: string, updates: RecordUpdate[]): BatchOutcome[] {
+export function updateRecords(object: string, updates: readonly Readonly<RecordUpdate>[]): BatchOutcome[] {
     const name = normalizeName(object, "object");
     const givenIds: string[] = [];
     const givenValues: FieldWrite[][] = [];
@@ -670,7 +670,7 @@ export function updateRecords(object: string, updates: RecordUpdate[]): BatchOut
  * @returns One page of related records (a lookup gives at most one).
  * @capability salesforce.com/records.related { object: string, relationship: string, ownerId: string, accountId: string }
  */
-export function getRelated(object: string, id: string, relationship: string, options: RelatedOptions = {}): Page<SalesforceRecord> {
+export function getRelated(object: string, id: string, relationship: string, options: Readonly<RelatedOptions> = {}): Page<SalesforceRecord> {
     const name = normalizeName(object, "object");
     const recordId = normalizeId(id, "id");
     const related = normalizeName(relationship, "relationship");
@@ -740,7 +740,7 @@ export function getDeleted(object: string, start: string, end: string): DeletedR
  * @returns One page of accounts.
  * @capability salesforce.com/accounts.find { fields: string[], ownerId: string }
  */
-export function findAccounts(filters: AccountFilters = {}, options: FindOptions = {}): Page<Account> {
+export function findAccounts(filters: Readonly<AccountFilters> = {}, options: Readonly<FindOptions> = {}): Page<Account> {
     const where = new Filters();
     where.contains("Name", filters.name, "name");
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
@@ -763,7 +763,7 @@ export function findAccounts(filters: AccountFilters = {}, options: FindOptions 
  * @returns The account, or null.
  * @capability salesforce.com/accounts.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getAccount(id: string, options: ReadOptions = {}): Account | null {
+export function getAccount(id: string, options: Readonly<ReadOptions> = {}): Account | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -781,7 +781,7 @@ export function getAccount(id: string, options: ReadOptions = {}): Account | nul
  * @returns One page of contacts.
  * @capability salesforce.com/contacts.find { fields: string[], accountId: string }
  */
-export function findContacts(filters: ContactFilters = {}, options: FindOptions = {}): Page<Contact> {
+export function findContacts(filters: Readonly<ContactFilters> = {}, options: Readonly<FindOptions> = {}): Page<Contact> {
     const where = new Filters();
     const accountId = where.id("AccountId", filters.accountId, "accountId");
     where.text("Email", filters.email, "email");
@@ -802,7 +802,7 @@ export function findContacts(filters: ContactFilters = {}, options: FindOptions 
  * @returns The contact, or null.
  * @capability salesforce.com/contacts.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getContact(id: string, options: ReadOptions = {}): Contact | null {
+export function getContact(id: string, options: Readonly<ReadOptions> = {}): Contact | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -821,7 +821,7 @@ export function getContact(id: string, options: ReadOptions = {}): Contact | nul
  * @returns The new contact's id.
  * @capability salesforce.com/contacts.create { accountId: string, ownerId: string, fields: string[] }
  */
-export function createContact(input: ContactInput): string {
+export function createContact(input: Readonly<ContactInput>): string {
     const {
         lastName, firstName, accountId: account, email, phone, mobilePhone, title, department, leadSource, description,
         ownerId: owner, custom,
@@ -857,7 +857,7 @@ export function createContact(input: ContactInput): string {
  * @returns One page of leads.
  * @capability salesforce.com/leads.find { fields: string[], ownerId: string }
  */
-export function findLeads(filters: LeadFilters = {}, options: FindOptions = {}): Page<Lead> {
+export function findLeads(filters: Readonly<LeadFilters> = {}, options: Readonly<FindOptions> = {}): Page<Lead> {
     const where = new Filters();
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
     where.text("Status", filters.status, "status");
@@ -880,7 +880,7 @@ export function findLeads(filters: LeadFilters = {}, options: FindOptions = {}):
  * @returns The lead, or null.
  * @capability salesforce.com/leads.get { fields: string[], ownerId: string }
  */
-export function getLead(id: string, options: ReadOptions = {}): Lead | null {
+export function getLead(id: string, options: Readonly<ReadOptions> = {}): Lead | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -897,7 +897,7 @@ export function getLead(id: string, options: ReadOptions = {}): Lead | null {
  * @returns The new lead's id.
  * @capability salesforce.com/leads.create { ownerId: string, status: string, fields: string[] }
  */
-export function createLead(input: LeadInput): string {
+export function createLead(input: Readonly<LeadInput>): string {
     const {
         lastName, company, firstName, email, phone, title, status: givenStatus, leadSource, industry, rating, description,
         ownerId: owner, custom,
@@ -933,7 +933,7 @@ export function createLead(input: LeadInput): string {
  * @param changes The fields to change.
  * @capability salesforce.com/leads.update { ownerId: string, status: string, previousStatus: string, fields: string[] }
  */
-export function updateLead(id: string, changes: LeadUpdate): void {
+export function updateLead(id: string, changes: Readonly<LeadUpdate>): void {
     const recordId = normalizeId(id, "id");
     const {
         firstName, lastName, company, email, phone, title, status: givenStatus, leadSource, industry, rating, description, custom,
@@ -971,7 +971,7 @@ export function updateLead(id: string, changes: LeadUpdate): void {
  * @returns One page of opportunities.
  * @capability salesforce.com/opportunities.find { fields: string[], accountId: string, ownerId: string }
  */
-export function findOpportunities(filters: OpportunityFilters = {}, options: FindOptions = {}): Page<Opportunity> {
+export function findOpportunities(filters: Readonly<OpportunityFilters> = {}, options: Readonly<FindOptions> = {}): Page<Opportunity> {
     const where = new Filters();
     const accountId = where.id("AccountId", filters.accountId, "accountId");
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
@@ -997,7 +997,7 @@ export function findOpportunities(filters: OpportunityFilters = {}, options: Fin
  * @returns The opportunity, or null.
  * @capability salesforce.com/opportunities.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getOpportunity(id: string, options: ReadOptions = {}): Opportunity | null {
+export function getOpportunity(id: string, options: Readonly<ReadOptions> = {}): Opportunity | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1018,7 +1018,7 @@ export function getOpportunity(id: string, options: ReadOptions = {}): Opportuni
  * @param changes The fields to change.
  * @capability salesforce.com/opportunities.update { accountId: string, ownerId: string, stage: string, previousStage: string, fields: string[] }
  */
-export function updateOpportunity(id: string, changes: OpportunityUpdate): void {
+export function updateOpportunity(id: string, changes: Readonly<OpportunityUpdate>): void {
     const recordId = normalizeId(id, "id");
     const { name, stage: givenStage, closeDate, amount, probability, nextStep, type, leadSource, description, custom } = changes;
     const extra: FieldWrite[] = [];
@@ -1055,7 +1055,7 @@ export function updateOpportunity(id: string, changes: OpportunityUpdate): void 
  * @returns One page of line items.
  * @capability salesforce.com/opportunityLineItems.find { fields: string[], opportunityId: string }
  */
-export function findOpportunityLineItems(filters: OpportunityLineItemFilters, options: FindOptions = {}): Page<OpportunityLineItem> {
+export function findOpportunityLineItems(filters: Readonly<OpportunityLineItemFilters>, options: Readonly<FindOptions> = {}): Page<OpportunityLineItem> {
     const where = new Filters();
     const opportunityId = where.id("OpportunityId", filters.opportunityId, "opportunityId");
     const { fields, pageSize, cursor } = options;
@@ -1074,7 +1074,7 @@ export function findOpportunityLineItems(filters: OpportunityLineItemFilters, op
  * @returns The record, or null.
  * @capability salesforce.com/opportunityLineItems.get { fields: string[], opportunityId: string }
  */
-export function getOpportunityLineItem(id: string, options: ReadOptions = {}): OpportunityLineItem | null {
+export function getOpportunityLineItem(id: string, options: Readonly<ReadOptions> = {}): OpportunityLineItem | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1092,7 +1092,7 @@ export function getOpportunityLineItem(id: string, options: ReadOptions = {}): O
  * @returns One page of products.
  * @capability salesforce.com/products.find { fields: string[] }
  */
-export function findProducts(filters: ProductFilters = {}, options: FindOptions = {}): Page<Product> {
+export function findProducts(filters: Readonly<ProductFilters> = {}, options: Readonly<FindOptions> = {}): Page<Product> {
     const where = new Filters();
     where.contains("Name", filters.name, "name");
     where.text("Family", filters.family, "family");
@@ -1113,7 +1113,7 @@ export function findProducts(filters: ProductFilters = {}, options: FindOptions 
  * @returns The record, or null.
  * @capability salesforce.com/products.get { fields: string[] }
  */
-export function getProduct(id: string, options: ReadOptions = {}): Product | null {
+export function getProduct(id: string, options: Readonly<ReadOptions> = {}): Product | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1131,7 +1131,7 @@ export function getProduct(id: string, options: ReadOptions = {}): Product | nul
  * @returns One page of price books.
  * @capability salesforce.com/pricebooks.find { fields: string[] }
  */
-export function findPricebooks(filters: PricebookFilters = {}, options: FindOptions = {}): Page<Pricebook> {
+export function findPricebooks(filters: Readonly<PricebookFilters> = {}, options: Readonly<FindOptions> = {}): Page<Pricebook> {
     const where = new Filters();
     where.flag("IsActive", filters.isActive);
     where.flag("IsStandard", filters.isStandard);
@@ -1151,7 +1151,7 @@ export function findPricebooks(filters: PricebookFilters = {}, options: FindOpti
  * @returns The record, or null.
  * @capability salesforce.com/pricebooks.get { fields: string[] }
  */
-export function getPricebook(id: string, options: ReadOptions = {}): Pricebook | null {
+export function getPricebook(id: string, options: Readonly<ReadOptions> = {}): Pricebook | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1169,7 +1169,7 @@ export function getPricebook(id: string, options: ReadOptions = {}): Pricebook |
  * @returns One page of cases.
  * @capability salesforce.com/cases.find { fields: string[], accountId: string, ownerId: string }
  */
-export function findCases(filters: CaseFilters = {}, options: FindOptions = {}): Page<Case> {
+export function findCases(filters: Readonly<CaseFilters> = {}, options: Readonly<FindOptions> = {}): Page<Case> {
     const where = new Filters();
     const accountId = where.id("AccountId", filters.accountId, "accountId");
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
@@ -1194,7 +1194,7 @@ export function findCases(filters: CaseFilters = {}, options: FindOptions = {}):
  * @returns The case, or null.
  * @capability salesforce.com/cases.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getCase(id: string, options: ReadOptions = {}): Case | null {
+export function getCase(id: string, options: Readonly<ReadOptions> = {}): Case | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1213,7 +1213,7 @@ export function getCase(id: string, options: ReadOptions = {}): Case | null {
  * @returns The new case's id.
  * @capability salesforce.com/cases.create { accountId: string, ownerId: string, fields: string[] }
  */
-export function createCase(input: CaseInput): string {
+export function createCase(input: Readonly<CaseInput>): string {
     const {
         subject, description, status, priority, origin, type, reason, accountId: account, contactId, ownerId: owner, custom,
     } = input;
@@ -1246,7 +1246,7 @@ export function createCase(input: CaseInput): string {
  * @param changes The fields to change.
  * @capability salesforce.com/cases.update { accountId: string, ownerId: string, status: string, previousStatus: string, fields: string[] }
  */
-export function updateCase(id: string, changes: CaseUpdate): void {
+export function updateCase(id: string, changes: Readonly<CaseUpdate>): void {
     const recordId = normalizeId(id, "id");
     const { subject, description, status: givenStatus, priority, origin, type, reason, contactId, custom } = changes;
     const extra: FieldWrite[] = [];
@@ -1282,7 +1282,7 @@ export function updateCase(id: string, changes: CaseUpdate): void {
  * @returns One page of tasks.
  * @capability salesforce.com/tasks.find { fields: string[], ownerId: string, whatId: string }
  */
-export function findTasks(filters: TaskFilters = {}, options: FindOptions = {}): Page<Task> {
+export function findTasks(filters: Readonly<TaskFilters> = {}, options: Readonly<FindOptions> = {}): Page<Task> {
     const where = new Filters();
     const whatId = where.id("WhatId", filters.whatId, "whatId");
     where.id("WhoId", filters.whoId, "whoId");
@@ -1307,7 +1307,7 @@ export function findTasks(filters: TaskFilters = {}, options: FindOptions = {}):
  * @returns The record, or null.
  * @capability salesforce.com/tasks.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getTask(id: string, options: ReadOptions = {}): Task | null {
+export function getTask(id: string, options: Readonly<ReadOptions> = {}): Task | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1325,7 +1325,7 @@ export function getTask(id: string, options: ReadOptions = {}): Task | null {
  * @returns One page of events.
  * @capability salesforce.com/events.find { fields: string[], ownerId: string, whatId: string }
  */
-export function findEvents(filters: EventFilters = {}, options: FindOptions = {}): Page<Event> {
+export function findEvents(filters: Readonly<EventFilters> = {}, options: Readonly<FindOptions> = {}): Page<Event> {
     const where = new Filters();
     const whatId = where.id("WhatId", filters.whatId, "whatId");
     where.id("WhoId", filters.whoId, "whoId");
@@ -1348,7 +1348,7 @@ export function findEvents(filters: EventFilters = {}, options: FindOptions = {}
  * @returns The record, or null.
  * @capability salesforce.com/events.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getEvent(id: string, options: ReadOptions = {}): Event | null {
+export function getEvent(id: string, options: Readonly<ReadOptions> = {}): Event | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1366,7 +1366,7 @@ export function getEvent(id: string, options: ReadOptions = {}): Event | null {
  * @returns One page of users.
  * @capability salesforce.com/users.find { fields: string[] }
  */
-export function findUsers(filters: UserFilters = {}, options: FindOptions = {}): Page<User> {
+export function findUsers(filters: Readonly<UserFilters> = {}, options: Readonly<FindOptions> = {}): Page<User> {
     const where = new Filters();
     where.contains("Name", filters.name, "name");
     where.text("Email", filters.email, "email");
@@ -1387,7 +1387,7 @@ export function findUsers(filters: UserFilters = {}, options: FindOptions = {}):
  * @returns The record, or null.
  * @capability salesforce.com/users.get { fields: string[] }
  */
-export function getUser(id: string, options: ReadOptions = {}): User | null {
+export function getUser(id: string, options: Readonly<ReadOptions> = {}): User | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1405,7 +1405,7 @@ export function getUser(id: string, options: ReadOptions = {}): User | null {
  * @returns One page of campaigns.
  * @capability salesforce.com/campaigns.find { fields: string[], ownerId: string }
  */
-export function findCampaigns(filters: CampaignFilters = {}, options: FindOptions = {}): Page<Campaign> {
+export function findCampaigns(filters: Readonly<CampaignFilters> = {}, options: Readonly<FindOptions> = {}): Page<Campaign> {
     const where = new Filters();
     where.contains("Name", filters.name, "name");
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
@@ -1428,7 +1428,7 @@ export function findCampaigns(filters: CampaignFilters = {}, options: FindOption
  * @returns The record, or null.
  * @capability salesforce.com/campaigns.get { fields: string[], ownerId: string }
  */
-export function getCampaign(id: string, options: ReadOptions = {}): Campaign | null {
+export function getCampaign(id: string, options: Readonly<ReadOptions> = {}): Campaign | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1446,7 +1446,7 @@ export function getCampaign(id: string, options: ReadOptions = {}): Campaign | n
  * @returns One page of campaign members.
  * @capability salesforce.com/campaignMembers.find { fields: string[], campaignId: string }
  */
-export function findCampaignMembers(filters: CampaignMemberFilters = {}, options: FindOptions = {}): Page<CampaignMember> {
+export function findCampaignMembers(filters: Readonly<CampaignMemberFilters> = {}, options: Readonly<FindOptions> = {}): Page<CampaignMember> {
     const where = new Filters();
     const campaignId = where.id("CampaignId", filters.campaignId, "campaignId");
     where.id("LeadId", filters.leadId, "leadId");
@@ -1467,7 +1467,7 @@ export function findCampaignMembers(filters: CampaignMemberFilters = {}, options
  * @returns The record, or null.
  * @capability salesforce.com/campaignMembers.get { fields: string[], campaignId: string }
  */
-export function getCampaignMember(id: string, options: ReadOptions = {}): CampaignMember | null {
+export function getCampaignMember(id: string, options: Readonly<ReadOptions> = {}): CampaignMember | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1485,7 +1485,7 @@ export function getCampaignMember(id: string, options: ReadOptions = {}): Campai
  * @returns One page of contracts.
  * @capability salesforce.com/contracts.find { fields: string[], accountId: string, ownerId: string }
  */
-export function findContracts(filters: AccountRecordFilters = {}, options: FindOptions = {}): Page<Contract> {
+export function findContracts(filters: Readonly<AccountRecordFilters> = {}, options: Readonly<FindOptions> = {}): Page<Contract> {
     const where = new Filters();
     const accountId = where.id("AccountId", filters.accountId, "accountId");
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
@@ -1506,7 +1506,7 @@ export function findContracts(filters: AccountRecordFilters = {}, options: FindO
  * @returns The record, or null.
  * @capability salesforce.com/contracts.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getContract(id: string, options: ReadOptions = {}): Contract | null {
+export function getContract(id: string, options: Readonly<ReadOptions> = {}): Contract | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1524,7 +1524,7 @@ export function getContract(id: string, options: ReadOptions = {}): Contract | n
  * @returns One page of orders.
  * @capability salesforce.com/orders.find { fields: string[], accountId: string, ownerId: string }
  */
-export function findOrders(filters: AccountRecordFilters = {}, options: FindOptions = {}): Page<Order> {
+export function findOrders(filters: Readonly<AccountRecordFilters> = {}, options: Readonly<FindOptions> = {}): Page<Order> {
     const where = new Filters();
     const accountId = where.id("AccountId", filters.accountId, "accountId");
     const ownerId = where.id("OwnerId", filters.ownerId, "ownerId");
@@ -1545,7 +1545,7 @@ export function findOrders(filters: AccountRecordFilters = {}, options: FindOpti
  * @returns The record, or null.
  * @capability salesforce.com/orders.get { fields: string[], ownerId: string, accountId: string }
  */
-export function getOrder(id: string, options: ReadOptions = {}): Order | null {
+export function getOrder(id: string, options: Readonly<ReadOptions> = {}): Order | null {
     const recordId = normalizeId(id, "id");
     const requested: string[] = [];
     for (const field of options.fields ?? []) requested.push(field);
@@ -1568,7 +1568,7 @@ export function getOrder(id: string, options: ReadOptions = {}): Order | null {
  * @returns One page of records.
  * @capability salesforce.com/query.run { object: string, fields: string[] }
  */
-export function query(spec: QuerySpec, page: PageOptions = {}): Page<SalesforceRecord> {
+export function query(spec: Readonly<QuerySpec>, page: Readonly<PageOptions> = {}): Page<SalesforceRecord> {
     // Copied once, field by field: the checked spec is the spec sent.
     const { object, fields, where, orderBy, limit } = spec;
     const fieldsCopy: string[] = [];
@@ -1604,7 +1604,7 @@ export function query(spec: QuerySpec, page: PageOptions = {}): Page<SalesforceR
  * @returns At most 2000 rows, keyed by the groups' and measures' labels.
  * @capability salesforce.com/query.aggregate { object: string, fields: string[] }
  */
-export function aggregate(spec: AggregateSpec): AggregateResult {
+export function aggregate(spec: Readonly<AggregateSpec>): AggregateResult {
     // Copied once, field by field: the checked spec is the spec sent.
     const { object, groupBy, measures, where, orderBy, limit } = spec;
     const groupCopy: GroupKey[] = [];
@@ -1647,7 +1647,7 @@ export function aggregate(spec: AggregateSpec): AggregateResult {
  * @returns The matching records, best matches first.
  * @capability salesforce.com/query.search { objects: string[], fields: string[] }
  */
-export function search(spec: SearchSpec): SalesforceRecord[] {
+export function search(spec: Readonly<SearchSpec>): SalesforceRecord[] {
     // Copied once, field by field: the checked spec is the spec sent.
     const { text, objects, limit } = spec;
     const objectCopy: SearchObject[] = [];
@@ -1680,7 +1680,7 @@ export function search(spec: SearchSpec): SalesforceRecord[] {
  * @returns The job, its state, and once done the file and its row count.
  * @capability salesforce.com/query.export { object: string, fields: string[], path: string }
  */
-export function exportQuery(spec: QuerySpec, path: string, options: ExportOptions = {}): ExportResult {
+export function exportQuery(spec: Readonly<QuerySpec>, path: string, options: Readonly<ExportOptions> = {}): ExportResult {
     // Copied once, field by field: the checked spec is the spec sent.
     const { object, fields, where, orderBy, limit } = spec;
     const fieldsCopy: string[] = [];
@@ -1760,7 +1760,7 @@ export function exportQuery(spec: QuerySpec, path: string, options: ExportOption
  * @returns One page of records.
  * @capability salesforce.com/query.soql {}
  */
-export function soql(text: string, page: PageOptions = {}): Page<SalesforceRecord> {
+export function soql(text: string, page: Readonly<PageOptions> = {}): Page<SalesforceRecord> {
     const query = requireText(text, "text");
     const { pageSize, cursor } = page;
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
@@ -1795,7 +1795,7 @@ export function sosl(text: string): SalesforceRecord[] {
  * @returns The new task's id.
  * @capability salesforce.com/activities.log { type: string, object: string, accountId: string, fields: string[] }
  */
-export function logActivity(input: ActivityInput): string {
+export function logActivity(input: Readonly<ActivityInput>): string {
     const { type, subject, whatId: what, whoId: who, description, date, custom } = input;
     const extra: FieldWrite[] = [];
     for (const write of custom ?? []) {
@@ -1825,7 +1825,7 @@ export function logActivity(input: ActivityInput): string {
  * @returns The new event's id.
  * @capability salesforce.com/activities.createEvent { object: string, accountId: string, fields: string[] }
  */
-export function createEvent(input: EventInput): string {
+export function createEvent(input: Readonly<EventInput>): string {
     const { subject, start, end, whatId: what, whoId: who, location, description, custom } = input;
     const extra: FieldWrite[] = [];
     for (const write of custom ?? []) {
@@ -1857,7 +1857,7 @@ export function createEvent(input: EventInput): string {
  * @returns The activities; empty when the record does not exist.
  * @capability salesforce.com/activities.list { object: string, accountId: string, ownerId: string }
  */
-export function listActivities(recordId: string, options: ActivityOptions = {}): Activity[] {
+export function listActivities(recordId: string, options: Readonly<ActivityOptions> = {}): Activity[] {
     const id = normalizeId(recordId, "recordId");
     const { open, limit } = options;
     const max = activityLimit(limit);
@@ -1905,7 +1905,7 @@ export function createNote(recordId: string, title: string, body: string): strin
  * @returns The file's ids.
  * @capability salesforce.com/files.upload { object: string, accountId: string, ownerId: string, path: string }
  */
-export function uploadFile(recordId: string, path: string, options: UploadOptions = {}): UploadedFile {
+export function uploadFile(recordId: string, path: string, options: Readonly<UploadOptions> = {}): UploadedFile {
     const id = normalizeId(recordId, "recordId");
     const file = requireText(path, "path");
     const name = fileName(file);
@@ -1933,7 +1933,7 @@ export function uploadFile(recordId: string, path: string, options: UploadOption
  * @returns What was written.
  * @capability salesforce.com/files.download { path: string }
  */
-export function downloadFile(contentDocumentId: string, path: string, options: FileDownloadOptions = {}): DownloadedFile {
+export function downloadFile(contentDocumentId: string, path: string, options: Readonly<FileDownloadOptions> = {}): DownloadedFile {
     const id = normalizeId(contentDocumentId, "contentDocumentId");
     const file = requireText(path, "path");
     const { overwrite } = options;
@@ -1961,7 +1961,7 @@ export function downloadFile(contentDocumentId: string, path: string, options: F
  * @returns The post's id.
  * @capability salesforce.com/feed.post { object: string, accountId: string, ownerId: string, mentions: string[] }
  */
-export function postToFeed(recordId: string, text: string, options: PostOptions = {}): string {
+export function postToFeed(recordId: string, text: string, options: Readonly<PostOptions> = {}): string {
     const id = normalizeId(recordId, "recordId");
     const message = requireText(text, "text");
     const { mentions: given } = options;
@@ -1985,7 +1985,7 @@ export function postToFeed(recordId: string, text: string, options: PostOptions 
  * @returns One page of posts; empty when the record does not exist.
  * @capability salesforce.com/feed.read { object: string, accountId: string, ownerId: string }
  */
-export function readFeed(recordId: string, options: FeedOptions = {}): FeedPage {
+export function readFeed(recordId: string, options: Readonly<FeedOptions> = {}): FeedPage {
     const id = normalizeId(recordId, "recordId");
     const { pageSize, cursor } = options;
     const size = feedPageSize(pageSize);
@@ -2005,7 +2005,7 @@ export function readFeed(recordId: string, options: FeedOptions = {}): FeedPage 
  * @param input The recipients, subject, body and record.
  * @capability salesforce.com/email.send { to: string[], domains: string[], domain: string, object: string, accountId: string }
  */
-export function sendEmail(input: EmailInput): void {
+export function sendEmail(input: Readonly<EmailInput>): void {
     const { to, subject, body, relatedTo } = input;
     const given: string[] = [];
     for (const address of to) given.push(address);
@@ -2046,7 +2046,7 @@ export function sendEmail(input: EmailInput): void {
  * @returns The approval and its new work items.
  * @capability salesforce.com/approvals.submit { object: string, processName: string, accountId: string, ownerId: string }
  */
-export function submitForApproval(recordId: string, options: SubmitOptions = {}): ApprovalResult {
+export function submitForApproval(recordId: string, options: Readonly<SubmitOptions> = {}): ApprovalResult {
     const id = normalizeId(recordId, "recordId");
     const { comment, processName, nextApproverIds, skipEntryCriteria } = options;
     const approvers: string[] = [];
@@ -2072,7 +2072,7 @@ export function submitForApproval(recordId: string, options: SubmitOptions = {})
  * @returns The approval's new state.
  * @capability salesforce.com/approvals.approve { object: string, processName: string, accountId: string }
  */
-export function approve(workItemId: string, options: DecisionOptions = {}): ApprovalResult {
+export function approve(workItemId: string, options: Readonly<DecisionOptions> = {}): ApprovalResult {
     const id = normalizeId(workItemId, "workItemId");
     const { comment, nextApproverIds } = options;
     const approvers: string[] = [];
@@ -2089,7 +2089,7 @@ export function approve(workItemId: string, options: DecisionOptions = {}): Appr
  * @returns The approval's new state.
  * @capability salesforce.com/approvals.reject { object: string, processName: string, accountId: string }
  */
-export function reject(workItemId: string, options: DecisionOptions = {}): ApprovalResult {
+export function reject(workItemId: string, options: Readonly<DecisionOptions> = {}): ApprovalResult {
     const id = normalizeId(workItemId, "workItemId");
     const { comment } = options;
     const item = workItemFacts(id);
@@ -2103,7 +2103,7 @@ export function reject(workItemId: string, options: DecisionOptions = {}): Appro
  * @returns One page of pending approvals.
  * @capability salesforce.com/approvals.listPending { actorId: string }
  */
-export function listPendingApprovals(options: PendingOptions = {}): Page<PendingApproval> {
+export function listPendingApprovals(options: Readonly<PendingOptions> = {}): Page<PendingApproval> {
     const { actorId: actor, pageSize, cursor } = options;
     const actorId = optionalId(actor, "actorId");
     const window = pageWindow({ pageSize: pageSize, cursor: cursor });
@@ -2122,7 +2122,7 @@ export function listPendingApprovals(options: PendingOptions = {}): Page<Pending
  * @returns Its output variables.
  * @capability salesforce.com/flows.run { flow: string, inputs: string[] }
  */
-export function runFlow(name: string, inputs: FlowInput[] = []): FlowResult {
+export function runFlow(name: string, inputs: readonly Readonly<FlowInput>[] = []): FlowResult {
     const flow = normalizeName(name, "name");
     const values: Record<string, unknown> = {};
     const keys: string[] = [];
@@ -2146,7 +2146,7 @@ export function runFlow(name: string, inputs: FlowInput[] = []): FlowResult {
  * @returns The account, contact and opportunity.
  * @capability salesforce.com/leads.convert { ownerId: string, toOwnerId: string, accountId: string, contactId: string, createOpportunity: boolean }
  */
-export function convertLead(leadId: string, options: ConvertOptions = {}): ConvertedLead {
+export function convertLead(leadId: string, options: Readonly<ConvertOptions> = {}): ConvertedLead {
     const id = normalizeId(leadId, "leadId");
     const { accountId: account, contactId: contact, createOpportunity, opportunityName, convertedStatus, ownerId: owner, sendNotificationEmail } = options;
     const accountId = optionalId(account, "accountId");
@@ -2209,7 +2209,7 @@ export function changeOwner(object: string, id: string, newOwnerId: string): voi
  * @returns One page of reports.
  * @capability salesforce.com/reports.list {}
  */
-export function listReports(options: ListOptions = {}): Page<ReportSummary> {
+export function listReports(options: Readonly<ListOptions> = {}): Page<ReportSummary> {
     const { name, folder, pageSize, cursor } = options;
     const where: string[] = [];
     if (name !== undefined) where.push("Name LIKE " + containsLiteral(requireText(name, "name")));
@@ -2248,7 +2248,7 @@ export function describeReport(reportId: string): ReportDescription | null {
  * @returns The result; `truncated` when Salesforce cut the rows at 2000.
  * @capability salesforce.com/reports.run { reportId: string }
  */
-export function runReport(reportId: string, options: RunReportOptions = {}): ReportResult {
+export function runReport(reportId: string, options: Readonly<RunReportOptions> = {}): ReportResult {
     const id = normalizeId(reportId, "reportId");
     const { filters, includeDetails, raw } = options;
     const added: Record<string, unknown>[] = [];
@@ -2277,7 +2277,7 @@ export function runReport(reportId: string, options: RunReportOptions = {}): Rep
  * @returns One page of dashboards.
  * @capability salesforce.com/dashboards.list {}
  */
-export function listDashboards(options: ListOptions = {}): Page<DashboardSummary> {
+export function listDashboards(options: Readonly<ListOptions> = {}): Page<DashboardSummary> {
     const { name, folder, pageSize, cursor } = options;
     const where: string[] = [];
     if (name !== undefined) where.push("Title LIKE " + containsLiteral(requireText(name, "name")));
@@ -2327,7 +2327,7 @@ export function listListViews(object: string): ListView[] {
  * @returns One page of records.
  * @capability salesforce.com/listViews.run { object: string, listViewId: string }
  */
-export function runListView(object: string, listViewId: string, page: PageOptions = {}): Page<SalesforceRecord> {
+export function runListView(object: string, listViewId: string, page: Readonly<PageOptions> = {}): Page<SalesforceRecord> {
     const name = normalizeName(object, "object");
     const id = normalizeId(listViewId, "listViewId");
     const { pageSize, cursor } = page;

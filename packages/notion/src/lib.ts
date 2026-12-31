@@ -338,7 +338,7 @@ export interface PropertyValue {
     /** Option name, for "select" and "status"; null clears the selection. */
     value?: string | null;
     /** Option names, for "multi_select". */
-    values?: string[];
+    values?: readonly string[];
     /** Start date or date-time (ISO 8601), for "date"; null clears the property. */
     start?: string | null;
     /** End date or date-time (ISO 8601), for "date" ranges. */
@@ -346,15 +346,15 @@ export interface PropertyValue {
     /** IANA time zone name, for "date". */
     timeZone?: string;
     /** User or page UUIDs, for "people" and "relation". */
-    ids?: string[];
+    ids?: readonly string[];
     /** Files to attach, for "files". */
-    files?: FileReference[];
+    files?: readonly Readonly<FileReference>[];
 }
 
 /** Property values to write; typed values and raw fallbacks may be mixed, names must be unique. */
 export interface PropertyBag {
     /** Typed property values. */
-    values?: PropertyValue[];
+    values?: readonly Readonly<PropertyValue>[];
     /** Raw Notion property-value objects keyed by property name, for types not modeled here. */
     custom?: Map<string, unknown>;
 }
@@ -408,7 +408,7 @@ export interface PageContent {
     /** Enhanced-Markdown body, for "markdown". */
     markdown?: string;
     /** Raw Notion block objects, for "blocks". */
-    children?: unknown[];
+    children?: readonly unknown[];
     /** Template choice, for "template". */
     template?: "default" | "none" | "template_id";
     /** Template ID or URL, when template is "template_id". */
@@ -496,9 +496,9 @@ export interface QueryDataSourceOptions {
     /** Raw Notion filter object. */
     filter?: unknown;
     /** Raw Notion sort objects. */
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     /** Restrict returned page properties to these property IDs. */
-    filterProperties?: string[];
+    filterProperties?: readonly string[];
     /** True to query items in the trash. */
     inTrash?: boolean;
     /** Restrict results to pages or to nested data sources. */
@@ -556,7 +556,7 @@ export interface CreateViewInput {
     /** Raw Notion view filter object. */
     filter?: unknown;
     /** Raw Notion view sort objects. */
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     /** Raw type-specific view configuration object. */
     configuration?: unknown;
     /** Raw position object controlling placement among sibling views. */
@@ -570,7 +570,7 @@ export interface UpdateViewInput {
     /** Raw Notion view filter object. */
     filter?: unknown;
     /** Raw Notion view sort objects. */
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     /** Raw quick-filter configuration. */
     quickFilters?: unknown;
     /** Raw type-specific view configuration object. */
@@ -636,7 +636,7 @@ export interface CreateCommentInput {
     /** Comment body as Markdown; must not be empty. */
     markdown: string;
     /** Files to attach, at most three. */
-    attachments?: FileReference[];
+    attachments?: readonly Readonly<FileReference>[];
 }
 
 /** Options for queryMeetingNotes. */
@@ -644,7 +644,7 @@ export interface MeetingNotesOptions {
     /** Raw Notion filter object. */
     filter?: unknown;
     /** Raw Notion sort objects. */
-    sorts?: unknown[];
+    sorts?: readonly unknown[];
     /** Maximum number of blocks to return, max 50 (default 50). */
     limit?: number;
 }
@@ -660,7 +660,7 @@ export interface MeetingNotesResult {
 /** Input for appendBlockChildren. */
 export interface AppendBlockChildrenInput {
     /** Raw Notion block objects, each encoded as a JSON string. */
-    childrenJson: string[];
+    childrenJson: readonly string[];
     /** Notion position object as a JSON string, e.g. {"type":"after","block_id":"..."}; omit to append at the end. */
     positionJson?: string;
 }
@@ -732,7 +732,7 @@ export function getSelf(): NotionUser {
  * @returns One page of matching pages and data sources; an empty `results` means nothing matched, and `nextCursor` continues when `hasMore` is true.
  * @capability submilli/notion.search {}
  */
-export function search(options: SearchOptions = {}): PageResult<SearchResult> {
+export function search(options: Readonly<SearchOptions> = {}): PageResult<SearchResult> {
     check("submilli/notion.search", {});
     return discovery.search(options);
 }
@@ -743,7 +743,7 @@ export function search(options: SearchOptions = {}): PageResult<SearchResult> {
  * @returns The resource as the type matching its kind.
  * @capability submilli/notion.fetch { kind: string, id: string }
  */
-export function fetch(resource: ResourceRef): FetchedResource {
+export function fetch(resource: Readonly<ResourceRef>): FetchedResource {
     const { ref, kind } = resource;
     const id = idFromRef(ref, kind);
     check("submilli/notion.fetch", { kind: kind as string, id: id });
@@ -804,7 +804,7 @@ export function getUser(ref: string): NotionUser {
  * @returns One page of users; use `nextCursor` while `hasMore` is true.
  * @capability submilli/notion.listUsers {}
  */
-export function listUsers(options: PageOptions = {}): PageResult<NotionUser> {
+export function listUsers(options: Readonly<PageOptions> = {}): PageResult<NotionUser> {
     const { pageSize, startCursor } = options;
     check("submilli/notion.listUsers", {});
     return discovery.listUsers(pageSize, startCursor);
@@ -816,7 +816,7 @@ export function listUsers(options: PageOptions = {}): PageResult<NotionUser> {
  * @returns The created page.
  * @capability submilli/notion.createPage { parentId: string }
  */
-export function createPage(input: CreatePageInput): NotionPage {
+export function createPage(input: Readonly<CreatePageInput>): NotionPage {
     const { parent, properties, content, icon, cover } = input;
     const { type: parentType, id: parentRef } = parent;
     const parentId = pages.parentIdFrom(parentType, parentRef);
@@ -842,7 +842,7 @@ export function createPage(input: CreatePageInput): NotionPage {
  * @returns The created pages in input order; a failure throws a `BatchNotionError` listing the IDs already created.
  * @capability submilli/notion.createPages {}
  */
-export function createPages(inputs: CreatePageInput[]): NotionPage[] {
+export function createPages(inputs: readonly Readonly<CreatePageInput>[]): NotionPage[] {
     check("submilli/notion.createPages", {});
     for (const input of inputs) pages.validateCreatePageInput(input);
     const created: NotionPage[] = [];
@@ -866,7 +866,7 @@ export function createPages(inputs: CreatePageInput[]): NotionPage[] {
  * @returns The updated page.
  * @capability submilli/notion.updatePage { pageId: string }
  */
-export function updatePage(ref: string, input: UpdatePageInput): NotionPage {
+export function updatePage(ref: string, input: Readonly<UpdatePageInput>): NotionPage {
     const pageId = idFromRef(ref, "page");
     check("submilli/notion.updatePage", { pageId: pageId });
     return pages.updatePage(pageId, input);
@@ -892,7 +892,7 @@ export function readPageMarkdown(ref: string, includeTranscript: boolean = false
  * @returns The page Markdown after the update.
  * @capability submilli/notion.updatePageMarkdown { pageId: string }
  */
-export function updatePageMarkdown(ref: string, update: MarkdownUpdate): PageMarkdown {
+export function updatePageMarkdown(ref: string, update: Readonly<MarkdownUpdate>): PageMarkdown {
     const { oldText, newText, replaceAll } = update;
     const pageId = idFromRef(ref, "page");
     check("submilli/notion.updatePageMarkdown", { pageId: pageId });
@@ -933,7 +933,7 @@ export function appendPageMarkdown(ref: string, markdown: string): PageMarkdown 
  * @returns The moved page.
  * @capability submilli/notion.movePage { pageId: string, parentId: string }
  */
-export function movePage(ref: string, parent: PageParent): NotionPage {
+export function movePage(ref: string, parent: Readonly<PageParent>): NotionPage {
     const { type: parentType, id: parentRef } = parent;
     const pageId = idFromRef(ref, "page");
     const parentId = pages.parentIdFrom(parentType, parentRef);
@@ -947,7 +947,7 @@ export function movePage(ref: string, parent: PageParent): NotionPage {
  * @returns The moved pages in input order; a failure throws a `BatchNotionError` listing the IDs already moved.
  * @capability submilli/notion.movePages { pageId: string, parentId: string }
  */
-export function movePages(inputs: MovePageInput[]): NotionPage[] {
+export function movePages(inputs: readonly Readonly<MovePageInput>[]): NotionPage[] {
     const moves: PreparedPageMove[] = [];
     for (const input of inputs) {
         const { page, parent } = input;
@@ -1004,7 +1004,7 @@ export function restorePage(ref: string): NotionPage {
  * @returns The created database, including its initial data source.
  * @capability submilli/notion.createDatabase { parentId: string }
  */
-export function createDatabase(input: CreateDatabaseInput): NotionDatabase {
+export function createDatabase(input: Readonly<CreateDatabaseInput>): NotionDatabase {
     const parentPage = input.parentPage;
     const title = input.title;
     const description = input.description;
@@ -1022,7 +1022,7 @@ export function createDatabase(input: CreateDatabaseInput): NotionDatabase {
  * @returns The updated data source.
  * @capability submilli/notion.updateDataSource { dataSourceId: string }
  */
-export function updateDataSource(ref: string, input: UpdateDataSourceInput): NotionDataSource {
+export function updateDataSource(ref: string, input: Readonly<UpdateDataSourceInput>): NotionDataSource {
     const title = input.title;
     const properties = input.properties;
     const databaseId = input.databaseId;
@@ -1038,7 +1038,7 @@ export function updateDataSource(ref: string, input: UpdateDataSourceInput): Not
  * @returns One page of matching pages and nested data sources; an empty `results` means nothing matched.
  * @capability submilli/notion.queryDataSource { dataSourceId: string }
  */
-export function queryDataSource(ref: string, options: QueryDataSourceOptions = {}): PageResult<DataSourceQueryItem> {
+export function queryDataSource(ref: string, options: Readonly<QueryDataSourceOptions> = {}): PageResult<DataSourceQueryItem> {
     const dataSourceId = idFromRef(ref, "data_source");
     check("submilli/notion.queryDataSource", { dataSourceId: dataSourceId });
     return data.queryDataSource(dataSourceId, options);
@@ -1051,7 +1051,7 @@ export function queryDataSource(ref: string, options: QueryDataSourceOptions = {
  * @returns One page of templates; an empty `results` means the data source defines none.
  * @capability submilli/notion.listDataSourceTemplates { dataSourceId: string }
  */
-export function listDataSourceTemplates(ref: string, options: ListTemplateOptions = {}): PageResult<DataSourceTemplate> {
+export function listDataSourceTemplates(ref: string, options: Readonly<ListTemplateOptions> = {}): PageResult<DataSourceTemplate> {
     const { name, pageSize, startCursor } = options;
     const dataSourceId = idFromRef(ref, "data_source");
     check("submilli/notion.listDataSourceTemplates", { dataSourceId: dataSourceId });
@@ -1088,7 +1088,7 @@ export function restoreDatabase(ref: string): NotionDatabase {
  * @returns The created view.
  * @capability submilli/notion.createView { databaseId: string, dataSourceId: string }
  */
-export function createView(input: CreateViewInput): NotionView {
+export function createView(input: Readonly<CreateViewInput>): NotionView {
     const { databaseId: databaseRef, dataSourceId: dataSourceRef, name, type, filter, sorts, configuration, position } = input;
     const databaseId = idFromRef(databaseRef, "database");
     const dataSourceId = idFromRef(dataSourceRef, "data_source");
@@ -1108,7 +1108,7 @@ export function createView(input: CreateViewInput): NotionView {
  * @returns The updated view.
  * @capability submilli/notion.updateView { viewId: string }
  */
-export function updateView(ref: string, input: UpdateViewInput): NotionView {
+export function updateView(ref: string, input: Readonly<UpdateViewInput>): NotionView {
     const viewId = idFromRef(ref, "view");
     check("submilli/notion.updateView", { viewId: viewId });
     return views.updateView(viewId, input);
@@ -1121,7 +1121,7 @@ export function updateView(ref: string, input: UpdateViewInput): NotionView {
  * @returns One page of views; an empty `results` means the database has none.
  * @capability submilli/notion.listViews { databaseId: string }
  */
-export function listViews(databaseRef: string, options: PageOptions = {}): PageResult<NotionView> {
+export function listViews(databaseRef: string, options: Readonly<PageOptions> = {}): PageResult<NotionView> {
     const { pageSize, startCursor } = options;
     const databaseId = idFromRef(databaseRef, "database");
     check("submilli/notion.listViews", { databaseId: databaseId });
@@ -1167,7 +1167,7 @@ export function continueViewQuery(
  * @returns The created comment.
  * @capability submilli/notion.createComment { pageId: string }
  */
-export function createComment(input: CreateCommentInput): NotionComment {
+export function createComment(input: Readonly<CreateCommentInput>): NotionComment {
     const target = input.target;
     const targetType = target.type;
     const targetRef = target.id;
@@ -1192,7 +1192,7 @@ export function createComment(input: CreateCommentInput): NotionComment {
  * @returns One page of open comments; an empty `results` means there are none.
  * @capability submilli/notion.getComments { pageId: string }
  */
-export function getComments(ref: string, options: PageOptions = {}): PageResult<NotionComment> {
+export function getComments(ref: string, options: Readonly<PageOptions> = {}): PageResult<NotionComment> {
     const { pageSize, startCursor } = options;
     const context = resolvePageContext(ref);
     check("submilli/notion.getComments", { pageId: context.pageId });
@@ -1205,7 +1205,7 @@ export function getComments(ref: string, options: PageOptions = {}): PageResult<
  * @returns Matching meeting-note blocks and whether more exist.
  * @capability submilli/notion.queryMeetingNotes {}
  */
-export function queryMeetingNotes(options?: MeetingNotesOptions): MeetingNotesResult {
+export function queryMeetingNotes(options?: Readonly<MeetingNotesOptions>): MeetingNotesResult {
     check("submilli/notion.queryMeetingNotes", {});
     return collaboration.queryMeetingNotes(options);
 }
@@ -1229,7 +1229,7 @@ export function getBlock(ref: string): NotionBlock {
  * @returns One page of child blocks; an empty `results` means there are no children.
  * @capability submilli/notion.listBlockChildren { pageId: string }
  */
-export function listBlockChildren(ref: string, options: PageOptions = {}): PageResult<NotionBlock> {
+export function listBlockChildren(ref: string, options: Readonly<PageOptions> = {}): PageResult<NotionBlock> {
     const { pageSize, startCursor } = options;
     const context = resolvePageContext(ref);
     check("submilli/notion.listBlockChildren", { pageId: context.pageId });
@@ -1243,7 +1243,7 @@ export function listBlockChildren(ref: string, options: PageOptions = {}): PageR
  * @returns The newly appended blocks.
  * @capability submilli/notion.appendBlockChildren { pageId: string }
  */
-export function appendBlockChildren(ref: string, input: AppendBlockChildrenInput): PageResult<NotionBlock> {
+export function appendBlockChildren(ref: string, input: Readonly<AppendBlockChildrenInput>): PageResult<NotionBlock> {
     const childrenJson: string[] = [];
     for (const childJson of input.childrenJson) childrenJson.push(childJson);
     const positionJson = input.positionJson ?? "";
@@ -1297,7 +1297,7 @@ export function restoreBlock(ref: string): NotionBlock {
  * @returns The completed file upload, whose ID can be attached to pages, blocks, or comments.
  * @capability submilli/notion.uploadFile { path: string }
  */
-export function uploadFile(sourcePath: string, options: FileUploadOptions): FileUpload {
+export function uploadFile(sourcePath: string, options: Readonly<FileUploadOptions>): FileUpload {
     const filename = options.filename;
     const contentType = options.contentType;
     const chunkSize = options.chunkSize;
@@ -1325,7 +1325,7 @@ export function getFileUpload(ref: string): FileUpload {
  * @returns One page of file uploads created by this connection.
  * @capability submilli/notion.listFileUploads {}
  */
-export function listFileUploads(options: PageOptions = {}): PageResult<FileUpload> {
+export function listFileUploads(options: Readonly<PageOptions> = {}): PageResult<FileUpload> {
     const { pageSize, startCursor } = options;
     check("submilli/notion.listFileUploads", {});
     return uploads.listFileUploads(pageSize, startCursor);

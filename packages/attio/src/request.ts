@@ -72,7 +72,7 @@ export interface AttributeValue {
 }
 
 /** The values to write: one entry per value, in any order. */
-export type RecordValuesInput = AttributeValue[];
+export type RecordValuesInput = readonly Readonly<AttributeValue>[];
 
 /** The fields of one value, copied out of the caller's entry. */
 export interface ValueFields {
@@ -164,9 +164,9 @@ export interface QuerySort {
 /** A typed record query: AND-combined conditions, sorts, and limit/offset pagination. */
 export interface RecordQuery {
     /** Conditions that must all match. Omit for every record. */
-    filter?: QueryCondition[];
+    filter?: readonly Readonly<QueryCondition>[];
     /** Sort keys, applied in order. */
-    sorts?: QuerySort[];
+    sorts?: readonly Readonly<QuerySort>[];
     /** Page size, 1 through 500. Defaults to 50. */
     limit?: number;
     /** Number of records to skip; pass a previous page's `nextOffset`. Defaults to 0. */
@@ -747,7 +747,7 @@ export function findDefinition(definitions: Attribute[], slug: string): Attribut
  * @param condition The caller's condition.
  * @returns The validated condition.
  */
-export function prepareCondition(condition: QueryCondition): PreparedCondition {
+export function prepareCondition(condition: Readonly<QueryCondition>): PreparedCondition {
     const { attribute, operator, value, field } = condition;
     const slug = normalizeSlug(attribute, "filter attribute");
     const property = field === undefined ? "" : normalizeSlug(field, "filter field");
@@ -804,7 +804,7 @@ function isOperator(value: string): boolean {
  * @param sort The caller's sort key.
  * @returns The validated sort key.
  */
-export function prepareSort(sort: QuerySort): PreparedSort {
+export function prepareSort(sort: Readonly<QuerySort>): PreparedSort {
     const { attribute, direction, field } = sort;
     const slug = normalizeSlug(attribute, "sort attribute");
     if (direction !== "asc" && direction !== "desc") {

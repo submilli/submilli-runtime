@@ -670,7 +670,7 @@ export interface ContactInput {
     /** The owner; default the token's user. */
     ownerId?: string;
     /** Other fields to write, by API name, such as custom fields. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** A new lead. */
@@ -700,7 +700,7 @@ export interface LeadInput {
     /** The owner; default the token's user, or the org's assignment rules. */
     ownerId?: string;
     /** Other fields to write, by API name, such as custom fields. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** Changes to a lead. A field left out keeps its value; `null` clears it. The owner changes only through `changeOwner`. */
@@ -728,7 +728,7 @@ export interface LeadUpdate {
     /** `Description`. */
     description?: string | null;
     /** Other fields to write, by API name, such as custom fields. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** Changes to an opportunity. A field left out keeps its value; `null` clears it. */
@@ -752,7 +752,7 @@ export interface OpportunityUpdate {
     /** `Description`. */
     description?: string | null;
     /** Other fields to write, by API name, such as custom fields. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** A new case. */
@@ -778,7 +778,7 @@ export interface CaseInput {
     /** The owner; default the token's user, or the org's assignment rules. */
     ownerId?: string;
     /** Other fields to write, by API name, such as custom fields. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** Changes to a case. A field left out keeps its value; `null` clears it. */
@@ -800,7 +800,7 @@ export interface CaseUpdate {
     /** `ContactId`. */
     contactId?: string | null;
     /** Other fields to write, by API name, such as custom fields. */
-    custom?: FieldWrite[];
+    custom?: readonly Readonly<FieldWrite>[];
 }
 
 /** Relationship fields each typed read selects beside `FIELDS(STANDARD)`. */

@@ -28,27 +28,27 @@ export interface PropertyFilter {
     /** `in` keeps rows whose value is one of `values`; `notIn` drops them. */
     operator: "in" | "notIn";
     /** Non-blank values to compare. Comparison trims spaces and ignores ASCII case; a missing property compares as "". */
-    values: string[];
+    values: readonly string[];
 }
 
 /** Options for `listEvents`. `events`, `after` and `before` are required. */
 export interface ListEventsOptions {
     /** Event names to return, such as `$pageview` or `link_clicked`. 1–50 names. */
-    events: string[];
+    events: readonly string[];
     /** Inclusive lower bound, an ISO-8601 instant such as `2026-10-24T06:50:00Z`, years 1970–2299. Finer than a millisecond rounds up. */
     after: string;
     /** Exclusive upper bound, an ISO-8601 instant. Must be after `after`. */
     before: string;
     /** Event property names to return with each row. Up to 50. */
-    properties?: string[];
+    properties?: readonly string[];
     /** Person property names to return with each row. Up to 20. */
-    personProperties?: string[];
+    personProperties?: readonly string[];
     /** Events-table fields to return with each row, such as `$virt_is_bot`. */
-    fields?: EventField[];
+    fields?: readonly EventField[];
     /** Property conditions, all of which must hold. Up to 50. */
-    filters?: PropertyFilter[];
+    filters?: readonly Readonly<PropertyFilter>[];
     /** Cohort ids whose members' events are dropped (`person_id NOT IN COHORT id`). Up to 10. */
-    excludeCohortIds?: number[];
+    excludeCohortIds?: readonly number[];
     /** Rows per page, 1–1000. Defaults to 100. */
     limit?: number;
     /** `nextCursor` from the previous page of the same query. */
@@ -472,9 +472,9 @@ export interface CaptureInput {
     /** The person or anonymous id the event belongs to. */
     distinctId: string;
     /** Event properties. Up to 100. Use `set` rather than a `$set` property. */
-    properties?: CaptureProperty[];
+    properties?: readonly Readonly<CaptureProperty>[];
     /** Person properties to set (`$set`). Up to 50. */
-    set?: CaptureProperty[];
+    set?: readonly Readonly<CaptureProperty>[];
     /** Event time as an ISO-8601 instant; omit for PostHog's receive time. */
     timestamp?: string;
     /** Event UUID, which PostHog uses to deduplicate retries. */

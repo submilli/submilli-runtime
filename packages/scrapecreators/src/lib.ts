@@ -3076,7 +3076,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.getSubreddit {}
      */
-    getSubreddit(options: RedditGetSubredditOptions = {}): Result<RedditGetSubredditData> {
+    getSubreddit(options: Readonly<RedditGetSubredditOptions> = {}): Result<RedditGetSubredditData> {
         check("scrapecreators.com/reddit.getSubreddit", {});
         return redditTransport.getSubreddit(options);
     }
@@ -3085,7 +3085,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.listSubredditPosts {}
      */
-    listSubredditPosts(options: RedditListSubredditPostsOptions): Result<RedditListSubredditPostsData> {
+    listSubredditPosts(options: Readonly<RedditListSubredditPostsOptions>): Result<RedditListSubredditPostsData> {
         check("scrapecreators.com/reddit.listSubredditPosts", {});
         return redditTransport.listSubredditPosts(options);
     }
@@ -3094,7 +3094,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.searchSubreddit {}
      */
-    searchSubreddit(options: RedditSearchSubredditOptions): Result<RedditSearchSubredditData> {
+    searchSubreddit(options: Readonly<RedditSearchSubredditOptions>): Result<RedditSearchSubredditData> {
         check("scrapecreators.com/reddit.searchSubreddit", {});
         return redditTransport.searchSubreddit(options);
     }
@@ -3103,7 +3103,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.getPost {}
      */
-    getPost(options: RedditGetPostOptions): Result<RedditGetPostData> {
+    getPost(options: Readonly<RedditGetPostOptions>): Result<RedditGetPostData> {
         check("scrapecreators.com/reddit.getPost", {});
         return redditTransport.getPost(options);
     }
@@ -3112,7 +3112,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.listComments {}
      */
-    listComments(options: RedditListCommentsOptions): Result<RedditListCommentsData> {
+    listComments(options: Readonly<RedditListCommentsOptions>): Result<RedditListCommentsData> {
         check("scrapecreators.com/reddit.listComments", {});
         return redditTransport.listComments(options);
     }
@@ -3121,7 +3121,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.getTranscript {}
      */
-    getTranscript(options: RedditGetTranscriptOptions): Result<RedditGetTranscriptData> {
+    getTranscript(options: Readonly<RedditGetTranscriptOptions>): Result<RedditGetTranscriptData> {
         check("scrapecreators.com/reddit.getTranscript", {});
         return redditTransport.getTranscript(options);
     }
@@ -3130,7 +3130,7 @@ export class RedditClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/reddit.search {}
      */
-    search(options: RedditSearchOptions): Result<RedditSearchData> {
+    search(options: Readonly<RedditSearchOptions>): Result<RedditSearchData> {
         check("scrapecreators.com/reddit.search", {});
         return redditTransport.search(options);
     }
@@ -3146,7 +3146,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.getChannel {}
      */
-    getChannel(options: YouTubeGetChannelOptions = {}): Result<YouTubeGetChannelData> {
+    getChannel(options: Readonly<YouTubeGetChannelOptions> = {}): Result<YouTubeGetChannelData> {
         check("scrapecreators.com/youtube.getChannel", {});
         return youtubeTransport.getChannel(options);
     }
@@ -3155,7 +3155,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listChannelVideos {}
      */
-    listChannelVideos(options: YouTubeListChannelVideosOptions = {}): Result<YouTubeListChannelVideosData> {
+    listChannelVideos(options: Readonly<YouTubeListChannelVideosOptions> = {}): Result<YouTubeListChannelVideosData> {
         check("scrapecreators.com/youtube.listChannelVideos", {});
         return youtubeTransport.listChannelVideos(options);
     }
@@ -3164,7 +3164,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listChannelPlaylists {}
      */
-    listChannelPlaylists(options: YouTubeListChannelPlaylistsOptions = {}): Result<YouTubeListChannelPlaylistsData> {
+    listChannelPlaylists(options: Readonly<YouTubeListChannelPlaylistsOptions> = {}): Result<YouTubeListChannelPlaylistsData> {
         check("scrapecreators.com/youtube.listChannelPlaylists", {});
         return youtubeTransport.listChannelPlaylists(options);
     }
@@ -3173,7 +3173,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listChannelLives {}
      */
-    listChannelLives(options: YouTubeListChannelLivesOptions = {}): Result<YouTubeListChannelLivesData> {
+    listChannelLives(options: Readonly<YouTubeListChannelLivesOptions> = {}): Result<YouTubeListChannelLivesData> {
         check("scrapecreators.com/youtube.listChannelLives", {});
         return youtubeTransport.listChannelLives(options);
     }
@@ -3182,7 +3182,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listChannelCommunityPosts {}
      */
-    listChannelCommunityPosts(options: YouTubeListChannelCommunityPostsOptions = {}): Result<YouTubeListChannelCommunityPostsData> {
+    listChannelCommunityPosts(options: Readonly<YouTubeListChannelCommunityPostsOptions> = {}): Result<YouTubeListChannelCommunityPostsData> {
         check("scrapecreators.com/youtube.listChannelCommunityPosts", {});
         return youtubeTransport.listChannelCommunityPosts(options);
     }
@@ -3191,7 +3191,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listChannelShorts {}
      */
-    listChannelShorts(options: YouTubeListChannelShortsOptions = {}): Result<YouTubeListChannelShortsData> {
+    listChannelShorts(options: Readonly<YouTubeListChannelShortsOptions> = {}): Result<YouTubeListChannelShortsData> {
         check("scrapecreators.com/youtube.listChannelShorts", {});
         return youtubeTransport.listChannelShorts(options);
     }
@@ -3200,7 +3200,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.getVideo {}
      */
-    getVideo(options: YouTubeGetVideoOptions): Result<YouTubeGetVideoData> {
+    getVideo(options: Readonly<YouTubeGetVideoOptions>): Result<YouTubeGetVideoData> {
         check("scrapecreators.com/youtube.getVideo", {});
         return youtubeTransport.getVideo(options);
     }
@@ -3209,7 +3209,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.getTranscript {}
      */
-    getTranscript(options: YouTubeGetTranscriptOptions): Result<YouTubeGetTranscriptData> {
+    getTranscript(options: Readonly<YouTubeGetTranscriptOptions>): Result<YouTubeGetTranscriptData> {
         check("scrapecreators.com/youtube.getTranscript", {});
         return youtubeTransport.getTranscript(options);
     }
@@ -3218,7 +3218,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.getSponsors {}
      */
-    getSponsors(options: YouTubeGetSponsorsOptions): Result<YouTubeGetSponsorsData> {
+    getSponsors(options: Readonly<YouTubeGetSponsorsOptions>): Result<YouTubeGetSponsorsData> {
         check("scrapecreators.com/youtube.getSponsors", {});
         return youtubeTransport.getSponsors(options);
     }
@@ -3227,7 +3227,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.search {}
      */
-    search(options: YouTubeSearchOptions): Result<YouTubeSearchData> {
+    search(options: Readonly<YouTubeSearchOptions>): Result<YouTubeSearchData> {
         check("scrapecreators.com/youtube.search", {});
         return youtubeTransport.search(options);
     }
@@ -3236,7 +3236,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.searchTypeahead {}
      */
-    searchTypeahead(options: YouTubeSearchTypeaheadOptions): Result<YouTubeSearchTypeaheadData> {
+    searchTypeahead(options: Readonly<YouTubeSearchTypeaheadOptions>): Result<YouTubeSearchTypeaheadData> {
         check("scrapecreators.com/youtube.searchTypeahead", {});
         return youtubeTransport.searchTypeahead(options);
     }
@@ -3245,7 +3245,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.searchHashtag {}
      */
-    searchHashtag(options: YouTubeSearchHashtagOptions): Result<YouTubeSearchHashtagData> {
+    searchHashtag(options: Readonly<YouTubeSearchHashtagOptions>): Result<YouTubeSearchHashtagData> {
         check("scrapecreators.com/youtube.searchHashtag", {});
         return youtubeTransport.searchHashtag(options);
     }
@@ -3254,7 +3254,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listComments {}
      */
-    listComments(options: YouTubeListCommentsOptions): Result<YouTubeListCommentsData> {
+    listComments(options: Readonly<YouTubeListCommentsOptions>): Result<YouTubeListCommentsData> {
         check("scrapecreators.com/youtube.listComments", {});
         return youtubeTransport.listComments(options);
     }
@@ -3263,7 +3263,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listCommentReplies {}
      */
-    listCommentReplies(options: YouTubeListCommentRepliesOptions): Result<YouTubeListCommentRepliesData> {
+    listCommentReplies(options: Readonly<YouTubeListCommentRepliesOptions>): Result<YouTubeListCommentRepliesData> {
         check("scrapecreators.com/youtube.listCommentReplies", {});
         return youtubeTransport.listCommentReplies(options);
     }
@@ -3272,7 +3272,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.listTrendingShorts {}
      */
-    listTrendingShorts(options: YouTubeListTrendingShortsOptions = {}): Result<YouTubeListTrendingShortsData> {
+    listTrendingShorts(options: Readonly<YouTubeListTrendingShortsOptions> = {}): Result<YouTubeListTrendingShortsData> {
         check("scrapecreators.com/youtube.listTrendingShorts", {});
         return youtubeTransport.listTrendingShorts(options);
     }
@@ -3281,7 +3281,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.getPlaylist {}
      */
-    getPlaylist(options: YouTubeGetPlaylistOptions): Result<YouTubeGetPlaylistData> {
+    getPlaylist(options: Readonly<YouTubeGetPlaylistOptions>): Result<YouTubeGetPlaylistData> {
         check("scrapecreators.com/youtube.getPlaylist", {});
         return youtubeTransport.getPlaylist(options);
     }
@@ -3290,7 +3290,7 @@ export class YouTubeClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/youtube.getCommunityPost {}
      */
-    getCommunityPost(options: YouTubeGetCommunityPostOptions): Result<YouTubeGetCommunityPostData> {
+    getCommunityPost(options: Readonly<YouTubeGetCommunityPostOptions>): Result<YouTubeGetCommunityPostData> {
         check("scrapecreators.com/youtube.getCommunityPost", {});
         return youtubeTransport.getCommunityPost(options);
     }
@@ -3306,7 +3306,7 @@ export class LinkedInClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/linkedin.getProfile {}
      */
-    getProfile(options: LinkedInGetProfileOptions): Result<LinkedInGetProfileData> {
+    getProfile(options: Readonly<LinkedInGetProfileOptions>): Result<LinkedInGetProfileData> {
         check("scrapecreators.com/linkedin.getProfile", {});
         return linkedinTransport.getProfile(options);
     }
@@ -3315,7 +3315,7 @@ export class LinkedInClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/linkedin.getCompany {}
      */
-    getCompany(options: LinkedInGetCompanyOptions): Result<LinkedInGetCompanyData> {
+    getCompany(options: Readonly<LinkedInGetCompanyOptions>): Result<LinkedInGetCompanyData> {
         check("scrapecreators.com/linkedin.getCompany", {});
         return linkedinTransport.getCompany(options);
     }
@@ -3324,7 +3324,7 @@ export class LinkedInClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/linkedin.listCompanyPosts {}
      */
-    listCompanyPosts(options: LinkedInListCompanyPostsOptions): Result<LinkedInListCompanyPostsData> {
+    listCompanyPosts(options: Readonly<LinkedInListCompanyPostsOptions>): Result<LinkedInListCompanyPostsData> {
         check("scrapecreators.com/linkedin.listCompanyPosts", {});
         return linkedinTransport.listCompanyPosts(options);
     }
@@ -3333,7 +3333,7 @@ export class LinkedInClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/linkedin.searchPosts {}
      */
-    searchPosts(options: LinkedInSearchPostsOptions): Result<LinkedInSearchPostsData> {
+    searchPosts(options: Readonly<LinkedInSearchPostsOptions>): Result<LinkedInSearchPostsData> {
         check("scrapecreators.com/linkedin.searchPosts", {});
         return linkedinTransport.searchPosts(options);
     }
@@ -3342,7 +3342,7 @@ export class LinkedInClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/linkedin.getPost {}
      */
-    getPost(options: LinkedInGetPostOptions): Result<LinkedInGetPostData> {
+    getPost(options: Readonly<LinkedInGetPostOptions>): Result<LinkedInGetPostData> {
         check("scrapecreators.com/linkedin.getPost", {});
         return linkedinTransport.getPost(options);
     }
@@ -3351,7 +3351,7 @@ export class LinkedInClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/linkedin.getTranscript {}
      */
-    getTranscript(options: LinkedInGetTranscriptOptions): Result<LinkedInGetTranscriptData> {
+    getTranscript(options: Readonly<LinkedInGetTranscriptOptions>): Result<LinkedInGetTranscriptData> {
         check("scrapecreators.com/linkedin.getTranscript", {});
         return linkedinTransport.getTranscript(options);
     }
@@ -3367,7 +3367,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.getUser {}
      */
-    getUser(options: GitHubGetUserOptions = {}): Result<GitHubGetUserData> {
+    getUser(options: Readonly<GitHubGetUserOptions> = {}): Result<GitHubGetUserData> {
         check("scrapecreators.com/github.getUser", {});
         return githubTransport.getUser(options);
     }
@@ -3376,7 +3376,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listUserRepositories {}
      */
-    listUserRepositories(options: GitHubListUserRepositoriesOptions = {}): Result<GitHubListUserRepositoriesData> {
+    listUserRepositories(options: Readonly<GitHubListUserRepositoriesOptions> = {}): Result<GitHubListUserRepositoriesData> {
         check("scrapecreators.com/github.listUserRepositories", {});
         return githubTransport.listUserRepositories(options);
     }
@@ -3385,7 +3385,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listUserPullRequests {}
      */
-    listUserPullRequests(options: GitHubListUserPullRequestsOptions): Result<GitHubListUserPullRequestsData> {
+    listUserPullRequests(options: Readonly<GitHubListUserPullRequestsOptions>): Result<GitHubListUserPullRequestsData> {
         check("scrapecreators.com/github.listUserPullRequests", {});
         return githubTransport.listUserPullRequests(options);
     }
@@ -3394,7 +3394,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listUserActivity {}
      */
-    listUserActivity(options: GitHubListUserActivityOptions = {}): Result<GitHubListUserActivityData> {
+    listUserActivity(options: Readonly<GitHubListUserActivityOptions> = {}): Result<GitHubListUserActivityData> {
         check("scrapecreators.com/github.listUserActivity", {});
         return githubTransport.listUserActivity(options);
     }
@@ -3403,7 +3403,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listFollowers {}
      */
-    listFollowers(options: GitHubListFollowersOptions = {}): Result<GitHubListFollowersData> {
+    listFollowers(options: Readonly<GitHubListFollowersOptions> = {}): Result<GitHubListFollowersData> {
         check("scrapecreators.com/github.listFollowers", {});
         return githubTransport.listFollowers(options);
     }
@@ -3412,7 +3412,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listFollowing {}
      */
-    listFollowing(options: GitHubListFollowingOptions = {}): Result<GitHubListFollowingData> {
+    listFollowing(options: Readonly<GitHubListFollowingOptions> = {}): Result<GitHubListFollowingData> {
         check("scrapecreators.com/github.listFollowing", {});
         return githubTransport.listFollowing(options);
     }
@@ -3421,7 +3421,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.getContributions {}
      */
-    getContributions(options: GitHubGetContributionsOptions = {}): Result<GitHubGetContributionsData> {
+    getContributions(options: Readonly<GitHubGetContributionsOptions> = {}): Result<GitHubGetContributionsData> {
         check("scrapecreators.com/github.getContributions", {});
         return githubTransport.getContributions(options);
     }
@@ -3430,7 +3430,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.getRepository {}
      */
-    getRepository(options: GitHubGetRepositoryOptions): Result<GitHubGetRepositoryData> {
+    getRepository(options: Readonly<GitHubGetRepositoryOptions>): Result<GitHubGetRepositoryData> {
         check("scrapecreators.com/github.getRepository", {});
         return githubTransport.getRepository(options);
     }
@@ -3439,7 +3439,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listTrendingRepositories {}
      */
-    listTrendingRepositories(options: GitHubListTrendingRepositoriesOptions = {}): Result<GitHubListTrendingRepositoriesData> {
+    listTrendingRepositories(options: Readonly<GitHubListTrendingRepositoriesOptions> = {}): Result<GitHubListTrendingRepositoriesData> {
         check("scrapecreators.com/github.listTrendingRepositories", {});
         return githubTransport.listTrendingRepositories(options);
     }
@@ -3448,7 +3448,7 @@ export class GitHubClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/github.listTrendingDevelopers {}
      */
-    listTrendingDevelopers(options: GitHubListTrendingDevelopersOptions = {}): Result<GitHubListTrendingDevelopersData> {
+    listTrendingDevelopers(options: Readonly<GitHubListTrendingDevelopersOptions> = {}): Result<GitHubListTrendingDevelopersData> {
         check("scrapecreators.com/github.listTrendingDevelopers", {});
         return githubTransport.listTrendingDevelopers(options);
     }
@@ -3464,7 +3464,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.searchPosts {}
      */
-    searchPosts(options: TwitterSearchPostsOptions): Result<TwitterSearchPostsData> {
+    searchPosts(options: Readonly<TwitterSearchPostsOptions>): Result<TwitterSearchPostsData> {
         check("scrapecreators.com/twitter.searchPosts", {});
         return twitterTransport.searchPosts(options);
     }
@@ -3473,7 +3473,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.getProfile {}
      */
-    getProfile(options: TwitterGetProfileOptions): Result<TwitterGetProfileData> {
+    getProfile(options: Readonly<TwitterGetProfileOptions>): Result<TwitterGetProfileData> {
         check("scrapecreators.com/twitter.getProfile", {});
         return twitterTransport.getProfile(options);
     }
@@ -3482,7 +3482,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.listUserTweets {}
      */
-    listUserTweets(options: TwitterListUserTweetsOptions): Result<TwitterListUserTweetsData> {
+    listUserTweets(options: Readonly<TwitterListUserTweetsOptions>): Result<TwitterListUserTweetsData> {
         check("scrapecreators.com/twitter.listUserTweets", {});
         return twitterTransport.listUserTweets(options);
     }
@@ -3491,7 +3491,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.getTweet {}
      */
-    getTweet(options: TwitterGetTweetOptions): Result<TwitterGetTweetData> {
+    getTweet(options: Readonly<TwitterGetTweetOptions>): Result<TwitterGetTweetData> {
         check("scrapecreators.com/twitter.getTweet", {});
         return twitterTransport.getTweet(options);
     }
@@ -3500,7 +3500,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.getTranscript {}
      */
-    getTranscript(options: TwitterGetTranscriptOptions): Result<TwitterGetTranscriptData> {
+    getTranscript(options: Readonly<TwitterGetTranscriptOptions>): Result<TwitterGetTranscriptData> {
         check("scrapecreators.com/twitter.getTranscript", {});
         return twitterTransport.getTranscript(options);
     }
@@ -3509,7 +3509,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.getCommunity {}
      */
-    getCommunity(options: TwitterGetCommunityOptions): Result<TwitterGetCommunityData> {
+    getCommunity(options: Readonly<TwitterGetCommunityOptions>): Result<TwitterGetCommunityData> {
         check("scrapecreators.com/twitter.getCommunity", {});
         return twitterTransport.getCommunity(options);
     }
@@ -3518,7 +3518,7 @@ export class TwitterClient {
      * @returns One typed provider response plus its full raw JSON.
      * @capability scrapecreators.com/twitter.listCommunityTweets {}
      */
-    listCommunityTweets(options: TwitterListCommunityTweetsOptions): Result<TwitterListCommunityTweetsData> {
+    listCommunityTweets(options: Readonly<TwitterListCommunityTweetsOptions>): Result<TwitterListCommunityTweetsData> {
         check("scrapecreators.com/twitter.listCommunityTweets", {});
         return twitterTransport.listCommunityTweets(options);
     }

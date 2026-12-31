@@ -117,7 +117,7 @@ export function updateDataSource(
  * @param options Filter, sorts, and pagination; empty options return the first 100 results unfiltered.
  * @returns One page of pages and nested data sources; an empty `results` means nothing matched.
  */
-export function queryDataSource(dataSourceId: string, options: QueryDataSourceOptions = {}): PageResult<DataSourceQueryItem> {
+export function queryDataSource(dataSourceId: string, options: Readonly<QueryDataSourceOptions> = {}): PageResult<DataSourceQueryItem> {
     const fields: string[] = [];
     let path = "/data_sources/" + pathId(dataSourceId) + "/query";
     // A null filter, like an omitted one, sends no filter.
@@ -201,7 +201,7 @@ function richTextField(name: string, text: string): string {
     return JSON.stringify(name) + ":[{\"type\":\"text\",\"text\":{\"content\":" + JSON.stringify(text) + "}}]";
 }
 
-function filterPropertiesQuery(properties: string[]): string {
+function filterPropertiesQuery(properties: readonly string[]): string {
     if (properties.length === 0) return "";
     const values: string[] = [];
     for (const property of properties) {

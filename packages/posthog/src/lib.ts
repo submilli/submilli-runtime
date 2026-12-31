@@ -69,7 +69,7 @@ export interface PropertyDefinitionOptions {
     /** `event` (default) or `person` properties. */
     type?: "event" | "person";
     /** For event properties, only those seen on these events. Up to 20. */
-    eventNames?: string[];
+    eventNames?: readonly string[];
     /** Return only names containing this text. */
     search?: string;
     /** Page size, 1–500. Defaults to 100. */
@@ -94,7 +94,7 @@ export interface CaptureResult {
  * @capability posthog.com/events.list { projectId: number, events: string[], properties: string[], personProperties: string[], fields: string[], excludeCohortIds: number[] }
  * @capability posthog.com/properties.read { projectId: number, scope: string, property: string }
  */
-export function listEvents(projectId: number, options: ListEventsOptions): EventPage {
+export function listEvents(projectId: number, options: Readonly<ListEventsOptions>): EventPage {
     const project = requireId(projectId, "projectId");
     const { events, after, before, properties, personProperties, fields, filters, excludeCohortIds, limit, cursor } = options;
     // Hand-written copies, not a helper: the read-once checker requires each
@@ -175,7 +175,7 @@ export function listEvents(projectId: number, options: ListEventsOptions): Event
  * @returns One page of event definitions.
  * @capability posthog.com/schema.read { projectId: number }
  */
-export function listEventDefinitions(projectId: number, options: EventDefinitionOptions = {}): DefinitionPage<EventDefinition> {
+export function listEventDefinitions(projectId: number, options: Readonly<EventDefinitionOptions> = {}): DefinitionPage<EventDefinition> {
     const project = requireId(projectId, "projectId");
     const { search, limit, offset } = options;
     const pageSize = requireLimit(limit, 100, 500);
@@ -193,7 +193,7 @@ export function listEventDefinitions(projectId: number, options: EventDefinition
  * @returns One page of property definitions.
  * @capability posthog.com/schema.read { projectId: number }
  */
-export function listPropertyDefinitions(projectId: number, options: PropertyDefinitionOptions = {}): DefinitionPage<PropertyDefinition> {
+export function listPropertyDefinitions(projectId: number, options: Readonly<PropertyDefinitionOptions> = {}): DefinitionPage<PropertyDefinition> {
     const project = requireId(projectId, "projectId");
     const { type, eventNames, search, limit, offset } = options;
     const kind = type === undefined ? "event" : type;
@@ -231,7 +231,7 @@ export function getCohort(projectId: number, cohortId: number): Cohort | null {
  * @returns Whether PostHog accepted the event.
  * @capability posthog.com/events.capture { event: string }
  */
-export function capture(input: CaptureInput): CaptureResult {
+export function capture(input: Readonly<CaptureInput>): CaptureResult {
     const { event, distinctId, properties, set, timestamp, uuid } = input;
     const name = requireSafeText(event, "event");
     const fields = captureFields(name, distinctId, copyProperties(properties), copyProperties(set), timestamp, uuid);
@@ -246,14 +246,14 @@ export function capture(input: CaptureInput): CaptureResult {
     return { accepted: true };
 }
 
-function copy(values: string[] | undefined): string[] {
+function copy(values: readonly string[] | undefined): string[] {
     const result: string[] = [];
     if (values === undefined) return result;
     for (const value of values) result.push(value);
     return result;
 }
 
-function copyProperties(values: CaptureProperty[] | undefined): CaptureProperty[] {
+function copyProperties(values: readonly Readonly<CaptureProperty>[] | undefined): CaptureProperty[] {
     const result: CaptureProperty[] = [];
     if (values === undefined) return result;
     for (const value of values) {

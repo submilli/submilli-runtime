@@ -85,7 +85,7 @@ export function requireObjectId(objectId: string, label: string = "objectId"): s
     return trimmed;
 }
 
-export function validateThumbnailOptions(options: GetThumbnailOptions): { mimeType?: ThumbnailMimeType; thumbnailSize?: ThumbnailSize } {
+export function validateThumbnailOptions(options: Readonly<GetThumbnailOptions>): { mimeType?: ThumbnailMimeType; thumbnailSize?: ThumbnailSize } {
     const mimeType = options.mimeType;
     if (mimeType !== undefined && !VALID_THUMBNAIL_MIME_TYPES.includes(mimeType)) {
         throw validationError("invalid_input", "Unsupported thumbnail mimeType: " + JSON.stringify(mimeType));
@@ -127,7 +127,7 @@ export function encodeReplaceAllTextRules(
 
 export function encodeDuplicateObjectRequest(
     objectId: string,
-    objectIds: ObjectIdMapping[] | undefined,
+    objectIds: readonly Readonly<ObjectIdMapping>[] | undefined,
     label: string = "objectId",
 ): Record<string, unknown> {
     const cleanId = requireObjectId(objectId, label);
@@ -660,7 +660,7 @@ function extractSlidesPathId(path: string): string | null {
     return PRESENTATION_ID_PATTERN.test(candidate) ? candidate : null;
 }
 
-function validateObjectIdList(ids: string[], label: string): string[] {
+function validateObjectIdList(ids: readonly string[], label: string): string[] {
     if (ids.length === 0) {
         throw validationError("invalid_input", label + " cannot be empty");
     }

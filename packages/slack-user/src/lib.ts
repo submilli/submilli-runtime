@@ -232,9 +232,9 @@ export interface SearchOptions {
     /** Cursor returned by the previous search page. */
     cursor?: string;
     /** Any of messages, files, channels, and users. */
-    contentTypes?: string[];
+    contentTypes?: readonly string[];
     /** Conversation types to search. */
-    channelTypes?: string[];
+    channelTypes?: readonly string[];
     /** Channel providing context for the query. */
     contextChannelId?: string;
     /** Include bot-authored messages. */
@@ -428,7 +428,7 @@ export function getIdentity(): SlackIdentity {
   * @returns One page of results grouped by type (messages, files, channels, users); a type with no matches is an empty array, and `nextCursor` is empty on the last page.
  * @capability slack.com/user/search {}
  */
-export function search(query: string, options: SearchOptions = {}): SearchPage {
+export function search(query: string, options: Readonly<SearchOptions> = {}): SearchPage {
     const {
         limit,
         cursor,
@@ -542,7 +542,7 @@ interface SearchRequest {
   * @returns The message, or `null` when no message with that timestamp is found.
  * @capability slack.com/user/getMessage { channelId: string }
  */
-export function getMessage(ref: MessageRef): SlackMessage | null {
+export function getMessage(ref: Readonly<MessageRef>): SlackMessage | null {
     const { channelId, ts, threadTs } = ref;
     check("slack.com/user/getMessage", { channelId: channelId });
     let rootTs = ts;
@@ -562,7 +562,7 @@ export function getMessage(ref: MessageRef): SlackMessage | null {
   * @returns One page of messages and a `nextCursor` that is empty on the last page.
  * @capability slack.com/user/listMessages { channelId: string }
  */
-export function listMessages(channelId: string, options: MessageListOptions = {}): MessagePage {
+export function listMessages(channelId: string, options: Readonly<MessageListOptions> = {}): MessagePage {
     const { limit, cursor, oldest, latest, inclusive } = options;
     check("slack.com/user/listMessages", { channelId: channelId });
     const body: HistoryRequest = {
@@ -584,7 +584,7 @@ export function listMessages(channelId: string, options: MessageListOptions = {}
   * @returns The thread root and replies on this page, with a `nextCursor` that is empty on the last page.
  * @capability slack.com/user/getThread { channelId: string }
  */
-export function getThread(channelId: string, threadTs: string, page: PageOptions = {}): MessagePage {
+export function getThread(channelId: string, threadTs: string, page: Readonly<PageOptions> = {}): MessagePage {
     const { limit, cursor } = page;
     check("slack.com/user/getThread", { channelId: channelId });
     const body: HistoryRequest = { channel: channelId, ts: threadTs, limit: limit, cursor: cursor };
@@ -599,7 +599,7 @@ export function getThread(channelId: string, threadTs: string, page: PageOptions
   * @returns The message as stored by Slack, including its `ts` for later updates or threading.
  * @capability slack.com/user/sendMessage { channelId: string }
  */
-export function sendMessage(input: SendMessageInput): SlackMessage {
+export function sendMessage(input: Readonly<SendMessageInput>): SlackMessage {
     const { channelId, text, threadTs, unfurlLinks, unfurlMedia } = input;
     check("slack.com/user/sendMessage", { channelId: channelId });
     const body: SendRequest = { channel: channelId, text: text };
@@ -641,7 +641,7 @@ export function sendDirectMessage(userId: string, text: string): SlackMessage {
   * @returns The message as stored by Slack, posted in the group DM conversation.
  * @capability slack.com/user/sendGroupDirectMessage { userIds }
  */
-export function sendGroupDirectMessage(userIds: string[], text: string): SlackMessage {
+export function sendGroupDirectMessage(userIds: readonly string[], text: string): SlackMessage {
     const participantIds: string[] = [];
     for (const userId of userIds) participantIds.push(singleUserId(userId));
     check("slack.com/user/sendGroupDirectMessage", { userIds: participantIds });
@@ -660,7 +660,7 @@ interface SendRequest { channel: string; text: string; thread_ts?: string; unfur
  * @param emoji Slack emoji name without surrounding colons.
  * @capability slack.com/user/addReaction { channelId: string }
  */
-export function addReaction(ref: MessageRef, emoji: string): void {
+export function addReaction(ref: Readonly<MessageRef>, emoji: string): void {
     const { channelId, ts } = ref;
     check("slack.com/user/addReaction", { channelId: channelId });
     const data = slackPost("reactions.add", { channel: channelId, timestamp: ts, name: emoji }).json<SlackEnvelope>();
@@ -688,7 +688,7 @@ export function getChannel(channelId: string): SlackChannel {
   * @returns One page of conversations and a `nextCursor` that is empty on the last page.
  * @capability slack.com/user/listChannels {}
  */
-export function listChannels(page: PageOptions = {}): ChannelPage {
+export function listChannels(page: Readonly<PageOptions> = {}): ChannelPage {
     const { limit, cursor } = page;
     check("slack.com/user/listChannels", {});
     const body: PageRequest = { types: "public_channel,private_channel,mpim,im", limit: limit, cursor: cursor };
@@ -721,7 +721,7 @@ export function getUser(userId: string): SlackUser {
   * @returns One page of users and a `nextCursor` that is empty on the last page.
  * @capability slack.com/user/listUsers {}
  */
-export function listUsers(page: PageOptions = {}): UserPage {
+export function listUsers(page: Readonly<PageOptions> = {}): UserPage {
     const { limit, cursor } = page;
     check("slack.com/user/listUsers", {});
     const data = slackGet("users.list", pageQuery({ limit: limit, cursor: cursor })).json<UsersResponse>();

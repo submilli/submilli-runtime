@@ -23,7 +23,7 @@ export function getTweet(idOrUrl: string): TweetResult {
  * @returns One page with an explicit continuation cursor and partial issues.
  * @capability x.com/searchRecent {}
  */
-export function searchRecent(query: string, options: SearchOptions = {}): TweetPage {
+export function searchRecent(query: string, options: Readonly<SearchOptions> = {}): TweetPage {
     const params = buildSearchQuery(query, options, 100);
     check("x.com/searchRecent", {});
     return decodePage(requireOk(get("https://api.x.com/2/tweets/search/recent?" + params, authHeaders())));
@@ -35,7 +35,7 @@ export function searchRecent(query: string, options: SearchOptions = {}): TweetP
  * @returns One archive page with an explicit continuation cursor and partial issues.
  * @capability x.com/searchAll {}
  */
-export function searchAll(query: string, options: SearchOptions = {}): TweetPage {
+export function searchAll(query: string, options: Readonly<SearchOptions> = {}): TweetPage {
     const params = buildSearchQuery(query, options, 500);
     check("x.com/searchAll", {});
     return decodePage(requireOk(get("https://api.x.com/2/tweets/search/all?" + params, authHeaders())));
@@ -46,7 +46,7 @@ export function searchAll(query: string, options: SearchOptions = {}): TweetPage
  * @param options Search controls, plus archive to include replies older than seven days. Requires x.com/searchRecent or x.com/searchAll respectively.
  * @returns One page of conversation replies; the original post is excluded.
  */
-export function listReplies(conversationId: string, options: ReplyOptions = {}): TweetPage {
+export function listReplies(conversationId: string, options: Readonly<ReplyOptions> = {}): TweetPage {
     const id = tweetId(conversationId);
     const archive = options.archive ?? false;
     const query = "conversation_id:" + id + " is:reply";
