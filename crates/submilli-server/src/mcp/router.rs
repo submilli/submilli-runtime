@@ -11,7 +11,6 @@ use axum::response::{IntoResponse, Response};
 use rmcp::transport::common::http_header::HEADER_SESSION_ID;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use submilli_blueprint::Blueprint;
-use submilli_shared::mcp::handshake::missing_session_refusal;
 use tower::ServiceExt;
 
 use crate::app::AppState;
@@ -61,7 +60,7 @@ pub(crate) async fn mcp_handler(
     // any `initialize_session` error to an unlogged HTTP 500, whereas here we can
     // return a logged 400 — and validating against the just-fetched `bp` reflects
     // the latest `apply` even though the cached service predates it.
-    let req = match check_initialize(&blueprint, &bp, req).await {
+    let req = match reject_invalid_variables(&blueprint, &bp, req).await {
         Ok(req) => req,
         Err(response) => return *response,
     };
@@ -112,11 +111,10 @@ pub(crate) async fn mcp_handler(
 }
 
 /// Reject an `initialize` whose `${vars.NAME}` bindings don't satisfy the
-/// blueprint, with a logged 400, and any other message sent without a session,
-/// with a 422. Buffering the body (as rmcp does, unbounded) lets us inspect it
-/// and hand the exact bytes onward; a message for a session or an unparseable
-/// body passes straight through for rmcp to handle.
-async fn check_initialize(
+/// blueprint, with a logged 400. Buffering the body lets us inspect it and hand
+/// the exact bytes onward; a non-`initialize` or unparseable body passes straight
+/// through for rmcp to handle.
+async fn reject_invalid_variables(
     name: &str,
     blueprint: &Blueprint,
     req: Request,
@@ -136,9 +134,6 @@ async fn check_initialize(
         tracing::warn!(blueprint = name, error = %err, "rejecting MCP initialize: invalid bindings");
         return Err(Box::new((StatusCode::BAD_REQUEST, err).into_response()));
     }
-    if let Some(refusal) = missing_session_refusal(&parts.headers, &bytes) {
-        return Err(Box::new(refusal.into_response()));
-    }
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }
 
@@ -155,11 +150,9 @@ fn get_or_build(state: &AppState, name: &str, blueprint: &Blueprint) -> Arc<McpS
     }
 
     // Every blueprint runs stateful so each connection has an `MCP-Session-Id`
-    // — the key `lastRun` stores its run under. `json_response` only applied in
-    // stateless mode, so it's irrelevant here.
+    // — the key `lastRun` stores its run under.
     let mut config = StreamableHttpServerConfig::default()
-        .with_stateful_mode(true)
-        .with_sse_keep_alive(None)
+        .with_legacy_session_mode(true)
         .with_sse_retry(None);
     if let Some(hosts) = state.mcp_allowed_hosts() {
         config = config.with_allowed_hosts(hosts.to_vec());
@@ -235,7 +228,7 @@ mod tests {
             // rmcp reads a session id that is not text as no session id.
             for session_id in [None, Some(&b"\xff"[..])] {
                 let status = post(&state, session_id, body.clone()).await;
-                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
                 assert_eq!(sessions.live_sessions().await, 0, "{body}");
             }
         }

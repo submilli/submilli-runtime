@@ -19,7 +19,7 @@ use interpreter::PackageDeclaration;
 use interpreter::packages::ModuleSummary;
 use interpreter::stdlib::http::NetworkPolicy;
 use rmcp::ServiceExt;
-use rmcp::model::{ClientInfo, PaginatedRequestParams, Tool};
+use rmcp::model::{ClientConfig, PaginatedRequestParams, Tool};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::Value;
@@ -372,21 +372,14 @@ async fn discover_matching(
 
 #[derive(Default)]
 struct DiscoveryConnection {
-    pending: Option<super::draining_transport::PendingTransport>,
     budget: Option<Arc<super::bounded_client::ResponseBudget>>,
-    client: Option<rmcp::service::RunningService<rmcp::service::RoleClient, ClientInfo>>,
+    client: Option<rmcp::service::RunningService<rmcp::service::RoleClient, ClientConfig>>,
 }
 
 impl DiscoveryConnection {
     async fn close(&mut self) -> Option<McpCallError> {
-        use rmcp::transport::Transport;
         if let Some(client) = self.client.take() {
             let _ = client.cancel().await;
-        }
-        if let Some(pending) = self.pending.take()
-            && let Ok(mut transport) = pending.await
-        {
-            let _ = transport.close().await;
         }
         if let Some(budget) = self.budget.take() {
             budget.wait_idle().await;
@@ -520,12 +513,9 @@ async fn fetch_tools(
     .with_timeout(DISCOVERY_TIMEOUT);
     let budget = http.budget.clone();
     connection.budget = Some(budget.clone());
-    let (transport, pending) = super::draining_transport::DrainingTransport::new(
-        StreamableHttpClientTransport::with_client(http, config),
-    );
-    connection.pending = Some(pending);
+    let transport = StreamableHttpClientTransport::with_client(http, config);
     let client = tokio::select! {
-        result = ClientInfo::default().serve(transport) => {
+        result = super::bounded_client::mcp_client_config().serve(transport) => {
             if let Some(error) = budget.error() {
                 return Err(response_failure(error));
             }
@@ -535,7 +525,6 @@ async fn fetch_tools(
             return Err(response_failure(error));
         }
     };
-    connection.pending = None;
     connection.client = Some(client);
     let client = connection
         .client
@@ -639,17 +628,11 @@ impl ToolCatalogAccumulator {
 
         let name = fallible_cow_into_owned(tool.name)?;
         let description = tool.description.map(fallible_cow_into_owned).transpose()?;
-        let input_schema = Arc::try_unwrap(tool.input_schema).map_err(|_| {
-            discovery_internal_failure("decoded MCP input schema is unexpectedly shared")
-        })?;
+        // rmcp may keep a schema too; the copy was counted above.
+        let input_schema = Arc::unwrap_or_clone(tool.input_schema);
         let output_schema = tool
             .output_schema
-            .map(|schema| {
-                Arc::try_unwrap(schema).map(Value::Object).map_err(|_| {
-                    discovery_internal_failure("decoded MCP output schema is unexpectedly shared")
-                })
-            })
-            .transpose()?;
+            .map(|schema| Value::Object(Arc::unwrap_or_clone(schema)));
         self.tools.push(ToolCatalogEntry {
             name,
             description,
@@ -1123,15 +1106,13 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_shared_schema_is_a_fatal_internal_failure() {
-        let shared = Arc::new(serde_json::Map::new());
+    fn a_schema_rmcp_also_holds_is_copied() {
+        let schema = json!({ "type": "object" });
+        let shared = Arc::new(schema.as_object().unwrap().clone());
         let tool = Tool::new("a", "", Arc::clone(&shared));
         let mut catalog = ToolCatalogAccumulator::new(discovery_limits(1, 1, 32));
-        let error = catalog.push_tools(vec![tool]).unwrap_err();
-        assert!(matches!(
-            error,
-            DiscoveryAttemptError::Fatal(DiscoveryError::Internal { .. })
-        ));
+        assert!(catalog.push_tools(vec![tool]).is_ok());
+        assert_eq!(catalog.finish()[0].input_schema, schema);
     }
 
     #[tokio::test]

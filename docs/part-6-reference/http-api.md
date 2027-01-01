@@ -43,7 +43,8 @@ header:
 ### Request bodies
 
 A request body is JSON and must be sent with `Content-Type: application/json`.
-The JSON body of a `/v1` endpoint is limited to 2 MiB. Malformed requests are
+The JSON body of a `/v1` endpoint is limited to 2 MiB, and that of an
+`/mcp` endpoint to 4 MiB. Malformed requests are
 refused before the endpoint runs, with a plain-text body:
 
 | Status | Cause | Body (example) |

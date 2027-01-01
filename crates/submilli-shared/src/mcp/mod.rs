@@ -4,14 +4,11 @@
 //!
 //! The server's MCP *serving* side (the rmcp `StreamableHttpService`, its
 //! session store, and the axum router) stays in `submilli-server`; only the
-//! outbound client pieces both binaries need live here. The exception is
-//! [`handshake`], the one check their two MCP hosts share.
+//! outbound client pieces both binaries need live here.
 
 mod bounded_client;
 pub mod catalog;
 pub mod discovery;
-mod draining_transport;
-pub mod handshake;
 pub mod oauth;
 pub mod schema_registry;
 pub mod transport;

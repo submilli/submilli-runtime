@@ -14,9 +14,10 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use base64::Engine;
 use futures::Stream;
+use rmcp::ErrorData;
 use rmcp::model::{
-    ClientJsonRpcMessage, ClientRequest, InitializeRequestParams, JsonRpcMessage, JsonRpcRequest,
-    Meta, ServerJsonRpcMessage,
+    ClientJsonRpcMessage, ClientRequest, Extensions, InitializeRequestParams, JsonRpcMessage,
+    JsonRpcRequest, RequestMetaObject, ServerJsonRpcMessage,
 };
 use rmcp::transport::streamable_http_server::session::local::{
     LocalSessionManager, LocalSessionManagerError, SessionError as LocalSessionError,
@@ -36,6 +37,24 @@ tokio::task_local! {
     // rmcp also calls close_session from spawned worker cleanup. Task-local
     // scope distinguishes the validated DELETE call from that background work.
     pub(super) static EXPLICIT_DELETE: bool;
+}
+
+/// Marks a request its session delivered. rmcp serves a request whose `_meta`
+/// carries a protocol version and the client's capabilities on its own, whatever
+/// the version, without [`SessionManager::has_session`], which is what checks that
+/// a session id belongs to this blueprint.
+#[derive(Clone)]
+struct InSession;
+
+/// Refuses a request that no session delivered: the tools run in one.
+pub(super) fn require_session(extensions: &Extensions) -> Result<(), ErrorData> {
+    if extensions.get::<InSession>().is_some() {
+        return Ok(());
+    }
+    Err(ErrorData::invalid_request(
+        "the tools need a session: send `initialize` first, then its `Mcp-Session-Id` with each request",
+        None,
+    ))
 }
 
 pub(super) struct HostSessionManager {
@@ -223,7 +242,7 @@ fn supplied_variables(message: &ClientJsonRpcMessage) -> Result<BTreeMap<String,
 
     if let Some(value) = req
         .extensions
-        .get::<Meta>()
+        .get::<RequestMetaObject>()
         .and_then(|m| m.get("variables"))
     {
         vars.extend(meta_variables(value)?);
@@ -247,7 +266,7 @@ fn supplied_secrets(message: &ClientJsonRpcMessage) -> Result<HarnessSecretBindi
     };
     if let Some(value) = req
         .extensions
-        .get::<Meta>()
+        .get::<RequestMetaObject>()
         .and_then(|meta| meta.get("secrets"))
     {
         secrets.extend(meta_secrets(value)?);
@@ -369,7 +388,7 @@ fn redact_secrets(mut message: ClientJsonRpcMessage) -> ClientJsonRpcMessage {
         if let Some(meta) = req.params.meta.as_mut() {
             meta.0.remove("secrets");
         }
-        if let Some(meta) = req.extensions.get_mut::<Meta>() {
+        if let Some(meta) = req.extensions.get_mut::<RequestMetaObject>() {
             meta.0.remove("secrets");
         }
         if let Some(parts) = req.extensions.get_mut::<Parts>() {
@@ -464,11 +483,16 @@ impl SessionManager for HostSessionManager {
         self.inner.close_session(id).await
     }
 
+    fn is_session_gone(&self, error: &Self::Error) -> bool {
+        self.inner.is_session_gone(error)
+    }
+
     async fn create_stream(
         &self,
         id: &SessionId,
-        message: ClientJsonRpcMessage,
+        mut message: ClientJsonRpcMessage,
     ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        message.insert_extension(InSession);
         self.inner.create_stream(id, message).await
     }
 
