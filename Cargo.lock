@@ -5634,7 +5634,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-front-end"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "insta",
  "serde",
