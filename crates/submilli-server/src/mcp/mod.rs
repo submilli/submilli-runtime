@@ -3,8 +3,8 @@
 //! One MCP tool — `submilli__typescript__execute` — served over rmcp's
 //! [`StreamableHttpService`]. The blueprint is bound by the endpoint path
 //! (`/mcp/{blueprint}`): each blueprint gets its own lazily-built service,
-//! cached on [`AppState`], with `stateful_mode` (and therefore the
-//! `MCP-Session-Id` header) enabled exactly for `per_session` blueprints.
+//! cached on [`AppState`]. Every connection has a session, named by its
+//! `MCP-Session-Id` header.
 //!
 //! The outbound client pieces (discovery, catalog, transport, OAuth) live in
 //! `submilli-shared` so the CLI can run authenticated MCP servers locally; this

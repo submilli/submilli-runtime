@@ -19,8 +19,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::bounded_client::{BoundedClient, ResponseBudget};
-use super::draining_transport::{DrainingTransport, PendingTransport};
+use super::bounded_client::{BoundedClient, ResponseBudget, mcp_client_config};
 use crate::host::BlueprintSecretResolver;
 use http::{HeaderName, HeaderValue};
 use interpreter::runtime::{McpCallError, McpOutcome, McpResponse, McpTransport};
@@ -28,10 +27,9 @@ use interpreter::stdlib::http::{
     HttpError, NetworkPolicy, describe_error_chain, is_policy_refusal,
 };
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientInfo, Content};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::Transport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Map, Value};
 use submilli_blueprint::{Blueprint, HarnessSecretBindings, McpAuth, McpServer, interpolate};
@@ -118,7 +116,7 @@ struct SessionAuth {
 }
 
 struct McpSession {
-    service: RunningService<RoleClient, ClientInfo>,
+    service: RunningService<RoleClient, ClientConfig>,
     budget: Arc<ResponseBudget>,
 }
 
@@ -128,7 +126,10 @@ struct CallWork {
     received_bytes: u64,
     embedded_parse_bytes: u64,
     budget: Option<Arc<ResponseBudget>>,
-    pending_transport: Option<PendingTransport>,
+    /// A handshake is under way: no session owns the connection yet.
+    connecting: bool,
+    /// The last attempt got as far as calling the tool.
+    tool_called: bool,
     cleanup: Option<Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
     request_timeout: Option<Duration>,
 }
@@ -142,8 +143,8 @@ impl CallWork {
                 previous.await;
             }
             cleanup.await;
-            // rmcp aborts its SSE JoinSet asynchronously; parent shutdown alone
-            // does not ensure those streams have stopped recording response bytes.
+            // rmcp's worker and its SSE streams end on their own once their owner is
+            // gone; until then they can still record response bytes.
             if let Some(budget) = budget {
                 budget.wait_idle().await;
             }
@@ -151,12 +152,9 @@ impl CallWork {
     }
 
     async fn drain_connection(&mut self) {
-        if let Some(pending) = self.pending_transport.take() {
-            self.retain_cleanup(async move {
-                if let Ok(mut transport) = pending.await {
-                    let _ = transport.close().await;
-                }
-            });
+        if std::mem::take(&mut self.connecting) {
+            // The abandoned handshake dropped its transport, which ends the worker.
+            self.retain_cleanup(std::future::ready(()));
         }
         // Await by reference: cancelling this await leaves the join future and
         // its owned service/transport in CallWork for the outer cleanup pass.
@@ -164,6 +162,15 @@ impl CallWork {
             cleanup.await;
         }
         self.cleanup = None;
+    }
+
+    /// Whether the last attempt reached the tool, as far as we can tell.
+    fn tool_may_have_run(&self) -> bool {
+        let refused = self
+            .budget
+            .as_ref()
+            .is_some_and(|budget| budget.tool_call_refused());
+        self.tool_called && !refused
     }
 
     fn attach(&mut self, budget: Arc<ResponseBudget>) {
@@ -255,6 +262,7 @@ impl StreamableHttpTransport {
         work: &mut CallWork,
     ) -> Result<CallToolResult, McpCallError> {
         work.drain_connection().await;
+        work.tool_called = false;
         let mut sessions = self.sessions.lock().await;
         if !sessions.contains_key(server_name) {
             let session = self
@@ -268,6 +276,7 @@ impl StreamableHttpTransport {
             });
         };
         work.attach(session.budget.clone());
+        work.tool_called = true;
         let param = CallToolRequestParams::new(tool.to_string()).with_arguments(arguments);
         let result = tokio::select! {
             result = session.service.call_tool(param) => {
@@ -309,24 +318,22 @@ impl StreamableHttpTransport {
         .with_timeout(work.request_timeout.unwrap_or(CALL_TIMEOUT));
         let budget = client.budget.clone();
         work.attach(budget.clone());
-        let (transport, pending) =
-            DrainingTransport::new(StreamableHttpClientTransport::with_client(client, config));
-        work.pending_transport = Some(pending);
+        let transport = StreamableHttpClientTransport::with_client(client, config);
+        work.connecting = true;
         let service = tokio::select! {
-            result = ClientInfo::default().serve(transport) => {
+            result = mcp_client_config().serve(transport) => {
                 if let Some(error) = budget.error() { return Err(error); }
                 result.map_err(|error| transport_failure(describe_error_chain(&error)))?
             }
             error = budget.wait() => return Err(error),
         };
-        work.pending_transport = None;
+        work.connecting = false;
         Ok(McpSession { service, budget })
     }
 
     /// OAuth call path: mint a bearer token, call, and on failure force a refresh
-    /// and retry exactly once. (rmcp doesn't surface the raw `401`, so any error on
-    /// the first attempt triggers one refresh-and-retry; a genuine non-auth failure
-    /// simply fails the retry too.)
+    /// and retry exactly once, unless the tool may have run: a second call could
+    /// repeat its effects.
     async fn call_oauth(
         &self,
         server_name: &str,
@@ -370,6 +377,7 @@ impl StreamableHttpTransport {
                 first,
                 Err(McpCallError::ResponseTooLarge | McpCallError::Internal { .. })
             )
+            || work.tool_may_have_run()
         {
             return first;
         }
@@ -491,7 +499,8 @@ fn interpret(result: CallToolResult, parsed_bytes: &mut u64) -> Result<Value, Mc
             message: content_text(&result.content),
         });
     }
-    if let Some(structured) = result.structured_content {
+    // Some servers write an absent structured result as null.
+    if let Some(structured) = result.structured_content.filter(|value| !value.is_null()) {
         return Ok(structured);
     }
     Ok(content_to_value(&result.content, parsed_bytes))
@@ -499,7 +508,7 @@ fn interpret(result: CallToolResult, parsed_bytes: &mut u64) -> Result<Value, Mc
 
 /// Turn the tool's content blocks into a value: a single text block parsed as JSON
 /// (so a typed tool's JSON text validates), or its raw string when it isn't JSON.
-fn content_to_value(content: &[Content], parsed_bytes: &mut u64) -> Value {
+fn content_to_value(content: &[ContentBlock], parsed_bytes: &mut u64) -> Value {
     let texts: Vec<&str> = content
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
@@ -515,7 +524,7 @@ fn content_to_value(content: &[Content], parsed_bytes: &mut u64) -> Value {
 }
 
 /// Join the text of a tool result's content blocks (for `isError` messages).
-fn content_text(content: &[Content]) -> String {
+fn content_text(content: &[ContentBlock]) -> String {
     let text = content
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
@@ -555,10 +564,34 @@ fn map_token_err(err: McpTokenError) -> McpCallError {
 /// The reqwest client rmcp drives, built on the policy's resolver. Idle pooling
 /// is off for the same reason rmcp's own default disables it: a stall on
 /// connection reuse after an unconsumed body.
+///
+/// A redirect is followed only within the origin the blueprint names. The
+/// server's `headers` are sent again on every hop, and reqwest removes only the
+/// standard credential headers from one that leaves the origin.
 pub(crate) fn policy_http_client(
     policy: &Arc<NetworkPolicy>,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    policy.client_builder().pool_max_idle_per_host(0).build()
+    let same_origin = reqwest::redirect::Policy::custom(|attempt| {
+        let target = attempt.url().origin();
+        if attempt
+            .previous()
+            .first()
+            .is_some_and(|initial| initial.origin() == target)
+        {
+            // The default policy's hop limit still applies.
+            return reqwest::redirect::Policy::default().redirect(attempt);
+        }
+        attempt.error(format!(
+            "the MCP server redirected to another origin, {}; \
+             if you trust it, use its address in the server's `url`",
+            target.ascii_serialization()
+        ))
+    });
+    policy
+        .client_builder()
+        .pool_max_idle_per_host(0)
+        .redirect(same_origin)
+        .build()
 }
 
 fn client_initialization_failure(error: reqwest::Error) -> McpCallError {
@@ -607,11 +640,14 @@ mod tests {
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn internal_client_failure_does_not_refresh_oauth_or_retry() {
-        use crate::mcp_auth::{McpGrantStore, OAuthCredential, SecretStoreGrants};
+    /// Makes the transport's `local` server an OAuth one that holds `credential`.
+    async fn use_oauth(
+        transport: &mut StreamableHttpTransport,
+        credential: crate::mcp_auth::OAuthCredential,
+        root: &std::path::Path,
+    ) {
+        use crate::mcp_auth::{McpGrantStore, SecretStoreGrants};
         use crate::secret_store::PlaintextFileSecretStore;
-        let (mut transport, attempts) = failing_transport();
         Arc::make_mut(&mut transport.blueprint)
             .mcp
             .get_mut("local")
@@ -622,24 +658,10 @@ mod tests {
             token_endpoint: None,
             scopes: Vec::new(),
         });
-        let root = tempfile::tempdir().unwrap();
         let store: Arc<dyn SecretStore> =
-            Arc::new(PlaintextFileSecretStore::open(root.path().join("secrets")).unwrap());
+            Arc::new(PlaintextFileSecretStore::open(root.join("secrets")).unwrap());
         let grants: Arc<dyn McpGrantStore> = Arc::new(SecretStoreGrants::new(store.clone()));
-        grants
-            .deposit(
-                "bp",
-                "local",
-                &OAuthCredential {
-                    refresh_token: None,
-                    access_token: Some("static".into()),
-                    client_id: None,
-                    token_endpoint: None,
-                    scopes: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
+        grants.deposit("bp", "local", &credential).await.unwrap();
         transport.oauth = Some(Arc::new(OAuthTokenManager::new(
             grants,
             Some(store),
@@ -648,6 +670,20 @@ mod tests {
             )),
             Arc::new(Vec::new()),
         )));
+    }
+
+    #[tokio::test]
+    async fn internal_client_failure_does_not_refresh_oauth_or_retry() {
+        let (mut transport, attempts) = failing_transport();
+        let root = tempfile::tempdir().unwrap();
+        let credential = crate::mcp_auth::OAuthCredential {
+            refresh_token: None,
+            access_token: Some("static".into()),
+            client_id: None,
+            token_endpoint: None,
+            scopes: Vec::new(),
+        };
+        use_oauth(&mut transport, credential, root.path()).await;
         assert!(matches!(
             transport.call("local", "raw", "{}").await.result,
             Err(McpCallError::Internal { .. })
@@ -657,6 +693,145 @@ mod tests {
             1,
             "an OAuth retry would construct a second client"
         );
+    }
+
+    /// A transport for the `local` server at `server`'s `/mcp`, whose `initialize` is
+    /// answered with `reply`. rmcp numbers it 0.
+    async fn transport_to(
+        server: &httpmock::MockServer,
+        reply: serde_json::Value,
+    ) -> StreamableHttpTransport {
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/mcp")
+                    .body_contains("\"initialize\"");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .json_body(reply);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/mcp")
+                    .body_contains("notifications/initialized");
+                then.status(202);
+            })
+            .await;
+        let yaml = format!(
+            "name: bp\nmcp:\n  local:\n    url: {}\n",
+            server.url("/mcp")
+        );
+        StreamableHttpTransport::new(
+            "bp".into(),
+            Arc::new(parse(&yaml).unwrap()),
+            None,
+            None,
+            Arc::new(NetworkPolicy::allow_all()),
+        )
+    }
+
+    fn initialized_with(version: &str) -> serde_json::Value {
+        json!({
+            "jsonrpc": "2.0", "id": 0,
+            "result": {
+                "protocolVersion": version,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "test", "version": "0" },
+            },
+        })
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_refused_handshake_fails_the_call_without_waiting() {
+        for reply in [
+            json!({ "jsonrpc": "2.0", "id": 0, "error": { "code": -32001, "message": "no" } }),
+            initialized_with("1999-01-01"),
+        ] {
+            let server = httpmock::MockServer::start_async().await;
+            let transport = transport_to(&server, reply).await;
+            let outcome =
+                tokio::time::timeout(Duration::from_secs(10), transport.call("local", "t", "{}"))
+                    .await
+                    .expect("the call waits for a handshake that is over");
+            assert!(matches!(outcome.result, Err(McpCallError::Transport(_))));
+            assert!(outcome.received_bytes > 0);
+        }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn an_oauth_call_is_repeated_only_when_the_tool_did_not_run() {
+        let credential = |server: &httpmock::MockServer| crate::mcp_auth::OAuthCredential {
+            refresh_token: Some("first-grant".into()),
+            access_token: None,
+            client_id: Some("client".into()),
+            token_endpoint: Some(server.url("/token")),
+            scopes: Vec::new(),
+        };
+        // (how the server answers the first token, how often it hears the call)
+        for (status, body, calls) in [(401, "", 2), (403, "", 2), (200, "{}", 1), (500, "", 1)] {
+            let server = httpmock::MockServer::start_async().await;
+            let mut transport = transport_to(&server, initialized_with("2025-11-25")).await;
+            let root = tempfile::tempdir().unwrap();
+            use_oauth(&mut transport, credential(&server), root.path()).await;
+            // Each exchange rotates the refresh token, so the second one answers "new".
+            for (grant, next, token) in [
+                ("first-grant", "second-grant", "old"),
+                ("second-grant", "third-grant", "new"),
+            ] {
+                server
+                    .mock_async(|when, then| {
+                        when.method(httpmock::Method::POST)
+                            .path("/token")
+                            .body_contains(grant);
+                        then.status(200).json_body(json!({
+                            "access_token": token,
+                            "refresh_token": next,
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                        }));
+                    })
+                    .await;
+            }
+            let mut heard = Vec::new();
+            for (token, status, body) in [
+                ("old", status, body.to_string()),
+                (
+                    "new",
+                    200,
+                    json!({
+                        "jsonrpc": "2.0", "id": 1,
+                        "result": { "content": [{ "type": "text", "text": "ran" }] },
+                    })
+                    .to_string(),
+                ),
+            ] {
+                let mock = server
+                    .mock_async(|when, then| {
+                        when.method(httpmock::Method::POST)
+                            .path("/mcp")
+                            .header("authorization", format!("Bearer {token}"))
+                            .body_contains("tools/call");
+                        then.status(status)
+                            .header("content-type", "application/json")
+                            .body(body);
+                    })
+                    .await;
+                heard.push(mock);
+            }
+            let outcome = transport.call("local", "t", "{}").await;
+            let hits = heard[0].hits_async().await + heard[1].hits_async().await;
+            assert_eq!(hits, calls, "{status}: {:?}", outcome.result);
+            assert_eq!(
+                outcome.result.is_ok(),
+                calls == 2,
+                "{status}: {:?}",
+                outcome.result
+            );
+        }
     }
 
     #[tokio::test]
@@ -826,7 +1001,7 @@ mod tests {
     use super::*;
 
     fn text_result(text: &str, is_error: bool) -> CallToolResult {
-        let content = vec![Content::text(text.to_string())];
+        let content = vec![ContentBlock::text(text.to_string())];
         if is_error {
             CallToolResult::error(content)
         } else {
@@ -836,9 +1011,16 @@ mod tests {
 
     #[test]
     fn structured_content_is_preferred() {
-        let mut r = CallToolResult::success(vec![Content::text("ignored".to_string())]);
+        let mut r = CallToolResult::success(vec![ContentBlock::text("ignored".to_string())]);
         r.structured_content = Some(json!({ "id": 7 }));
         assert_eq!(interpret(r, &mut 0).unwrap(), json!({ "id": 7 }));
+    }
+
+    #[test]
+    fn null_structured_content_leaves_the_text() {
+        let mut r = CallToolResult::success(vec![ContentBlock::text("ok".to_string())]);
+        r.structured_content = Some(Value::Null);
+        assert_eq!(interpret(r, &mut 0).unwrap(), json!("ok"));
     }
 
     #[test]
@@ -963,6 +1145,99 @@ mod tests {
                 McpCallError::Transport(_)
             ));
         }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_redirect_to_another_origin_is_refused_before_anything_is_sent() {
+        for status in [301, 302, 303, 307, 308] {
+            let other = httpmock::MockServer::start_async().await;
+            let received = other
+                .mock_async(|when, then| {
+                    when.any_request();
+                    then.status(200);
+                })
+                .await;
+            let server = httpmock::MockServer::start_async().await;
+            server
+                .mock_async(|when, then| {
+                    when.path("/mcp");
+                    then.status(status)
+                        .header("location", other.url("/mcp?token=hidden"));
+                })
+                .await;
+            let bp = parse(&format!(
+                "name: bp\nmcp:\n  local:\n    url: {}\n    headers:\n      x-api-key: k\n",
+                server.url("/mcp?key=hidden")
+            ))
+            .unwrap();
+            let transport = StreamableHttpTransport::new(
+                "bp".into(),
+                Arc::new(bp),
+                None,
+                None,
+                Arc::new(NetworkPolicy::allow_all()),
+            );
+
+            let error = transport.call("local", "t", "{}").await.result.unwrap_err();
+
+            let McpCallError::Transport(message) = error else {
+                panic!("{status}: expected a transport error, got {error:?}");
+            };
+            assert!(
+                message.contains(&format!(
+                    "redirected to another origin, {}",
+                    other.base_url()
+                )),
+                "{status}: {message}"
+            );
+            assert!(!message.contains("hidden"), "{status}: {message}");
+            assert_eq!(received.hits_async().await, 0, "{status}");
+        }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_redirect_within_the_origin_is_followed_up_to_the_limit() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/mcp");
+                then.status(307).header("location", "/mcp/");
+            })
+            .await;
+        let followed = server
+            .mock_async(|when, then| {
+                when.method("POST")
+                    .path("/mcp/")
+                    .header("x-api-key", "k")
+                    .body("{}");
+                then.status(200);
+            })
+            .await;
+        let looping = server
+            .mock_async(|when, then| {
+                when.path("/loop");
+                then.status(307).header("location", "/loop");
+            })
+            .await;
+        let client = policy_http_client(&Arc::new(NetworkPolicy::allow_all())).unwrap();
+        let post = |path: &str| {
+            client
+                .post(server.url(path))
+                .header("x-api-key", "k")
+                .body("{}")
+                .send()
+        };
+
+        assert_eq!(post("/mcp").await.unwrap().status(), 200);
+        followed.assert_async().await;
+        assert!(post("/loop").await.unwrap_err().is_redirect());
+        assert_eq!(
+            looping.hits_async().await,
+            11,
+            "one request and ten redirects"
+        );
     }
 
     #[tokio::test]

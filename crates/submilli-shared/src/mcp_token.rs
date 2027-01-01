@@ -421,7 +421,7 @@ impl OAuthTokenManager {
             timeout_ms: EXCHANGE_TIMEOUT_MS,
             max_response_size: MAX_RESPONSE_SIZE,
             decompress: false,
-            transport_policy: None,
+            transport_policy: Some(crate::mcp::oauth::token_request_policy()),
             redirect_guard: None,
             recorded_as: None,
         };
@@ -702,6 +702,51 @@ mod tests {
             Arc::clone(http) as Arc<dyn HttpClient>,
             Arc::new(Vec::new()),
         )
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_refresh_does_not_follow_a_redirect_to_another_origin() {
+        let other = httpmock::MockServer::start_async().await;
+        let received = other
+            .mock_async(|when, then| {
+                when.any_request();
+                then.status(200)
+                    .body(r#"{"access_token":"at","expires_in":3600}"#);
+            })
+            .await;
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/token");
+                then.status(307).header("location", other.url("/token"));
+            })
+            .await;
+        let (_tmp, store) = temp_store();
+        let credential = OAuthCredential {
+            refresh_token: Some("r1".to_string()),
+            access_token: None,
+            client_id: Some("cid".to_string()),
+            token_endpoint: Some(server.url("/token")),
+            scopes: Vec::new(),
+        };
+        write_credential(BP, SRV, &credential, &store)
+            .await
+            .unwrap();
+        let manager = OAuthTokenManager::new(
+            grants(&store),
+            Some(Arc::clone(&store)),
+            Arc::new(interpreter::runtime::ReqwestHttpClient::default()),
+            Arc::new(Vec::new()),
+        );
+
+        let error = manager.access_token(BP, SRV).await.unwrap_err();
+
+        assert!(
+            matches!(error, McpTokenError::Transport(HttpError::Policy(_))),
+            "{error}"
+        );
+        assert_eq!(received.hits_async().await, 0);
     }
 
     #[tokio::test]

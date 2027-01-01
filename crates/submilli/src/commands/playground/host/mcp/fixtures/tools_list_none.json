@@ -22,7 +22,6 @@
           ]
         }
       },
-      "title": "ListFilesArgs",
       "type": "object"
     },
     "name": "submilli__files__list"
@@ -61,7 +60,6 @@
       "required": [
         "path"
       ],
-      "title": "ReadFileArgs",
       "type": "object"
     },
     "name": "submilli__files__read"
@@ -82,7 +80,6 @@
       "required": [
         "names"
       ],
-      "title": "BuiltinsDocsArgs",
       "type": "object"
     },
     "name": "submilli__typescript__builtins__docs"
@@ -109,7 +106,6 @@
       "required": [
         "code"
       ],
-      "title": "ExecuteArgs",
       "type": "object"
     },
     "name": "submilli__typescript__execute"
@@ -138,7 +134,6 @@
       "required": [
         "names"
       ],
-      "title": "PackageDocsArgs",
       "type": "object"
     },
     "name": "submilli__typescript__packages__docs"
@@ -154,7 +149,6 @@
           "type": "string"
         }
       },
-      "title": "PackageSearchArgs",
       "type": "object"
     },
     "name": "submilli__typescript__packages__search"

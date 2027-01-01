@@ -104,8 +104,7 @@ impl McpEndpoint {
     fn new(shared: Arc<Shared>, blueprint_name: &str) -> Self {
         // Default loopback Host checks and stateful session recovery remain on.
         let mut config = StreamableHttpServerConfig::default()
-            .with_stateful_mode(true)
-            .with_sse_keep_alive(None)
+            .with_legacy_session_mode(true)
             .with_sse_retry(None);
         config.session_store = Some(Arc::new(HostSessionStore::new(
             Arc::clone(&shared),

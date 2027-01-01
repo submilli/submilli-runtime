@@ -20,8 +20,8 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::{Extension, ToolCallContext};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ErrorCode, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerInfo, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, DiscoverRequestMethod, DiscoverResult,
+    ErrorCode, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_router};
@@ -39,6 +39,7 @@ use super::super::run::{
 };
 use super::super::sessions::LastRun;
 use super::packages;
+use super::session::require_session;
 use super::{Caller, Shared};
 
 const TOOL_NAME: &str = "submilli__typescript__execute";
@@ -281,8 +282,8 @@ impl SubmilliMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let applied = self.require_blueprint().await?;
         let blueprint = Arc::clone(&applied.blueprint);
-        // Stateful transport: every connection has a session id (rmcp rejects a
-        // non-initialize request without one before we get here).
+        // Stateful transport: every connection has a session id (`call_tool`
+        // refuses a request no session delivered).
         let session_id = session_header(&parts).unwrap_or_default();
         let session = self
             .shared
@@ -1002,8 +1003,8 @@ fn read_window(
 // Hand-written rather than `#[tool_handler]` so `list_tools` can serve a
 // per-blueprint description (the canonical prompt with `{vfs_mode}` resolved).
 impl ServerHandler for SubmilliMcp {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions("Submilli: compile and run TypeScript-subset programs in a sandbox.")
     }
 
@@ -1011,11 +1012,12 @@ impl ServerHandler for SubmilliMcp {
         &self,
         request: CallToolRequestParams,
         mut context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
+        require_session(&context.extensions)?;
         let tool_call_id = tool_call_id(&context);
         attach_run_context(&mut context, tool_call_id.clone());
         let Some(hub) = self.shared.events.clone() else {
-            return self.dispatch_tool(request, context).await;
+            return self.dispatch_tool(request, context).await.map(Into::into);
         };
         let started = std::time::Instant::now();
         let tool = request.name.to_string();
@@ -1043,7 +1045,7 @@ impl ServerHandler for SubmilliMcp {
             bytes,
             started.elapsed(),
         );
-        result
+        result.map(Into::into)
     }
 
     async fn list_tools(
@@ -1052,6 +1054,7 @@ impl ServerHandler for SubmilliMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         use submilli_shared::prompt::tools as shared;
+        require_session(&context.extensions)?;
         let mut tools = self.tool_router.list_all();
         let applied = self.require_blueprint().await?;
         let mut blueprint = (*applied.blueprint).clone();
@@ -1084,11 +1087,16 @@ impl ServerHandler for SubmilliMcp {
                 tool.description = Some(Cow::Owned(description));
             }
         }
-        Ok(ListToolsResult {
-            tools,
-            meta: None,
-            next_cursor: None,
-        })
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, ErrorData> {
+        // A newer client asks this first; without it, it falls back to `initialize`,
+        // which opens the session the tools run in.
+        Err(ErrorData::method_not_found::<DiscoverRequestMethod>())
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -1104,15 +1112,20 @@ impl SubmilliMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let is_execute = request.name.as_ref() == TOOL_NAME;
-        let tool = self
+        let route = self
             .tool_router
+            .map
             .get(&request.name)
             .ok_or_else(|| ErrorData::invalid_params("tool not found", None))?;
         if let Some(arguments) = request.arguments.as_mut() {
-            normalize_tool_arguments(arguments, &tool.input_schema);
+            normalize_tool_arguments(arguments, &route.attr.input_schema);
         }
         let tcc = ToolCallContext::new(self, request, context);
-        let result = self.tool_router.call(tcc).await.or_else(tool_call_failure);
+        // Not `ToolRouter::call`, which rewrites an argument error before we see it.
+        let result = (route.call)(tcc)
+            .await
+            .and_then(completed)
+            .or_else(tool_call_failure);
         if !is_execute {
             return result;
         }
@@ -1190,6 +1203,14 @@ fn with_execution_id(
             error.data = Some(serde_json::Value::Object(data));
             Err(error)
         }
+    }
+}
+
+/// The tools answer within the call: none asks for input or starts a task.
+fn completed(response: CallToolResponse) -> Result<CallToolResult, ErrorData> {
+    match response {
+        CallToolResponse::Complete(result) => Ok(result),
+        _ => Err(ErrorData::internal_error("the tool did not complete", None)),
     }
 }
 

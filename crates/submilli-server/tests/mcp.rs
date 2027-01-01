@@ -835,12 +835,73 @@ async fn every_blueprint_issues_session_id() {
 #[tokio::test]
 async fn per_session_rejects_missing_session_id() {
     let h = Harness::new();
-    // A tools/call with no session id under a stateful endpoint is rejected:
-    // rmcp treats the first session-less message as a failed handshake (it
-    // isn't `initialize`) and returns 422 Unprocessable Entity. Either way the
-    // call cannot run without a session.
+    // Only `initialize` may come without a session id, so a tools/call is
+    // refused and cannot run without a session.
     let (status, _, _) = h.post(SESS, tools_call(2, SUM), None).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A POST that describes itself in its `_meta` and headers, as a client does from
+/// protocol version 2026-07-28 on, instead of relying on an `initialize`.
+fn self_described(
+    blueprint: &str,
+    session: Option<&str>,
+    version: &str,
+    mut body: Value,
+) -> Request<Body> {
+    body["params"]["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(format!("/mcp/{blueprint}"))
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", version)
+        .header("mcp-method", body["method"].as_str().unwrap());
+    if let Some(name) = body["params"]["name"].as_str() {
+        request = request.header("mcp-name", name);
+    }
+    if let Some(session) = session {
+        request = request.header("mcp-session-id", session);
+    }
+    request.body(Body::from(body.to_string())).unwrap()
+}
+
+/// rmcp serves a self-described request without asking us about its session.
+#[tokio::test]
+async fn a_request_outside_a_session_runs_no_tool() {
+    let h = Harness::new();
+    let session = h.handshake(SESS).await;
+    for version in ["2025-11-25", "2026-07-28"] {
+        for (blueprint, session) in [
+            (SESS, None),
+            (SESS, Some(session.as_str())),
+            (NO_VFS, Some(session.as_str())),
+        ] {
+            for body in [tools_call(2, SUM), tools_list(2)] {
+                let request = self_described(blueprint, session, version, body);
+                let (_, _, reply) = h.send(request).await;
+                let error = reply["error"]["message"].as_str().unwrap_or_default();
+                assert!(
+                    error.contains("the tools need a session"),
+                    "{blueprint} {version}: {reply}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_asks_for_discovery_is_sent_back_to_initialize() {
+    let h = Harness::new();
+    let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "server/discover", "params": {} });
+    let (_, _, reply) = h.send(self_described(SESS, None, "2026-07-28", body)).await;
+    assert_eq!(reply["error"]["code"], -32601, "{reply}");
+    assert_eq!(reply["id"], 7, "{reply}");
 }
 
 #[tokio::test]
@@ -2199,7 +2260,7 @@ async fn builtins_list_returns_catalog_and_is_discoverable() {
 mod upstream {
     use rmcp::handler::server::router::tool::ToolRouter;
     use rmcp::handler::server::wrapper::Parameters;
-    use rmcp::model::{ServerCapabilities, ServerInfo};
+    use rmcp::model::{ServerCapabilities, ServerConfig};
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService,
@@ -2275,8 +2336,8 @@ mod upstream {
 
     #[tool_handler(router = self.tool_router)]
     impl ServerHandler for Upstream {
-        fn get_info(&self) -> ServerInfo {
-            ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
         }
     }
 

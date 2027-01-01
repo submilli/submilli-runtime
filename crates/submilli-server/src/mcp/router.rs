@@ -111,9 +111,9 @@ pub(crate) async fn mcp_handler(
 }
 
 /// Reject an `initialize` whose `${vars.NAME}` bindings don't satisfy the
-/// blueprint, with a logged 400. Buffering the body (as rmcp does, unbounded)
-/// lets us inspect it and hand the exact bytes onward; a non-`initialize` or
-/// unparseable body passes straight through for rmcp to handle.
+/// blueprint, with a logged 400. Buffering the body lets us inspect it and hand
+/// the exact bytes onward; a non-`initialize` or unparseable body passes straight
+/// through for rmcp to handle.
 async fn reject_invalid_variables(
     name: &str,
     blueprint: &Blueprint,
@@ -150,11 +150,9 @@ fn get_or_build(state: &AppState, name: &str, blueprint: &Blueprint) -> Arc<McpS
     }
 
     // Every blueprint runs stateful so each connection has an `MCP-Session-Id`
-    // — the key `lastRun` stores its run under. `json_response` only applied in
-    // stateless mode, so it's irrelevant here.
+    // — the key `lastRun` stores its run under.
     let mut config = StreamableHttpServerConfig::default()
-        .with_stateful_mode(true)
-        .with_sse_keep_alive(None)
+        .with_legacy_session_mode(true)
         .with_sse_retry(None);
     if let Some(hosts) = state.mcp_allowed_hosts() {
         config = config.with_allowed_hosts(hosts.to_vec());
@@ -183,4 +181,67 @@ fn get_or_build(state: &AppState, name: &str, blueprint: &Blueprint) -> Arc<McpS
     });
     cache.insert(name.to_string(), service.clone());
     service
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::transport::common::http_header::{EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    async fn post(state: &AppState, session_id: Option<&[u8]>, body: Value) -> StatusCode {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/mcp/test")
+            .header("host", "localhost")
+            .header("content-type", JSON_MIME_TYPE)
+            .header(
+                "accept",
+                format!("{JSON_MIME_TYPE}, {EVENT_STREAM_MIME_TYPE}"),
+            );
+        if let Some(id) = session_id {
+            request = request.header(HEADER_SESSION_ID, id);
+        }
+        crate::app(state.clone())
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn only_an_initialize_opens_a_session() {
+        let state = AppState::new(crate::config::test_config()).await.unwrap();
+        let blueprint = submilli_blueprint::parse("name: test\n").unwrap();
+        state.blueprints().upsert(blueprint.clone()).await.unwrap();
+        let sessions = get_or_build(&state, "test", &blueprint).sessions.clone();
+
+        for body in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
+            json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -1, "message": "x" } }),
+        ] {
+            // rmcp reads a session id that is not text as no session id.
+            for session_id in [None, Some(&b"\xff"[..])] {
+                let status = post(&state, session_id, body.clone()).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+                assert_eq!(sessions.live_sessions().await, 0, "{body}");
+            }
+        }
+
+        let initialize = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" }
+            }
+        });
+        assert_eq!(post(&state, None, initialize).await, StatusCode::OK);
+        assert_eq!(sessions.live_sessions().await, 1);
+    }
 }

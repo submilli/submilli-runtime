@@ -238,6 +238,75 @@ async fn tools_list_matches_the_tools_the_server_lists() {
 }
 
 #[tokio::test]
+async fn only_an_initialize_opens_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_in(dir.path(), NO_VFS).await;
+    let sessions = Arc::clone(&h.host.endpoints["fixture"].sessions);
+    for body in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        initialized(),
+    ] {
+        let reply = h.post(body, None).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(sessions.live_sessions().await, 0, "{}", reply.text);
+    }
+    h.handshake().await;
+    assert_eq!(sessions.live_sessions().await, 1);
+}
+
+/// A request can describe itself in its `_meta` instead of belonging to a
+/// session, and rmcp then asks us about no session.
+#[tokio::test]
+async fn a_request_outside_a_session_runs_no_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_in(dir.path(), NO_VFS).await;
+    let session = h.handshake().await;
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    for (method, params) in [
+        ("tools/list", json!({ "_meta": meta })),
+        (
+            "tools/call",
+            json!({
+                "name": "submilli__typescript__builtins__list", "arguments": {}, "_meta": meta
+            }),
+        ),
+    ] {
+        let body = json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params });
+        let request = request("POST")
+            .header("mcp-session-id", &session)
+            .header("mcp-protocol-version", "2025-11-25")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let reply = h.send(request).await;
+        let error = reply.body["error"]["message"].as_str().unwrap_or_default();
+        assert!(error.contains("the tools need a session"), "{}", reply.text);
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_asks_for_discovery_is_sent_back_to_initialize() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_in(dir.path(), NO_VFS).await;
+    let params = json!({ "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    } });
+    let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "server/discover", "params": params });
+    let request = request("POST")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let reply = h.send(request).await;
+    assert_eq!(reply.body["error"]["code"], -32601, "{}", reply.text);
+    assert_eq!(reply.body["id"], 7, "{}", reply.text);
+}
+
+#[tokio::test]
 async fn meta_variables_win_over_the_variables_header() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness_in(

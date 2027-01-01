@@ -1,6 +1,9 @@
-//! Bounded rmcp HTTP adapter. Protocol handling derives from rmcp 1.7.0's
-//! reqwest adapter (Apache-2.0, see RMCP-LICENSE); modified to bound bodies
-//! and events before parsing and to yield between events.
+//! Bounded rmcp HTTP adapter. Protocol handling derives from rmcp 3.17.1's
+//! reqwest adapter (Apache-2.0, see RMCP-LICENSE); modified to count every byte
+//! against one budget before parsing and to yield between events. It also differs
+//! where rmcp's choice does not suit us: a 404 on GET is not an expired session, a
+//! 429 or 5xx keeps its body text, and `server/discover`, which we never send, has
+//! no special case.
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
@@ -8,12 +11,16 @@ use futures::{StreamExt, stream::BoxStream};
 use http::{HeaderName, HeaderValue, header::WWW_AUTHENTICATE};
 use interpreter::runtime::McpCallError;
 use interpreter::runtime::mcp::MCP_MAX_RESPONSE_BYTES;
+use interpreter::stdlib::http::describe_error_chain;
 use reqwest::header::ACCEPT;
 use sse_stream::{Sse, SseStream};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use rmcp::{
-    model::{ClientJsonRpcMessage, JsonRpcMessage, ServerJsonRpcMessage},
+    model::{
+        ClientConfig, ClientJsonRpcMessage, ClientRequest, JsonRpcMessage, ProtocolVersion,
+        ServerJsonRpcMessage,
+    },
     transport::{
         common::http_header::{
             EVENT_STREAM_MIME_TYPE, HEADER_LAST_EVENT_ID, HEADER_SESSION_ID, JSON_MIME_TYPE,
@@ -22,10 +29,19 @@ use rmcp::{
     },
 };
 
+/// How we introduce ourselves to an MCP server. rmcp defaults to the newest
+/// protocol version it knows, which no longer has the `initialize` we send.
+pub(super) fn mcp_client_config() -> ClientConfig {
+    ClientConfig::default().with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+}
+
+/// The budget stays active until the last clone drops, which is when rmcp's
+/// worker has ended and no more bytes can arrive.
 #[derive(Clone)]
 pub(super) struct BoundedClient {
     client: reqwest::Client,
     pub budget: Arc<ResponseBudget>,
+    _activity: Arc<ResponseActivity>,
     request_timeout: std::time::Duration,
 }
 
@@ -36,9 +52,14 @@ impl BoundedClient {
     }
 
     pub fn new(client: reqwest::Client) -> Self {
+        Self::with_budget(client, Arc::new(ResponseBudget::default()))
+    }
+
+    fn with_budget(client: reqwest::Client, budget: Arc<ResponseBudget>) -> Self {
         Self {
             client,
-            budget: Arc::new(ResponseBudget::default()),
+            _activity: Arc::new(budget.activity()),
+            budget,
             request_timeout: std::time::Duration::from_secs(60),
         }
     }
@@ -56,6 +77,7 @@ pub(super) struct ResponseBudget {
     changed: tokio::sync::Notify,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
+    tool_call_refused: AtomicBool,
 }
 
 impl Default for ResponseBudget {
@@ -67,11 +89,12 @@ impl Default for ResponseBudget {
             changed: tokio::sync::Notify::new(),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
+            tool_call_refused: AtomicBool::new(false),
         }
     }
 }
 
-/// Holds accounting open until an adapter request or detached SSE stream drops.
+/// Holds accounting open until a client or a detached SSE stream drops.
 pub(super) struct ResponseActivity(Arc<ResponseBudget>);
 
 impl Drop for ResponseActivity {
@@ -98,6 +121,12 @@ impl ResponseBudget {
             }
             notified.await;
         }
+    }
+
+    /// Whether the server refused the credentials of the last tool call, so the
+    /// tool did not run.
+    pub fn tool_call_refused(&self) -> bool {
+        self.tool_call_refused.load(Ordering::Acquire)
     }
 
     fn fail(&self) -> std::io::Error {
@@ -280,6 +309,66 @@ fn apply_custom_headers(
     Ok(builder)
 }
 
+/// reqwest keeps the reason a redirect was refused in the error's source, and
+/// rmcp reports only the error's own text. The URL is left out because its query
+/// may hold a credential, and the message reaches the program.
+fn keep_redirect_reason(error: reqwest::Error) -> StreamableHttpError<reqwest::Error> {
+    if error.is_redirect() {
+        return StreamableHttpError::UnexpectedServerResponse(
+            describe_error_chain(&error.without_url()).into(),
+        );
+    }
+    StreamableHttpError::Client(error)
+}
+
+/// Fails with the server's `WWW-Authenticate` challenge when `response` carries
+/// one for a 401 or 403.
+fn check_auth_challenge(
+    response: &reqwest::Response,
+) -> Result<(), StreamableHttpError<reqwest::Error>> {
+    let status = response.status();
+    if !matches!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    ) {
+        return Ok(());
+    }
+    let Some(header) = response.headers().get(WWW_AUTHENTICATE) else {
+        return Ok(());
+    };
+    let header = header
+        .to_str()
+        .map_err(|_| {
+            StreamableHttpError::UnexpectedServerResponse(Cow::from(
+                "invalid www-authenticate header value",
+            ))
+        })?
+        .to_string();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(
+            header,
+        )));
+    }
+    let scope = extract_scope_from_header(&header);
+    Err(StreamableHttpError::InsufficientScope(
+        InsufficientScopeError::new(header, scope),
+    ))
+}
+
+/// Whether a `Content-Type` value names the media type `expected`, whatever its
+/// case and parameters.
+fn media_type_is(value: &[u8], expected: &str) -> bool {
+    value
+        .split(|byte| *byte == b';')
+        .next()
+        .and_then(|essence| std::str::from_utf8(essence).ok())
+        .is_some_and(|essence| {
+            essence
+                .trim_matches([' ', '\t'])
+                .eq_ignore_ascii_case(expected)
+        })
+}
+
 /// Attempts to parse `body` as a JSON-RPC error message.
 /// Returns `None` if the body is not parseable or is not a `JsonRpcMessage::Error`.
 fn parse_json_rpc_error(body: &str) -> Option<ServerJsonRpcMessage> {
@@ -295,18 +384,19 @@ impl StreamableHttpClient for BoundedClient {
     async fn get_stream(
         &self,
         uri: Arc<str>,
-        session_id: Arc<str>,
+        session_id: Option<Arc<str>>,
         last_event_id: Option<String>,
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>> {
-        let _activity = self.budget.activity();
         self.budget.check()?;
         let mut request_builder = self
             .client
             .get(uri.as_ref())
-            .header(ACCEPT, [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "))
-            .header(HEADER_SESSION_ID, session_id.as_ref());
+            .header(ACCEPT, [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "));
+        if let Some(session_id) = session_id {
+            request_builder = request_builder.header(HEADER_SESSION_ID, session_id.as_ref());
+        }
         if let Some(last_event_id) = last_event_id {
             request_builder = request_builder.header(HEADER_LAST_EVENT_ID, last_event_id);
         }
@@ -314,15 +404,22 @@ impl StreamableHttpClient for BoundedClient {
             request_builder = request_builder.bearer_auth(auth_header);
         }
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder.send().await?;
-        if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+        let response = request_builder.send().await.map_err(keep_redirect_reason)?;
+        // A server that routes only POST answers 404 rather than 405. Reading that as
+        // an expired session would make rmcp abandon the tool call in progress. One
+        // that did expire shows on the next POST.
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::METHOD_NOT_ALLOWED | reqwest::StatusCode::NOT_FOUND
+        ) {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
         }
+        check_auth_challenge(&response)?;
         let response = response.error_for_status()?;
         match response.headers().get(reqwest::header::CONTENT_TYPE) {
             Some(ct) => {
-                if !ct.as_bytes().starts_with(EVENT_STREAM_MIME_TYPE.as_bytes())
-                    && !ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes())
+                if !media_type_is(ct.as_bytes(), EVENT_STREAM_MIME_TYPE)
+                    && !media_type_is(ct.as_bytes(), JSON_MIME_TYPE)
                 {
                     return Err(StreamableHttpError::UnexpectedContentType(Some(
                         String::from_utf8_lossy(ct.as_bytes()).to_string(),
@@ -350,7 +447,7 @@ impl StreamableHttpClient for BoundedClient {
         }
         request_builder = request_builder.header(HEADER_SESSION_ID, session.as_ref());
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder.send().await?;
+        let response = request_builder.send().await.map_err(keep_redirect_reason)?;
 
         // if method no allowed
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
@@ -369,7 +466,6 @@ impl StreamableHttpClient for BoundedClient {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let _activity = self.budget.activity();
         self.budget.check()?;
         let mut request = self
             .client
@@ -385,35 +481,31 @@ impl StreamableHttpClient for BoundedClient {
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
-        let response = request.json(&message).send().await?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
-        {
-            let header = header
-                .to_str()
-                .map_err(|_| {
-                    StreamableHttpError::UnexpectedServerResponse(Cow::from(
-                        "invalid www-authenticate header value",
-                    ))
-                })?
-                .to_string();
-            return Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(
-                header,
-            )));
+        let calls_tool = matches!(
+            &message,
+            ClientJsonRpcMessage::Request(request)
+                if matches!(request.request, ClientRequest::CallToolRequest(_))
+        );
+        if calls_tool {
+            self.budget
+                .tool_call_refused
+                .store(false, Ordering::Release);
         }
-        if response.status() == reqwest::StatusCode::FORBIDDEN
-            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
+        let response = request
+            .json(&message)
+            .send()
+            .await
+            .map_err(keep_redirect_reason)?;
+        if calls_tool
+            && matches!(
+                response.status(),
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+            )
         {
-            let header_str = header.to_str().map_err(|_| {
-                StreamableHttpError::UnexpectedServerResponse(Cow::from(
-                    "invalid www-authenticate header value",
-                ))
-            })?;
-            let scope = extract_scope_from_header(header_str);
-            return Err(StreamableHttpError::InsufficientScope(
-                InsufficientScopeError::new(header_str.to_string(), scope),
-            ));
+            self.budget.tool_call_refused.store(true, Ordering::Release);
         }
+        check_auth_challenge(&response)?;
+        let awaits_no_response = !matches!(message, ClientJsonRpcMessage::Request(_));
         let status = response.status();
         if matches!(
             status,
@@ -440,7 +532,7 @@ impl StreamableHttpClient for BoundedClient {
             let body = String::from_utf8_lossy(&bytes);
             if content_type
                 .as_deref()
-                .is_some_and(|ct| ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()))
+                .is_some_and(|ct| media_type_is(ct.as_bytes(), JSON_MIME_TYPE))
             {
                 if let Some(message) = parse_json_rpc_error(&body) {
                     return Ok(StreamableHttpPostResponse::Json(message, session_id));
@@ -452,25 +544,30 @@ impl StreamableHttpClient for BoundedClient {
             )));
         }
         match content_type.as_deref() {
-            Some(ct) if ct.as_bytes().starts_with(EVENT_STREAM_MIME_TYPE.as_bytes()) => {
+            Some(ct) if media_type_is(ct.as_bytes(), EVENT_STREAM_MIME_TYPE) => {
                 let event_stream = bounded_events(response, self.budget.clone());
                 Ok(StreamableHttpPostResponse::Sse(event_stream, session_id))
             }
-            Some(ct) if ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()) => {
-                // Try to parse as a valid JSON-RPC message. If the body is
-                // malformed (e.g. a 200 response to a notification that lacks
-                // an `id` field), treat it as accepted rather than failing.
+            Some(ct) if media_type_is(ct.as_bytes(), JSON_MIME_TYPE) => {
+                // A request needs its reply, so an unusable body fails it rather
+                // than leaving it to wait for one that never comes.
                 let body = bounded_body(response, &self.budget).await?;
                 match serde_json::from_slice::<ServerJsonRpcMessage>(&body) {
                     Ok(message) => Ok(StreamableHttpPostResponse::Json(message, session_id)),
-                    Err(e) => {
+                    Err(e) if awaits_no_response => {
                         tracing::warn!(
                             "could not parse JSON response as ServerJsonRpcMessage, treating as accepted: {e}"
                         );
                         Ok(StreamableHttpPostResponse::Accepted)
                     }
+                    Err(e) => Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
+                        format!("the response is not a JSON-RPC message: {e}"),
+                    ))),
                 }
             }
+            // Some servers answer a notification with a 200 and no usable
+            // content type, where the protocol asks for a 202.
+            _ if awaits_no_response => Ok(StreamableHttpPostResponse::Accepted),
             _ => {
                 // unexpected content type
                 tracing::error!("unexpected content type: {:?}", content_type);
@@ -584,11 +681,7 @@ mod tests {
                 limit: 64,
                 ..ResponseBudget::default()
             });
-            let client = BoundedClient {
-                client: reqwest::Client::new(),
-                budget: budget.clone(),
-                request_timeout: std::time::Duration::from_secs(60),
-            };
+            let client = BoundedClient::with_budget(reqwest::Client::new(), budget.clone());
             let message = serde_json::from_value(
                 serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"ping"}),
             )
@@ -616,7 +709,7 @@ mod tests {
                 client
                     .get_stream(
                         server.url("/mcp").into(),
-                        "session".into(),
+                        Some("session".into()),
                         None,
                         None,
                         HashMap::new()
@@ -627,5 +720,86 @@ mod tests {
             mock.assert_hits_async(1).await;
             mock.delete_async().await;
         }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_request_needs_a_usable_reply_and_a_notification_does_not() {
+        use httpmock::prelude::*;
+        let server = MockServer::start_async().await;
+        let client = BoundedClient::new(reqwest::Client::new());
+        let request: ClientJsonRpcMessage =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).unwrap();
+        let notification: ClientJsonRpcMessage =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .unwrap();
+        for content_type in ["application/json", "text/plain"] {
+            let mock = server
+                .mock_async(|when, then| {
+                    when.method(POST).path("/mcp");
+                    then.status(200)
+                        .header("content-type", content_type)
+                        .body("{}");
+                })
+                .await;
+            let post = |message: &ClientJsonRpcMessage| {
+                client.post_message(
+                    server.url("/mcp").into(),
+                    message.clone(),
+                    None,
+                    None,
+                    HashMap::new(),
+                )
+            };
+            assert!(post(&request).await.is_err(), "{content_type}");
+            assert!(
+                matches!(
+                    post(&notification).await,
+                    Ok(StreamableHttpPostResponse::Accepted)
+                ),
+                "{content_type}"
+            );
+            mock.delete_async().await;
+        }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_stream_the_server_does_not_route_is_unsupported_rather_than_expired() {
+        use httpmock::prelude::*;
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/mcp");
+                then.status(404);
+            })
+            .await;
+        let result = BoundedClient::new(reqwest::Client::new())
+            .get_stream(
+                server.url("/mcp").into(),
+                Some("session".into()),
+                None,
+                None,
+                HashMap::new(),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(StreamableHttpError::ServerDoesNotSupportSse)
+        ));
+    }
+
+    #[test]
+    fn media_types_compare_without_case_or_parameters() {
+        assert!(media_type_is(
+            b"Application/JSON; charset=utf-8",
+            JSON_MIME_TYPE
+        ));
+        assert!(!media_type_is(b"application/jsonx", JSON_MIME_TYPE));
+    }
+
+    #[test]
+    fn we_offer_a_protocol_version_that_has_an_initialize() {
+        assert!(mcp_client_config().protocol_version.has_initialize());
     }
 }

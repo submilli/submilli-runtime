@@ -395,6 +395,11 @@ A program's calls to one server share one MCP session, opened by the first
 call and closed when the program ends. A call that fails or times out closes the session, and the next call
 opens a new one. Each program run gets its own sessions.
 
+A redirect is followed only when it stays on the scheme, host, and port of the
+server's `url`. Any other redirect is refused, during discovery and in a call,
+and its destination receives nothing. A redirect from an OAuth token endpoint
+follows the same rule.
+
 ## OAuth
 
 A server with `auth: type: oauth2` needs a login, made once per Blueprint
@@ -405,7 +410,9 @@ wait for the browser's redirect on `http://127.0.0.1:8765/callback`.
 `SUBMILLI_OAUTH_REDIRECT_PORT` changes the port. The flow uses PKCE.
 
 Endpoints the Blueprint doesn't set are discovered from the server's OAuth
-metadata.
+metadata. The `resource` in the server's protected resource metadata must have
+the scheme, host, and port of the server's `url`. Its path must be the path of
+`url` or a parent of that path. Otherwise the login fails.
 
 ### Client id
 
