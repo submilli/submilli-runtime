@@ -1,0 +1,35 @@
+kind: blueprint
+name: slack-user-existing-rules-test
+packages:
+  - '@submilli/slack-user'
+default: deny
+# Rules written before reads reported page size, cursor, time bounds, search
+# options, and file IDs. They name only `channelId` or `path`, or no field.
+permissions:
+  main:
+    - capability: slack.com/user/listMessages
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/user/getThread
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/user/getMessage
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/user/listChannels
+      action: allow
+    - capability: slack.com/user/listUsers
+      action: allow
+    - capability: slack.com/user/search
+      action: allow
+    - capability: slack.com/user/getFile
+      action: allow
+    - capability: slack.com/user/downloadFile
+      filter: path glob "/downloads/*"
+      action: allow
+    - capability: fs.write
+      filter: path glob "/downloads/*" and max_bytes <= 20000000
+      action: allow
+  # Deliberate sentinel: an allowed call must reach secrets.get, which is
+  # denied here before a token can be read or a request can be sent.
+  '@submilli/slack-user': []

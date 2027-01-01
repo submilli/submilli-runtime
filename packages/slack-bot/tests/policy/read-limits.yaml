@@ -1,0 +1,33 @@
+kind: blueprint
+name: slack-bot-read-limits-test
+packages:
+  - '@submilli/slack-bot'
+default: deny
+permissions:
+  main:
+    # Page size and time window: at most 20 messages from 2023-11-14 to 2027-01-15, first page only.
+    - capability: slack.com/bot/listMessages
+      filter: limit <= 20 and cursor == null and oldest >= 1700000000 and latest <= 1800000000
+      action: allow
+    # Cursor gate: the first page of a thread, at most 50 messages, named by a message posted after 2023-11-14.
+    - capability: slack.com/bot/getThread
+      filter: cursor == null and limit <= 50 and threadTs >= 1700000000
+      action: allow
+    # A single message only if it, and the thread message it names, were posted after 2023-11-14.
+    - capability: slack.com/bot/getMessage
+      filter: ts >= 1700000000 and (threadTs == null or threadTs >= 1700000000)
+      action: allow
+    # Directory reads: first pages only, conversations in pages of at most 100,
+    # and members of one channel and users in pages of at most 200.
+    - capability: slack.com/bot/listConversations
+      filter: cursor == null and limit <= 100
+      action: allow
+    - capability: slack.com/bot/listMembers
+      filter: channelId == "C0123456789" and limit <= 200 and cursor == null
+      action: allow
+    - capability: slack.com/bot/listUsers
+      filter: limit <= 200 and cursor == null
+      action: allow
+  # Deliberate sentinel: an allowed call must reach secrets.get, which is
+  # denied here before a token can be read or a request can be sent.
+  '@submilli/slack-bot': []
