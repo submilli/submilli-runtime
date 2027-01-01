@@ -74,7 +74,6 @@ function main(): void {
   });
   assert(counts.join(",") === "3,3", "a host callback gets every argument");
 
-  const erased: unknown = sum;
-  const cast = erased as (a: number, b: number, c: number) => number;
-  assert(cast(1, 2, 3) === 6, "a cast from unknown");
+  const cast = sum as (a: number, b: number, c: number) => number;
+  assert(cast(1, 2, 3) === 6, "a cast");
 }

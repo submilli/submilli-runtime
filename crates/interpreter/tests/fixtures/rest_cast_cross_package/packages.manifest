@@ -1,0 +1,5 @@
+# A function cast to a rest function type in one package is called, compared
+# and cast again in another.
+# name         dir   deps         root
+@test/rest     lib   -
+main           app   @test/rest   root

@@ -1,7 +1,6 @@
 import { BarrelSub, sentinel } from "@test/a_barrel";
 import {
   PublicLeaf,
-  ReadonlyLeaf,
   SubOnly,
   readMid,
   readRoot,
@@ -59,7 +58,4 @@ function main(): void {
   assert(LocalLeaf.n === 26);
   assert(PublicLeaf.n === 25);
   assert(readMid() === 20);
-
-  // ReadonlyLeaf inherits from ReadonlyMid (not imported here).
-  assert(ReadonlyLeaf.n === 50);
 }

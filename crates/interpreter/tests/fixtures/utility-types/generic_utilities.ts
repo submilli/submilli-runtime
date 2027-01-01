@@ -2,13 +2,13 @@ type User = { id: number; name: string; email?: string };
 
 function merge<T>(base: T, patch: Partial<T>): T { return base; }
 function freeze<T>(value: T): Readonly<T> { return value; }
-function thaw<T>(value: Readonly<T>): T { return value; }
+function thaw<T>(value: Readonly<T>): T { return value as T; }
 function present<T>(value: T): NonNullable<T> {
   if (value === null || value === undefined) { throw new Error("missing"); }
   return value;
 }
 function orElse<T>(value: T, fallback: Exclude<T, null>): Exclude<T, null> { return fallback; }
-function call<F extends (...args: never[]) => unknown>(f: F, fallback: ReturnType<F>): ReturnType<F> { return fallback; }
+function call<F extends () => unknown>(f: F, fallback: ReturnType<F>): ReturnType<F> { return fallback; }
 function pick<T, K extends keyof T>(value: T, key: K): Pick<T, K> { return value; }
 function only<T>(change: Partial<T>): Partial<T> { return change; }
 function withDefault<T>(value: T | undefined, fallback: NoInfer<T>): T { return value ?? fallback; }

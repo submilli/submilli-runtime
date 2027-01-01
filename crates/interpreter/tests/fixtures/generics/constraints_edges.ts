@@ -1,5 +1,5 @@
 function asArray<T extends string>(value: T): T[] { return [value]; }
-function callable<F extends (...args: never[]) => unknown>(fn: F): F { return fn; }
+function callable<F extends (value: never) => unknown>(fn: F): F { return fn; }
 function invoke<F extends () => number>(fn: F): number { return fn(); }
 function first<T extends number[]>(values: T): number { return values[0]; }
 function local<T extends { id: number }>(value: T): number {
@@ -30,8 +30,8 @@ function mutate<T extends number[], U extends { value: number }>(values: T, obje
   values[0]++;
   object.value++;
 }
-interface StringValue { value: string; }
-interface ConstrainedValue<T extends string> extends StringValue { value: T; }
+interface StringValue { readonly value: string; }
+interface ConstrainedValue<T extends string> extends StringValue { readonly value: T; }
 class ConstrainedClass<T extends string> implements StringValue {
   value: T;
   constructor(value: T) { this.value = value; }

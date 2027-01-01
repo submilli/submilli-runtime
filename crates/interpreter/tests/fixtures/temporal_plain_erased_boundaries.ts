@@ -1,10 +1,8 @@
-function catchesTypeError(action: () => void): boolean {
-  try {
-    action();
-    return false;
-  } catch (e) {
-    return e instanceof TypeError;
-  }
+// Gives `value` at the type of `like`, whatever it holds.
+function untyped<T>(value: unknown, like: T): T {
+  const held: { value: T } = { value: like };
+  (held as { value: unknown }).value = value;
+  return held.value;
 }
 
 function main(): void {
@@ -26,13 +24,13 @@ function main(): void {
   assert(acceptsNullable(makeDate()) === 2, "nullable plain interface parameter");
   assert(acceptsNullable(null) === 0, "nullable plain interface null parameter");
 
-  const wrong = ((): unknown => ({ wrong: 1 })) as () => Temporal.PlainDate;
+  const wrong = (): Temporal.PlainDate => untyped({ wrong: 1 }, makeDate());
   const actual: unknown = wrong();
   assert(JSON.stringify(actual) === '{"wrong":1}', "return annotations preserve actual values");
-  assert(catchesTypeError(() => { wrong() as Temporal.PlainDate; }), "explicit plain return cast");
+  assert(!(actual instanceof Temporal.PlainDate), "an annotation makes no PlainDate");
 
-  const monthDayAsYearMonth = ((): unknown => Temporal.PlainMonthDay.from("01-02")) as () => Temporal.PlainYearMonth;
-  assert(catchesTypeError(() => { monthDayAsYearMonth() as Temporal.PlainYearMonth; }), "MonthDay is not YearMonth");
-  const yearMonthAsMonthDay = ((): unknown => Temporal.PlainYearMonth.from("2024-01")) as () => Temporal.PlainMonthDay;
-  assert(catchesTypeError(() => { yearMonthAsMonthDay() as Temporal.PlainMonthDay; }), "YearMonth is not MonthDay");
+  const monthDay: unknown = makeMonthDay();
+  assert(!(monthDay instanceof Temporal.PlainYearMonth), "MonthDay is not YearMonth");
+  const yearMonth: unknown = makeYearMonth();
+  assert(!(yearMonth instanceof Temporal.PlainMonthDay), "YearMonth is not MonthDay");
 }

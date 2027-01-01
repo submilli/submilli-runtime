@@ -1,7 +1,6 @@
 // A closure whose context expects it to return `void` may mix `return;` with
-// `return value;`, return values of unrelated types, or return a value on one
-// path and run off its end on another, as in tsc: the context discards the
-// result, so each value is evaluated and dropped.
+// `return value;`, or return values of unrelated types, as in tsc: the context
+// discards the result, so each value is evaluated and dropped.
 function run(f: () => void): void {
   f();
 }
@@ -23,8 +22,9 @@ function main(): void {
       return x;
     }
     total = total + x;
+    return;
   });
-  assert(total === 3, "a value on one path, the end on another");
+  assert(total === 3, "a value on one path, a bare return at the end");
 
   // Held as returning `unknown`, such a closure still returns its values.
   const kept: () => void = () => {

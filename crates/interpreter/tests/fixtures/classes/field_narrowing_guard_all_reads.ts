@@ -11,11 +11,11 @@ class Poodle extends Dog {
 }
 
 interface Holder {
-  value: Dog | null;
+  readonly value: Dog | null;
 }
 
 interface BroadHolder {
-  value: Animal | null;
+  readonly value: Animal | null;
 }
 
 class Parent {
@@ -96,7 +96,7 @@ class NestedChild extends NestedParent {
 }
 
 interface BroadNullableNested {
-  child: unknown;
+  readonly child: unknown;
   go(): number;
 }
 
@@ -122,7 +122,7 @@ class NullableNestedChild extends NullableNestedParent {
 type RecursiveNode = { n: number; next: RecursiveNode | null };
 
 interface BroadRecursive {
-  node: unknown;
+  readonly node: unknown;
   go(): number;
 }
 
@@ -154,7 +154,7 @@ interface Rich<T> {
 }
 
 interface BroadRich {
-  value: unknown;
+  readonly value: unknown;
   go(): number;
 }
 
@@ -198,7 +198,7 @@ interface HasLength {
 }
 
 interface HasSize {
-  size: number;
+  readonly size: number;
 }
 
 class ArrayStructuralChild extends ErasedParent {

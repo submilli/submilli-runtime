@@ -15,8 +15,9 @@ function main(): void {
   assert(alias.b === 2, 'second insertion');
   assert(Object.keys(parsed).join(',') === 'a,b', 'inserted keys enumerable');
   const original = { z: 1 };
-  const widened: { z: number; a?: string } = original;
+  const erased: unknown = original;
+  const widened = erased as { z: number; a?: string };
   widened.a = 'new';
-  assert('a' in original, 'structurally widened object keeps identity');
+  assert('a' in original, 'an object cast to a wider type keeps identity');
   assert(original.z === 1, 'existing field survives growth');
 }

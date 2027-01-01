@@ -18,18 +18,18 @@ class Stored implements Bag {
 
 class Accessor implements Bag {
   tag: string = "accessor";
-  private held: string = "init";
-  get note(): string {
+  private held: string | undefined = "init";
+  get note(): string | undefined {
     return this.held;
   }
-  set note(v: string) {
+  set note(v: string | undefined) {
     this.held = v;
   }
 }
 
 // Deliberately no `implements Bag`: a get-only accessor is rejected against a
-// writable interface member, so structural assignment below is the only way to
-// reach the read-only write branch at all.
+// writable interface member, so the cast below is the only way to reach the
+// read-only write branch at all.
 class ReadOnly {
   tag: string = "readonly";
   get note(): string {
@@ -59,7 +59,7 @@ function main(): void {
   put(accessor);
   assert(accessor.note === "v2", "setter slot takes the write");
 
-  const readOnly: Bag = new ReadOnly();
+  const readOnly = new ReadOnly() as unknown as Bag;
   let threw = false;
   let message = "";
   try {

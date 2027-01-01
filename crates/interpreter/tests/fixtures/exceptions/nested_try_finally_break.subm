@@ -5,7 +5,7 @@ function main(): void {
   while (i < 5) {
     try {
       try {
-        break;
+        if (i < 5) break;
       } finally {
         counter = counter + 1;
       }

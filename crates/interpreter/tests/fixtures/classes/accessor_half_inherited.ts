@@ -113,6 +113,22 @@ class Relay<U> extends Holder<U> {
   }
 }
 
+class HalfBase {
+  private v: string = "half-base";
+  get h(): string {
+    return this.v;
+  }
+  set h(x: string) {
+    this.v = x;
+  }
+}
+
+class HalfSub extends HalfBase {
+  get h(): string {
+    return "half-sub";
+  }
+}
+
 function readViaBase(a: GetOnly | null): string | undefined {
   return a?.g;
 }
@@ -193,6 +209,18 @@ export function main(): string {
   assert(rs.peek() === "b", "second generic instantiation keeps its own setter");
   const hs: Holder<string> = rs;
   assert(hs.item === undefined, "second generic instantiation also clears inherited getter");
+
+  const h = new HalfSub();
+  assert(h.h === "half-sub", "the redeclared getter wins");
+  const asHalfBase: HalfBase = h;
+  let halfWriteThrew = false;
+  try {
+    asHalfBase.h = "written";
+  } catch (e) {
+    halfWriteThrew = e instanceof TypeError;
+  }
+  assert(halfWriteThrew, "redeclaring only the getter clears the inherited setter");
+  assert(asHalfBase.h === "half-sub", "the redeclared getter answers a parent-typed read too");
 
   return "ok";
 }

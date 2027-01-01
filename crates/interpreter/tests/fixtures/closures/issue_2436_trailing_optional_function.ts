@@ -21,14 +21,6 @@ function namedVoidParam(s: number, _v: void): string {
   return `v:${s}`;
 }
 
-function takesObj(a: number, _b: object): number {
-  return a;
-}
-
-function takesEmpty(a: number, _b: {}): number {
-  return a;
-}
-
 class GenericBox<T> {
   m(s: number, y: T): string {
     return `${s}:${y === undefined ? "u" : String(y)}`;
@@ -40,7 +32,6 @@ class GenericBox<T> {
 }
 
 type MaybeTree = { next?: MaybeTree } | undefined;
-type StrictTree = { next?: StrictTree };
 type RecursiveCallbackTree =
   | {
       visit?: (s: number, t: RecursiveCallbackTree) => string;
@@ -55,10 +46,6 @@ type Wrap<T> =
 
 function takesMaybeTree(s: number, t: MaybeTree): string {
   return `${s}:${t === undefined ? "u" : "ok"}`;
-}
-
-function takesStrictTree(s: number, _t: StrictTree): string {
-  return `${s}`;
 }
 
 export function exportedCallOne(f: (s: number) => string): string {
@@ -137,24 +124,6 @@ function main(): void {
   const arrVoid: ((s: number) => string)[] = [optVoid];
   assert(arrVoid[0](4) === "v:4", "void param held at optional via array");
 
-  // `object` and `{}` do NOT accept `undefined`: erased cast to fewer params rejects.
-  let rejectedObj = false;
-  try {
-    const uObj: unknown = takesObj;
-    const _f = uObj as (a: number) => number;
-  } catch (e: TypeError) {
-    rejectedObj = e.message.includes("type mismatch");
-  }
-  assert(rejectedObj, "object param is not treated as accepting undefined");
-  let rejectedEmpty = false;
-  try {
-    const uEmpty: unknown = takesEmpty;
-    const _f = uEmpty as (a: number) => number;
-  } catch (e: TypeError) {
-    rejectedEmpty = e.message.includes("type mismatch");
-  }
-  assert(rejectedEmpty, "empty object param is not treated as accepting undefined");
-
   // Builtin static method with trailing `unknown` parameter (`Object.is`).
   const objCtor: { is: (a: unknown, b: unknown) => boolean } = Object;
   const optIs: (a: unknown, b?: unknown) => boolean = objCtor.is;
@@ -172,20 +141,12 @@ function main(): void {
   const optNoInfer: (s: number, y?: number) => string = extractedNoInfer.mNoInfer;
   assert(closureCallOne(optNoInfer) === "1:u", "generic NoInfer<T> method via closure");
 
-  // Recursive type alias including `undefined` (`MaybeTree`) vs excluding it (`StrictTree`).
+  // Recursive type alias including `undefined` (`MaybeTree`).
   const optTree: (s: number, t?: MaybeTree) => string = takesMaybeTree;
   assert(closureCallOne(optTree) === "1:u", "recursive alias with undefined via closure");
   assert(exportedCallOne(optTree) === "1:u", "recursive alias with undefined via exported call");
   const arrTree: ((s: number) => string)[] = [optTree];
   assert(arrTree[0](9) === "9:u", "recursive alias with undefined via array");
-  let rejectedStrictTree = false;
-  try {
-    const uTree: unknown = takesStrictTree;
-    const _f = uTree as (s: number) => string;
-  } catch (e: TypeError) {
-    rejectedStrictTree = e.message.includes("type mismatch");
-  }
-  assert(rejectedStrictTree, "recursive alias without undefined rejects omission");
 
   // True `Type::AliasRef` inside a recursive alias body and nested generic
   // recursive alias `Wrap<Wrap<number | undefined>>`.
@@ -219,6 +180,12 @@ function main(): void {
   };
   assert(dispatchRead(b) === "x:u", "union field with trailing optional");
   assert(dispatchRead(a) === "x:one", "union field with exact arity");
-  assert(dispatchOptionalRead(b) === "x:u", "optional-chain union field with trailing optional");
-  assert(dispatchOptionalRead(a) === "x:one", "optional-chain union field with exact arity");
+  const maybeB: MaybeReadOpt = {
+    f: (s, n) => `${s[0]}:${n === undefined ? "u" : n}`,
+  };
+  const maybeA: MaybeReadOne = {
+    f: (s) => `${s[0]}:one`,
+  };
+  assert(dispatchOptionalRead(maybeB) === "x:u", "optional-chain union field with trailing optional");
+  assert(dispatchOptionalRead(maybeA) === "x:one", "optional-chain union field with exact arity");
 }

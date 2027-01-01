@@ -95,16 +95,13 @@ function measure(s: string): (n: number) => number {
   return (n) => n + s.length;
 }
 
-function erasedAndOrdered(): void {
+function adaptedAndOrdered(): void {
   const un: Un = (a) => a * 2;
   const bin: Bin = un;
-  const erased: unknown = bin;
-  // The adapter `bin` holds wraps `un`, which really takes one argument.
-  assert((erased as Un)(4) === 8, "cast an adapter back to the original's type");
   assert([bin].includes(un) && new Set<Bin>([un, bin]).size === 1, "identity in collections");
   // Through adapters, a function still gets every argument it is passed:
   // `addDefault`'s second parameter takes the index, not its default.
-  const narrowed = (addDefault as unknown) as Un;
+  const narrowed: Un = addDefault;
   const widened: Bin = narrowed;
   assert(widened(1, 2) === 3, "an adapter of an adapter passes every argument");
   assert([1, 2].map(narrowed).join(",") === "1,3", "a host callback gets every argument");
@@ -119,5 +116,5 @@ function main(): void {
   equality();
   callbacks();
   containers();
-  erasedAndOrdered();
+  adaptedAndOrdered();
 }

@@ -1,14 +1,14 @@
 // A generic class or interface relates its instantiations at each type
 // parameter's variance, measured from where the parameter appears, as in tsc:
-// a property or a method's return is covariant, a function-typed property's
-// parameter contravariant, and so is a method's own parameter, where tsc
-// compares that one both ways.
+// a `readonly` property or a method's return is covariant, a function-typed
+// property's parameter contravariant, and so is a method's own parameter, where
+// tsc compares that one both ways.
 class Box<T> {
-  constructor(public v: T) {}
+  constructor(public readonly v: T) {}
 }
 
 class Sink<A> {
-  constructor(public put: (a: A) => string) {}
+  constructor(public readonly put: (a: A) => string) {}
 }
 
 class Logger<T> {
@@ -18,7 +18,7 @@ class Logger<T> {
 }
 
 class Feed<T> {
-  constructor(public each: (cb: (x: T) => void) => void) {}
+  constructor(public readonly each: (cb: (x: T) => void) => void) {}
 }
 
 interface Handler<A> {
@@ -31,7 +31,7 @@ function both<T>(a: Sink<T>, b: Sink<T>): Sink<T> {
 
 function main(): void {
   const box: Box<number | string> = new Box<number>(1);
-  assert(box.v === 1, "a property is covariant");
+  assert(box.v === 1, "a `readonly` property is covariant");
 
   const wide: Sink<string | number> = new Sink((x: string | number) => String(x));
   const narrow: Sink<number> = wide;

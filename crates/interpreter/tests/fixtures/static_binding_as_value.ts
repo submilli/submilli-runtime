@@ -40,6 +40,7 @@ function main(): void {
   // Called as a function, a constructor converts as its call signature does.
   // `Map` is a class, read as a value through `ClassValue`
   // (`typed_value_codegen.rs`): calling it without `new` throws a TypeError.
-  assert((ctor as (text: string) => number)("3") === 3, "calling a constructor value converts");
+  const convert: (text: string) => number = Number;
+  assert(convert("3") === 3, "calling a constructor value converts");
   alias.log("calls through an alias still work");
 }

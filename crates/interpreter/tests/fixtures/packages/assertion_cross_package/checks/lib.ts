@@ -3,7 +3,7 @@ export function assertIsString(x: unknown): asserts x is string {
 }
 
 export function assertPresent<T>(x: T | null | undefined): asserts x {
-  if (x === null || x === undefined) throw new Error("missing");
+  if (!x) throw new Error("missing");
 }
 
 export const alias: typeof assertIsString = assertIsString;

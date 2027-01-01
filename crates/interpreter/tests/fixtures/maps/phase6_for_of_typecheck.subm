@@ -1,8 +1,8 @@
-// Loops guarded by `if (false)` because Map/Set stubs trap at runtime.
+// `for…of` over an empty Map and an empty Set.
 // Uses `p[0]`/`p[1]` because destructuring is not yet supported.
 
 function main(): void {
-  if (false) {
+  {
     const m = new Map<string, number>();
     let total: number = 0;
     for (const p of m) {
@@ -13,7 +13,7 @@ function main(): void {
     }
     assert(total === 0, "Map for-of completed");
   }
-  if (false) {
+  {
     const s = new Set<string>();
     let count: number = 0;
     for (const x of s) {

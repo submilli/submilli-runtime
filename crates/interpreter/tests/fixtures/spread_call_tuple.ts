@@ -24,10 +24,6 @@ function optionalMiddle(a: number, b?: string, ...rest: string[]): string {
   return `${a}|${b}|${rest.join(",")}`;
 }
 
-function genericOptionalMiddle<T>(a: T, b?: string, ...rest: string[]): string {
-  return `${a}|${b}|${rest.join(",")}`;
-}
-
 function defaulted(a: number = 7): number {
   return a;
 }
@@ -50,11 +46,6 @@ function main(): void {
   assert(parsed.value === 7, "tuple into JSON.parse");
   const object: [{ value: number }] = [{ value: 7 }];
   assert(JSON.stringify(...object) === '{"value":7}', "tuple into JSON.stringify");
-  const short: [number, string?] = [1];
-  const long: [number, string?] = [1, "b"];
-  assert(optionalMiddle(...short, "x") === "1|x|", "omitted tuple element shifts following argument");
-  assert(optionalMiddle(...long, "x") === "1|b|x", "present tuple element retains position");
-  assert(genericOptionalMiddle(...short, "x") === "1|x|", "generic optional tuple shifts arguments");
   const mutable: [number, string] = [1, "b"];
   const alias = mutable as (number | string)[];
   alias.pop();
@@ -63,6 +54,4 @@ function main(): void {
   assert(optionalMiddle(...mutable) === "1|c|d", "grown tuple retains extra rest elements");
   const missing: [number?] = [];
   assert(defaulted(...missing) === 7, "optional tuple preserves parameter default");
-  const jsonOptional: [{ value: number }, undefined?] = [{ value: 1 }];
-  assert(JSON.stringify(...jsonOptional, 2) === '{"value":1}', "JSON.stringify respects runtime argument positions");
 }

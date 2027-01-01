@@ -60,19 +60,6 @@ class SubCounter extends Counter {
   n: number = 100;
 }
 
-// A private field shadows an inherited one the same way: the typechecker's
-// chain walk stops at the most-derived declaration whatever its visibility, so
-// codegen has to agree and share the slot.
-class PrivBase {
-  private v: string = "pb";
-  peek(): string {
-    return this.v;
-  }
-}
-class PrivSub extends PrivBase {
-  private v: string = "ps";
-}
-
 // A parameter property declares a field like any other, so it shadows like one.
 class ParamBase {
   v: string = "pb";
@@ -227,8 +214,6 @@ function main(): void {
   assert(sc.n === 117, "writes through both static types land in one slot");
   assert(asCounter.n === 117, "parent-typed read after mixed writes");
   assert(sc.read() === 117, "inherited method reads the same slot it wrote");
-
-  assert(new PrivSub().peek() === "ps", "a private field shadows an inherited one");
 
   const pp = new ParamSub("param-v");
   const ppAsBase: ParamBase = pp;

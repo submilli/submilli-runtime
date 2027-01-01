@@ -46,10 +46,8 @@ function notCircle(shape: Shape): string {
 function main(): void {
   const circle: Shape.Circle = Shape.Circle;
   const one: 1 = Shape.Circle;
-  const fromNumber: Shape.Square = 2;
   const read: "r" = Mode.Read;
   assert(circle === Shape.Circle && one === 1, "a member read has the member type");
-  assert(fromNumber === Shape.Square, "a number literal is the member holding it");
   assert(read === "r", "a string member is its value's literal type");
 
   let widened = Shape.Circle;

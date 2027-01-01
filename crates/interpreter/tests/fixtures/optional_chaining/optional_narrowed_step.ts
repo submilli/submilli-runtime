@@ -81,13 +81,9 @@ function main(): void {
     assert(w?.b?.y === undefined, "a nullable write leaves the step nullable");
   }
 
-  // A narrowing whose path *ends* at an index is refused — no shadow local can
-  // be synthesized for an element, and the plain `h.elems[0].y` is rejected
-  // under the same guard — so the step after one needs its own `?.`.
+  // A step after an index needs its own `?.`.
   const h = new Holder();
-  if (h.elems[0] !== null) {
-    assert(h?.elems[0]?.y === 2, "a narrowing at an index step is not applied");
-  }
+  assert(h?.elems[0]?.y === 2, "a step after an index");
 
   // A path that merely passes *through* an index still narrows at the steps
   // after it, which is what the plain read does.

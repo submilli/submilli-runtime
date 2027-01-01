@@ -34,7 +34,7 @@ function main(): void {
   const indexed: NamedIndex = { a: 1, z: 2 };
   assert("z" in indexed, "an index signature takes any field");
   const open: WithEmpty = { a: 1, z: 2 };
-  assert("a" in open, "an empty member takes any field");
+  assert(JSON.stringify(open) === '{"a":1,"z":2}', "an empty member takes any field");
   const counter: CounterOrLabel = { count: 1, next: () => 2 };
   assert("next" in counter, "an interface's methods are its fields");
   console.log("ok");

@@ -13,8 +13,8 @@ type Key = "a" | "b";
 
 function main(): void {
   const styles: Map<AppType, AppStyle[]> = new Map([
-    [AppType.Standard, [AppStyle.Standard, AppStyle.MiniApp]],
-    [AppType.Relationship, [AppStyle.Tree]],
+    [AppType.Standard, [AppStyle.Tree, AppStyle.Standard, AppStyle.MiniApp]],
+    [AppType.Relationship, []],
   ]);
   const counts: Map<Key, number> = new Map([["a", 1], ["b", 2]]);
   styles.get(AppType.Relationship)?.push(AppStyle.Standard);

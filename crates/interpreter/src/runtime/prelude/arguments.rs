@@ -84,6 +84,10 @@ fn build_metadata_type(
                 wasmtime::Mutability::Var,
                 StorageType::ValType(ValType::I64),
             ),
+            FieldType::new(
+                wasmtime::Mutability::Const,
+                StorageType::ValType(ValType::I32),
+            ),
         ],
     )
 }
@@ -106,7 +110,12 @@ pub(super) fn with_metadata(
     let wrapped = wasmtime::StructRef::new(
         &mut *caller,
         &pre,
-        &[env, Val::AnyRef(Some(text.to_anyref())), Val::I64(0)],
+        &[
+            env,
+            Val::AnyRef(Some(text.to_anyref())),
+            Val::I64(0),
+            Val::I32(crate::codegen::call_arguments::ends_in_rest(parameters)),
+        ],
     )?;
     Ok(Val::AnyRef(Some(wrapped.to_anyref())))
 }
@@ -455,6 +464,7 @@ mod tests {
                         Val::null_any_ref(),
                         Val::AnyRef(Some(string.to_anyref())),
                         Val::I64(0),
+                        Val::I32(0),
                     ],
                 )?;
                 let env = Val::AnyRef(Some(wrapper.to_anyref()));

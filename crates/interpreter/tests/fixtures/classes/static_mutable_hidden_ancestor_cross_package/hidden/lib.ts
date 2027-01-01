@@ -13,15 +13,6 @@ export class ShadowMid extends Root {
 /** Exported leaf inheriting from ShadowMid. */
 export class PublicLeaf extends ShadowMid {}
 
-/** Intermediate class shadowing Root.n with a readonly static. */
-export class ReadonlyMid extends Root {
-  /** Readonly shadow. */
-  static readonly n: number = 50;
-}
-
-/** Exported leaf inheriting from ReadonlyMid. */
-export class ReadonlyLeaf extends ReadonlyMid {}
-
 /** Exported subclass inheriting directly from Root. */
 export class SubOnly extends Root {}
 

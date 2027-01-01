@@ -10,6 +10,3 @@ export interface Value { a?: string | null }
 export function absent(): Value { return {}; }
 export function present(): Value { return { a: null }; }
 export function write(value: Value): void { value.a = null; }
-export function reader(): () => number {
-    return function(this: { value: number }): number { return this.value; };
-}

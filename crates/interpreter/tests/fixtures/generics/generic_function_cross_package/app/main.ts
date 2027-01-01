@@ -22,7 +22,11 @@ function rejects(run: () => void): boolean {
   return false;
 }
 
-function copy(source: Store): Store {
+interface StoreFields {
+  read: <T>(key: string) => T | undefined;
+}
+
+function copy(source: StoreFields): StoreFields {
   return { ...source };
 }
 

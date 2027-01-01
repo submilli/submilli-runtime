@@ -83,20 +83,6 @@ impl Closure {
             .all(|param| param.rest || param.default.is_some() || param.accepts_undefined))
     }
 
-    /// Whether this function declares `count` parameters, the last of them a
-    /// rest parameter: the packed calling convention of a rest function type.
-    pub(crate) fn ends_in_rest(
-        &self,
-        caller: &mut Caller<'_, StoreData>,
-        count: usize,
-    ) -> wasmtime::Result<bool> {
-        Ok(
-            super::arguments::metadata(caller, &self.env)?.is_some_and(|params| {
-                params.len() == count && params.last().is_some_and(|param| param.rest)
-            }),
-        )
-    }
-
     /// Re-enter the guest: call the funcref with the uniform ABI (env as the
     /// leading argument), filling `out` with the results in place.
     async fn invoke(
@@ -643,6 +629,7 @@ mod tests {
                             Val::null_any_ref(),
                             Val::AnyRef(Some(encoded.to_anyref())),
                             Val::I64(0),
+                            Val::I32(0),
                         ],
                     )?;
                     let env = Val::AnyRef(Some(wrapper.to_anyref()));

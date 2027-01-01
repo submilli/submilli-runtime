@@ -17,7 +17,7 @@ function describe(s: string): string {
 
 function isFace(k: Face): number {
   switch (k) {
-    case `\ud83d${"\ude00"}`:
+    case "\ud83d\ude00":
       return 1;
     case "x":
       return 2;
@@ -34,12 +34,12 @@ function main(): void {
 
   const joined = "\ud83d" + "\ude00";
   assert(joined === "\u{1F600}" && joined.length === 2, "two halves join into a pair");
-  const pair: Face = `\ud83d${"\ude00"}`;
+  const pair: string = `\ud83d${"\ude00"}`;
   assert(pair.codePointAt(0) === 0x1f600, "a template joins them too");
   const braced: Face = "\u{D83D}\u{DE00}";
   assert(braced === "\u{1F600}" && braced.length === 2, "halves in one literal are one character");
-  const summed: Face = `${"\ud83d" + "\ude00"}`;
-  assert(summed === `\ud83d${"\ude00"}` && isFace(summed) === 1, "constant folding joins halves");
+  const summed: string = `${"\ud83d" + "\ude00"}`;
+  assert(summed === `\ud83d${"\ude00"}` && isFace("\ud83d\ude00") === 1, "constant folding joins halves");
 
   assert(describe(String.fromCharCode(0xdc00)) === "low", "a switch case matches a lone surrogate");
   const typed: High = "\ud800";

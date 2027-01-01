@@ -8,6 +8,7 @@ export class Maybe {
     if (this.n > 0) {
       return this.n;
     }
+    return undefined;
   }
 
   getOrNothing(): unknown {
@@ -25,4 +26,5 @@ export function maybe(n: number): unknown {
   if (n > 0) {
     return n;
   }
+  return undefined;
 }

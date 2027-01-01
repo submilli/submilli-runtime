@@ -6,7 +6,7 @@ function rejected(value: unknown): void {
 }
 function main(): void {
   const captures = /a/.exec("a")!;
-  const wide: unknown[] = captures;
+  const wide = captures as unknown[];
   wide[0] = 123;
   rejected(captures);
   wide[0] = undefined;
@@ -19,7 +19,7 @@ function main(): void {
   truncated.pop();
   rejected(truncated);
   const named = /(?<letter>a)/.exec("a")!;
-  const groups: Record<string, unknown> = named.groups!;
+  const groups = named.groups! as Record<string, unknown>;
   groups["letter"] = 123;
   rejected(named);
   const valid: unknown = /(?<letter>a)/.exec("a");

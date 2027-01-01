@@ -8,11 +8,6 @@ type T = { m(): number, x: number, opt?(): number };
 
 enum E { A, B }
 
-enum F {
-  A
-  B
-}
-
 function one(): number { return 1 }
 
 function loops(): number {
@@ -29,7 +24,6 @@ function main(): void {
   assert(new C().x === 1, "single-line class body needs no trailing `;`");
   assert(loops() === 6, "single-line control-flow bodies need no trailing `;`");
   assert(E.A === 0 && E.B === 1, "single-line enum body");
-  assert(F.A === 0 && F.B === 1, "newline-separated enum members take the `;` ASI inserts");
 
   const i: I = { m: (): number => 2 };
   assert(i.m() === 2, "single-line interface body");

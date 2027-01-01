@@ -1,8 +1,9 @@
 // A function with a rest parameter stands for a fixed-arity function type at
 // any parameter count (including equal count), packing its rest arguments.
-// A cast to a rest function type rejects a fixed-arity function, even where the
-// Wasm arities match; JavaScript would call it. A cast of a rest function to a
-// rest type, and casts of functions with defaults or captures, still succeed.
+// A cast to a rest function type takes any function that requires no more than
+// the parameters before the rest, and passes the packed arguments on one by one.
+// It rejects one that requires more, which a call could leave out; JavaScript
+// would call it. Casts of functions with defaults or captures succeed.
 function count(...xs: number[]): number {
   return xs.length;
 }
@@ -41,6 +42,14 @@ function main(): void {
   assert(rejects(() => { const f = fixed as (...xs: number[]) => number; }), "fixed to rest");
   const defaultedToRest: unknown = withDefault;
   assert(rejects(() => { const f = defaultedToRest as (...xs: number[]) => number; }), "defaults to rest");
+
+  const defaultedAfterFixed = defaultedToRest as (a: number, ...xs: number[]) => number;
+  assert(defaultedAfterFixed(1) === 11 && defaultedAfterFixed(1, 2, 3) === 3, "a default as the rest");
+  const onlyFixed = fixed as (a: number, ...xs: number[]) => number;
+  assert(onlyFixed(4, 5, 6) === 8, "arguments past the fixed parameters are dropped");
+  const allPacked = rest as (a: number, ...xs: number[]) => number;
+  assert(allPacked(1, 2, 3) === 3, "rest to a rest after a fixed parameter");
+  assert((onlyFixed as unknown as (a: number, b: number) => number)(4, 5) === 8, "and back to fixed");
 
   const arrow: unknown = (...xs: string[]): number => xs.length;
   assert((arrow as (s: string) => number)("a") === 1, "rest arrow");

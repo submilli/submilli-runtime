@@ -1,8 +1,6 @@
 // A spread whose source is a conditional or a union of object types copies the
 // fields the chosen object has. A field only some alternatives have is optional:
-// an absent one leaves an earlier value in place, as in JavaScript. TypeScript
-// keeps a spread union as a union, so it rejects reading `copied.y` below; here
-// the alternatives merge into one object type, where `y` is optional.
+// an absent one leaves an earlier value in place, as in JavaScript.
 function pick(b: boolean): boolean {
   return b;
 }
@@ -24,7 +22,7 @@ function main(): void {
     : { x: "s", y: true };
   const copied = { ...either };
   assert(copied.x === 1, "a field every member has is copied");
-  assert((copied.y ?? "absent") === "absent", "a field this member lacks is absent");
+  assert(("y" in copied ? copied.y : "absent") === "absent", "a field this member lacks is absent");
 
   // A field that is present with the value null overwrites; only absence keeps
   // the earlier value.
@@ -41,5 +39,5 @@ function main(): void {
   const wide = { a: 1, b: 5 };
   const narrow: { a: number } | { a: number; b: string } = wide as { a: number } | { a: number; b: string };
   const spreadWide = { ...narrow };
-  assert((spreadWide.b as unknown) === 5, "spread copies own runtime property even when its type differs from the union view");
+  assert((spreadWide as { b?: unknown }).b === 5, "spread copies own runtime property even when its type differs from the union view");
 }

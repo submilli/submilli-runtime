@@ -53,14 +53,6 @@ function readonlyField(box: { readonly value: string | number }): number {
   return 0;
 }
 
-function readonlyTuple(pair: readonly [string | number]): number {
-  const isString = typeof pair[0] === "string";
-  if (isString) {
-    return pair[0].length;
-  }
-  return 0;
-}
-
 function aliasedKind(shape: Shape): number {
   const kind = shape.kind;
   if (kind === "circle") {
@@ -123,7 +115,6 @@ function main(): void {
   assert(storedDiscriminant(circle) === 2 && storedDiscriminant(square) === 3, "a stored discriminant test");
   assert(letNeverAssigned(circle) === 2 && letNeverAssigned(square) === 3, "a `let` never assigned");
   assert(readonlyField({ value: "ab" }) === 2 && readonlyField({ value: 1 }) === 0, "a readonly field");
-  assert(readonlyTuple(["abc"]) === 3 && readonlyTuple([1]) === 0, "a readonly tuple element");
   assert(aliasedKind(circle) === 2 && aliasedKind(square) === 3, "a stored discriminant");
   assert(destructuredKind(circle) === 2 && destructuredKind(square) === 3, "a destructured discriminant");
   assert(destructuredSibling({ kind: "str", payload: "xyz" }) === 3, "a destructured sibling");

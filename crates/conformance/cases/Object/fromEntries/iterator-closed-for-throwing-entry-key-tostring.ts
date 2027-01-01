@@ -17,8 +17,8 @@ function main(): void {
           if (advanced) throw new Error("should only advance once");
           advanced = true;
           const pair: [string, number] = ["key", 0];
-          const erased: unknown[] = pair;
-          erased[0] = new Key();
+          const erased: readonly unknown[] = pair;
+          (erased as unknown[])[0] = new Key();
           return { done: false, value: pair };
         },
         close: (): void => {

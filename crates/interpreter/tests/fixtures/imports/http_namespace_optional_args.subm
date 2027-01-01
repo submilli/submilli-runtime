@@ -5,7 +5,8 @@ import http from "submilli:http";
 // are guarded so the fixture compiles, links, and runs to completion without
 // issuing a live network request.
 function main(): string {
-  if (false) {
+  const live: boolean = false;
+  if (live) {
     const a = http.get("https://example.test");
     const b = http.post("https://example.test", "body");
   }

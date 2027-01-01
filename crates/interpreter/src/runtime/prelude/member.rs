@@ -99,7 +99,7 @@ const HELPERS: [(&str, usize); 7] = [
     ("invoke", 2),
     ("property", 3),
     ("invoke_defaults", 3),
-    ("defaults_fit", 4),
+    ("defaults_fit", 3),
 ];
 
 pub(super) fn declare(defs: &mut PackageDeclaration) {
@@ -287,7 +287,6 @@ fn defaults_fit(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime:
     let argument_count = host::read_boxed_number(caller, abi_arg(params, 1)?, "arity")? as usize;
     let results = host::read_boxed_number(caller, abi_arg(params, 2)?, "return convention")?;
     let results = (results >= 0.0).then_some(results as usize);
-    let ends_in_rest = host::read_boxed_number(caller, abi_arg(params, 3)?, "rest")? != 0.0;
     let fits = value::is_callable(caller, abi_arg(params, 0)?)? && {
         // A cast adapts to its target by calling what an adapter ultimately
         // wraps, so that original decides: its parameters, and its result
@@ -297,12 +296,7 @@ fn defaults_fit(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime:
         let original = super::closure::read(caller, &original_ref, "function")?;
         let returns_fit = results
             .is_none_or(|expected_results| original.result_count(caller) == expected_results);
-        returns_fit
-            && if ends_in_rest {
-                original.ends_in_rest(caller, argument_count)?
-            } else {
-                original.accepts_arguments(caller, argument_count)?
-            }
+        returns_fit && original.accepts_arguments(caller, argument_count)?
     };
     box_result(caller, Val::I32(i32::from(fits)))
 }

@@ -68,8 +68,8 @@ function main(): void {
 
   // A literal whose type is a supertype of the later argument keeps the
   // binding, as tsc's common supertype does.
-  const point: Point = { x: 1, y: 2 };
-  assert(pick({ x: 0, y: null as number | null }, point).y === 2, "a wider literal");
+  const plain: Point = { x: 1, y: 2 };
+  assert(pick({ x: 0, y: null as number | null }, plain).y === 2, "a wider literal");
   const totals = [1, 2, 3].reduce(
     (acc, x) => ({ sum: acc.sum + x, last: x }),
     { sum: 0, last: null as number | null },
@@ -81,6 +81,7 @@ function main(): void {
   assert(pick({ d: animal }, holder).d.name === "d", "a declared type in a literal's field");
   assert(pick([animal], [dog])[0].name === "d", "a declared type in an array literal");
   // Several literals relate to a later argument as their union does.
+  const point: Point = { x: 1, y: 2 };
   assert(three({ x: 1 }, { x: 1, y: 2 }, point).x === 1, "two literals before a subtype");
   // A callback's result is checked against what its parameter read, and
   // doesn't take the binding over.

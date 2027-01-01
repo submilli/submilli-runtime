@@ -1,9 +1,8 @@
-// Type-checker + codegen + wasm-validation fixture for `Map<K,V>` / `Set<T>`.
-// Methods are wrapped in `if (false)` so unreachable prelude stubs are never
-// called; mismatched signatures still fail at wasmtime instantiation.
+// Type-checker + codegen + wasm-validation fixture for `Map<K,V>` / `Set<T>`:
+// mismatched signatures fail at wasmtime instantiation.
 
 function main(): void {
-  if (false) {
+  {
     const m = new Map<string, number>();
     m.set("a", 1);
     const v: number | undefined = m.get("a");
@@ -33,7 +32,7 @@ function main(): void {
     assert(entries.length === 0, "Map#entries returns tuple array");
     m.clear();
   }
-  if (false) {
+  {
     const s = new Set<string>();
     s.add("a");
     const present: boolean = s.has("a");

@@ -1,6 +1,5 @@
-// Inheriting an accessor without redeclaring it satisfies an interface;
-// redeclaring only the setter replaces the prototype descriptor and clears the
-// inherited getter.
+// Inheriting an accessor without redeclaring it satisfies an interface, and
+// redeclaring both halves replaces the inherited ones.
 interface Bag {
   note: string;
 }
@@ -17,8 +16,11 @@ class Parent {
 
 class InheritingChild extends Parent implements Bag {}
 
-class SetterOnlyChild extends Parent {
+class OverridingChild extends Parent {
   last: string = "";
+  get note(): string {
+    return `child ${this.last}`;
+  }
   set note(value: string) {
     this.last = value;
   }
@@ -28,12 +30,9 @@ function main(): void {
   const bag: Bag = new InheritingChild();
   assert(bag.note === "initial", "unmodified inherited getter satisfies interface");
 
-  const setterOnly = new SetterOnlyChild();
-  const asParent: Parent = setterOnly;
+  const overriding = new OverridingChild();
+  const asParent: Parent = overriding;
   asParent.note = "updated";
-  assert(setterOnly.last === "updated", "setter-only override handles writes");
-  assert(
-    (asParent.note as unknown) === undefined,
-    "setter-only override clears the inherited getter",
-  );
+  assert(overriding.last === "updated", "the override handles writes");
+  assert(asParent.note === "child updated", "the override handles reads");
 }

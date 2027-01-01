@@ -138,8 +138,8 @@ class GOptBase {
 
 class GRestOverOpt extends GOptBase {
   m<T>(...xs: (T | undefined)[]): number {
-    if (xs.length > 0 && xs[0] !== undefined) {
-      const first: T = xs[0];
+    const first = xs[0];
+    if (xs.length > 0 && first !== undefined) {
       const checked: T = verifyRuntimeT<T>(first, first);
       assert(checked === first, "generic T preserved in rest override");
     }
@@ -353,7 +353,7 @@ function main(): void {
   vs.act(4);
   assert(voidAcc === 12, "void-returning override with default");
 
-  const extracted = (b as unknown as { [k: string]: unknown })["m"] as (x: number) => number;
+  const extracted = (b as { m: (x: number) => number }).m;
   assert(extracted(5) === 15, "extracted method value preserves default");
 
   const bOverwrite = new B();
@@ -379,9 +379,4 @@ function main(): void {
   }
   assert(threwAdaptedCast, "adapted generic method enforces T descriptor");
 
-  const hybridAdapted = Object.assign(adapted as unknown as {}, {
-    label: "h",
-  }) as unknown as <T>(sample: T, candidate: unknown, extra?: number) => T;
-  (gaBase as { id: <T>(sample: T, candidate: unknown, extra?: number) => T }).id = hybridAdapted;
-  assert(gaBase.id<number>(0, 99) === 99, "hybrid-wrapped adapted generic method with omitted optional");
 }

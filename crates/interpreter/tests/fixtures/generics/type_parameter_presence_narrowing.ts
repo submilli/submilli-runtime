@@ -77,7 +77,7 @@ function definedOnly<T>(value: T, other: T): T[] {
     box.v = value;
     const both = [value, other];
     both.push(copy);
-    return both;
+    return [...both];
   }
   return [];
 }

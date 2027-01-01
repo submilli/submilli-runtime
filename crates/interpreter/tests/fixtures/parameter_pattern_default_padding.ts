@@ -25,7 +25,7 @@ function called([a, b = next()] = [1]): number {
   return a + b;
 }
 
-function skipped([a, , c = 5] = [1]): number {
+function skipped([a, , c = 5] = [1, 0]): number {
   return a + c;
 }
 

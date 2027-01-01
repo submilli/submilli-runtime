@@ -3,8 +3,8 @@ class Key {
 }
 function main(): void {
   const pair: [string, number] = ["key", 1];
-  const erased: unknown[] = pair;
-  erased[0] = new Key();
+  const source: object = [new Key()];
+  Object.assign(pair, source);
   let closed = false;
   const iterable: Iterable<[string, number]> = {
     iterator: (): Iterator<[string, number]> => ({

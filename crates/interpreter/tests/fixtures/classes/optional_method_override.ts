@@ -53,6 +53,7 @@ function main(): void {
 
   const mid = new Mid();
   const base: Base = mid;
-  base.f = (x: number): number => -x;
+  const field: { f?: (x: number) => number } = base;
+  field.f = (x: number): number => -x;
   assert(mid.f(5) === -5 && mid.run() === "-2");
 }

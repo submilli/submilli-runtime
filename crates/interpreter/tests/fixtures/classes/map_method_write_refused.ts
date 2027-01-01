@@ -2,7 +2,8 @@
 // property can't shadow, so a write naming one of its methods throws a
 // `TypeError` (JavaScript would shadow the method). Any other property is
 // written as JavaScript writes it.
-type GetView = { get: (key: string) => number | undefined; extra?: number };
+type GetView = { get: (key: string) => number | undefined };
+type ExtraView = { size: number; extra?: number };
 
 class Tally extends Map<string, number> {}
 
@@ -23,8 +24,10 @@ function main(): void {
   methods["get"] = (key: string) => 42;
   assert(refused(() => { Object.assign(map, methods); }), "a write through `Object.assign`");
   assert(map.get("a") === 1 && view.get("a") === 1, "the method is untouched");
-  view.extra = 5;
-  assert(view.extra === 5, "another property is written");
+  const held: unknown = map;
+  const extraView = held as ExtraView;
+  extraView.extra = 5;
+  assert(extraView.extra === 5, "another property is written");
 
   const tally: GetView = new Tally([["b", 2]]);
   assert(refused(() => { tally.get = (key: string) => 42; }), "a subclass instance too");

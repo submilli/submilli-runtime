@@ -4,7 +4,7 @@ interface OneSide<X> { next: OneSide<X[]> | null }
 interface Stable<X> { next: Stable<X> | null }
 interface FunctionLeft<X> { value: X; next: FunctionLeft<() => X> | null }
 interface FunctionRight<X> { value: X; next: FunctionRight<() => X> | null }
-interface Growing<X> { readonly value: X; next: Growing<X[]> | null }
+interface Growing<X> { value: X; next: Growing<X[]> | null }
 interface Mutable<X> { value: X; next: Mutable<X[]> | null }
 interface Nested<X> { readonly value: X; next: Nested<Nested<X>> | null }
 interface Other<X> { value: X; next: Other<Other<X>> | null }

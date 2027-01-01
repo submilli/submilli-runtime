@@ -2,7 +2,7 @@ type Num = number;
 interface AliasBase { [key: string]: Num; x: Num; }
 interface PlainBase { [key: string]: number; x: number; }
 interface Aliases extends AliasBase, PlainBase {}
-interface Wide { [key: string]: number | string; x: number | string; }
+interface Wide { readonly [key: string]: number | string; readonly x: number | string; }
 interface Narrow { [key: string]: number; x: number; }
 interface NarrowFirst extends Narrow, Wide { x: number; }
 interface OwnResolution extends Wide, Narrow { [key: string]: number; x: number; }
@@ -11,7 +11,7 @@ interface ImmutableIndexBase { readonly [key: string]: number; }
 interface MutableFirst extends Mutable, ImmutableIndexBase {}
 interface ReadonlyField { readonly x: number; }
 interface MutableField { x: number; }
-interface ResolvedReadonly extends ReadonlyField, MutableField { readonly x: number; }
+interface ResolvedMutable extends ReadonlyField, MutableField { x: number; }
 interface DataBaseA { [key: string]: unknown; data: ZDataA; }
 interface DataBaseB { [key: string]: unknown; data: ZDataB; }
 interface DataChild extends DataBaseA, DataBaseB {}
@@ -29,8 +29,8 @@ function main(): void {
   const mutable: MutableFirst = {};
   mutable["other"] = 6;
   assert(mutable["other"] === 6);
-  const readonly: ResolvedReadonly = { x: 7 };
-  assert(readonly.x === 7);
+  const resolvedField: ResolvedMutable = { x: 7 };
+  assert(resolvedField.x === 7);
   const nested: DataChild = { data: { value: 8 } };
   assert(nested.data.value === 8);
 }

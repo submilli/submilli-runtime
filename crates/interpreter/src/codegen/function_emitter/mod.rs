@@ -102,10 +102,14 @@ pub struct FunctionEmitter<'a> {
     /// Slots of the locals that hold a read which may have found no value.
     /// See `typechecker::infer::missing_reads`.
     pub(super) maybe_missing_slots: HashMap<u32, MaybeMissingSlot>,
-    /// While the value of a local with a present flag is emitted: that value's
-    /// node and the flag, which that read is asked to set (see
-    /// `emit_value_with_present_flag`).
+    /// While the value of a local with a present flag is emitted: the read that
+    /// gives it and the flag, which that read is asked to set (see
+    /// `emit_value_setting_flag`).
     pub(super) present_flag_request: Option<(ExprId, u32)>,
+    /// The parts that may give the value of a local with a present flag, each
+    /// with the flag it sets, until they are emitted (see
+    /// `emit_value_setting_flag`).
+    pub(super) present_flag_parts: HashMap<ExprId, u32>,
 }
 
 /// A local holding a read that may have found no value.
@@ -229,6 +233,7 @@ impl<'a> FunctionEmitter<'a> {
             binding_cells: HashMap::new(),
             maybe_missing_slots: HashMap::new(),
             present_flag_request: None,
+            present_flag_parts: HashMap::new(),
             uninitialized_cells: HashSet::new(),
             cast_diagnostic: None,
         };

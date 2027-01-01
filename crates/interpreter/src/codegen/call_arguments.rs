@@ -42,6 +42,17 @@ pub(crate) fn metadata(params: impl IntoIterator<Item = CallParam>) -> Option<St
     Some(serde_json::to_string(&params).expect("call defaults have JSON-compatible shapes"))
 }
 
+/// The metadata struct's field that is 1 when the last parameter is a rest
+/// parameter, so a cast finds the packed calling convention without the host.
+/// The fields before it are the wrapped environment, the metadata's text and
+/// the cache ID of its parsed form.
+pub(crate) const ENDS_IN_REST_FIELD: u32 = 3;
+
+/// The value of [`ENDS_IN_REST_FIELD`] for `params`.
+pub(crate) fn ends_in_rest(params: &[CallParam]) -> i32 {
+    i32::from(params.last().is_some_and(|param| param.rest))
+}
+
 /// The parameters `metadata` was built from.
 pub(crate) fn parse_metadata(metadata: &str) -> Result<Vec<CallParam>, CompilerFailure> {
     serde_json::from_str(metadata)
@@ -115,6 +126,9 @@ pub(crate) fn wrap(
     let ty = metadata_type(ctx)?;
     emit_inline_string_literal(emitter, ctx, metadata)?;
     emitter.instruction(Instruction::I64Const(0));
+    emitter.instruction(Instruction::I32Const(ends_in_rest(&parse_metadata(
+        metadata,
+    )?)));
     emitter.instruction(Instruction::StructNew(ty));
     Ok(())
 }

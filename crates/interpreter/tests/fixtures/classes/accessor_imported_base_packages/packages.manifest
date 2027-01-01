@@ -1,0 +1,6 @@
+# A module reads and writes the accessors of an imported class that it never
+# declares and never accesses on a concrete class type: through an optional
+# chain, and through a type parameter bounded by the class.
+# name         dir   deps         root
+@test/acc      lib   -
+main           app   @test/acc    root

@@ -1,0 +1,5 @@
+# A class with a private constructor is built by a subclass declared in its own
+# module; a consumer uses that.
+# name           dir       deps            root
+@test/shapes3    shapes    -
+main             app       @test/shapes3   root

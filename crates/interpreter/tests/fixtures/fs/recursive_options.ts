@@ -1,10 +1,12 @@
 import fs from "submilli:fs";
 class Options {
   reads: number = 0;
-  get recursive(): boolean { this.reads += 1; return true; }
+  get recursive(): boolean | undefined { this.reads += 1; return true; }
+  set recursive(value: boolean | undefined) {}
 }
 class Refuse {
-  get recursive(): boolean { throw new Error("getter refused"); }
+  get recursive(): boolean | undefined { throw new Error("getter refused"); }
+  set recursive(value: boolean | undefined) {}
 }
 function main(): void {
   const options = new Options();

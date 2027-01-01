@@ -20,7 +20,7 @@ function nullable(value: Nullable): void {
   assert(value.read?.() === 14, "optional call default");
 }
 class Mapper { read(x: number, unused: number = 10): number { return x + 10; } }
-function map(reader: { read: ((x: number) => number) | null }): number[] {
+function map(reader: { readonly read: ((x: number) => number) | null }): number[] {
   const fn = reader.read;
   if (fn === null) return [];
   return [1, 2].map(fn);

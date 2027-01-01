@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use wasm_encoder::{HeapType, RefType, ValType};
 
+use crate::codegen::closure_coercions::AdapterTarget;
 use crate::codegen::closures::ClosureSig;
 use crate::codegen::internal_failure;
 use crate::codegen::intrinsics::{IntrinsicTypeIndices, intrinsic_supertypes};
@@ -137,8 +138,9 @@ pub struct SymbolTable {
     struct_supertype: BTreeMap<u32, u32>,
     closure_func_type_idx: BTreeMap<ClosureSig, u32>,
     closure_struct_type_idx: BTreeMap<ClosureSig, u32>,
-    closure_coercions: BTreeMap<ClosureSig, u32>,
+    closure_coercions: BTreeMap<AdapterTarget, u32>,
     closure_coercion_vtable_type: Option<u32>,
+    rest_coercion_vtable_type: Option<u32>,
     env_type_idx: BTreeMap<ExprId, u32>,
     closure_func_idx: BTreeMap<ExprId, u32>,
     closure_vtable_global_idx: Option<u32>,
@@ -646,8 +648,9 @@ impl SymbolTable {
         self.closure_func_type_idx.get(&sig).copied()
     }
 
-    pub fn record_closure_coercion_vtable_type(&mut self, index: u32) {
-        self.closure_coercion_vtable_type = Some(index);
+    pub fn record_closure_coercion_vtable_types(&mut self, adapter: u32, rest_adapter: u32) {
+        self.closure_coercion_vtable_type = Some(adapter);
+        self.rest_coercion_vtable_type = Some(rest_adapter);
     }
 
     pub fn closure_coercion_vtable_type(
@@ -658,15 +661,23 @@ impl SymbolTable {
         })
     }
 
+    /// The vtable of an adapter that takes a packed rest array, a subtype of
+    /// [`Self::closure_coercion_vtable_type`].
+    pub fn rest_coercion_vtable_type(&self) -> Result<u32, crate::compiler_error::CompilerFailure> {
+        self.rest_coercion_vtable_type.ok_or_else(|| {
+            crate::codegen::internal_failure("rest coercion vtable is not registered")
+        })
+    }
+
     pub fn closure_signatures(&self) -> impl Iterator<Item = ClosureSig> + '_ {
         self.closure_struct_type_idx.keys().copied()
     }
 
-    pub fn record_closure_coercion(&mut self, target: ClosureSig, index: u32) {
+    pub fn record_closure_coercion(&mut self, target: AdapterTarget, index: u32) {
         self.closure_coercions.insert(target, index);
     }
 
-    pub fn closure_coercion(&self, target: ClosureSig) -> Option<u32> {
+    pub fn closure_coercion(&self, target: AdapterTarget) -> Option<u32> {
         self.closure_coercions.get(&target).copied()
     }
 

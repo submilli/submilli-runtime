@@ -1,0 +1,16 @@
+// Postfix method calls chained directly off `new Map()` without type arguments.
+
+function main(): void {
+  // Type arguments inferred from the call arguments through the builder chain:
+  // the constructor's K,V are unresolved at the receiver and resolve from
+  // `.set`'s arguments (and the assignment's expected type).
+  const inferred: Map<string, number> = new Map().set("y", 7);
+  assert(inferred.get("y") === 7, "inferred-type-arg chain stores the value");
+
+  // Longer inferred chain: every link is a postfix off the constructor result.
+  const n: Map<string, number> = new Map()
+    .set("a", 1)
+    .set("b", 2)
+    .set("c", 3);
+  assert(n.size === 3, "three chained sets after new");
+}

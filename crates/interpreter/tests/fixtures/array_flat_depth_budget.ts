@@ -5,7 +5,8 @@ function main(): void {
   }
   let limited = false;
   try {
-    nested.flat(200);
+    const depth: number = 200;
+    nested.flat(depth);
   } catch (e: RangeError) {
     limited = e.message.includes("levels of nesting");
   }

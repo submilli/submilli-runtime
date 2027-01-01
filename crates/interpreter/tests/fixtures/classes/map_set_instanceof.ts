@@ -26,7 +26,7 @@ function main(): void {
   assert(maps === 1 && sets === 1, "nothing else is a Map or a Set");
 
   const held: unknown = map;
-  if (held instanceof Map) {
+  if (isMap(held)) {
     assert(held.size === 1, "narrowing unknown reads the Map");
   } else {
     assert(false, "unknown holding a Map narrows to it");

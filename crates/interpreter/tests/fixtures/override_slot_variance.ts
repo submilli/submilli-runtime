@@ -2,12 +2,14 @@ class Base {
   n: number = 0;
   pick(): string | number { return "base"; }
   flag(): string | boolean { return "base"; }
+  get x(): number { return this.n; }
   set x(v: number) { this.n = v; }
   put(v: string): void { this.n = v.length; }
 }
 class Child extends Base {
   pick(): number { return 42; }
   flag(): boolean { return true; }
+  get x(): number { return this.n; }
   set x(v: number | null) { this.n = v === null ? -1 : v; }
   put(v: string | null): void { this.n = v === null ? -2 : v.length; }
 }

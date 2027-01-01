@@ -5,7 +5,7 @@ interface Named { name: string, tag: string }
 interface Greeter { greet(): string }
 interface Mixed { id: number, label(): string; }
 interface Trailing { a: number, }
-interface CallSig { (): number, tag: string }
+interface CallSig { (): number, tag(): string }
 interface Modifiers { readonly a: number, b?: string; c(): boolean }
 interface Gen { m<T>(x: T): T, tag: string }
 // The multi-line form, where ASI supplies the separators, is unaffected.

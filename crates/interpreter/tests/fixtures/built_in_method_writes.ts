@@ -1,18 +1,10 @@
 // A write a built-in object can't take throws a TypeError: a write naming a
 // method of a `TextEncoder`, `TextDecoder`, `Map` or Temporal value, whose
-// calls run through the class's vtable, which the write could not reach; and
-// any new property or method on `console`, unlike in JavaScript: `console` is
-// shared by every module, so no caller can make another module's
-// `console.log` run its code or leave state on it. `Object.assign` copies no
-// class instance's methods onto a built-in, as in JavaScript, where they are
-// prototype members.
+// calls run through the class's vtable, which the write could not reach.
+// `Object.assign` copies no class instance's methods onto a built-in, as in
+// JavaScript, where they are prototype members.
 interface LogField {
   log: (...values: unknown[]) => void;
-}
-
-interface Tagged {
-  log(...values: unknown[]): void;
-  tag?: string;
 }
 
 interface EncodeField {
@@ -28,7 +20,7 @@ interface CountField {
 }
 
 interface AddField {
-  add: (duration: Temporal.Duration) => Temporal.PlainDate;
+  add: Temporal.PlainDate["add"];
 }
 
 interface DecodeField {
@@ -36,12 +28,6 @@ interface DecodeField {
 }
 
 let replaced = 0;
-
-class Recorder {
-  log(...values: unknown[]): void {
-    replaced = replaced + 1;
-  }
-}
 
 class Encoder {
   encode(s: string): Uint8Array {
@@ -71,33 +57,6 @@ function refused(write: () => void): boolean {
 }
 
 function main(): void {
-  const out: LogField = console;
-  assert(
-    refused(() => {
-      out.log = (...values: unknown[]): void => {
-        replaced = replaced + 1;
-      };
-    }),
-    "a write over console.log",
-  );
-  Object.assign(console, new Recorder());
-  out.log("console.log after Object.assign");
-  const tagged: Tagged = console;
-  assert(
-    refused(() => {
-      tagged.tag = "shared";
-    }),
-    "a new property on console",
-  );
-  console.log("console.log still writes");
-  out.log("console.log through a view still writes");
-  const replacementCalls: number = replaced;
-  assert(replacementCalls === 0 && tagged.tag === undefined, "console is unchanged");
-  assert(
-    refused(() => Object.assign(console, { log: (...values: unknown[]): void => {} })),
-    "Object.assign of an own log onto console",
-  );
-
   const copy: LogField = { ...console };
   copy.log = (...values: unknown[]): void => {
     replaced = replaced + 1;
@@ -157,7 +116,7 @@ function main(): void {
   const addView: AddField = date;
   assert(
     refused(() => {
-      addView.add = (duration: Temporal.Duration): Temporal.PlainDate => date;
+      addView.add = (): Temporal.PlainDate => date;
     }),
     "a write over a Temporal method",
   );

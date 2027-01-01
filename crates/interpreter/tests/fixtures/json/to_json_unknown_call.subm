@@ -1,0 +1,7 @@
+function main(): void {
+  const o = { toJson: (): string => "\"custom\"" };
+  const u: unknown = o;
+  assert(u.toJson() === "\"custom\"", "unknown toJson call hits override");
+  const instant: unknown = Temporal.Instant.from("2024-03-09T15:30:45.123Z");
+  assert(instant.toJson() === "\"2024-03-09T15:30:45.123Z\"", "and a Temporal value's own");
+}

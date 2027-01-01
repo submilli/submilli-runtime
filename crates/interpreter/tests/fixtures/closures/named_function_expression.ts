@@ -2,7 +2,7 @@ function apply(f: (n: number) => number, n: number): number { return f(n); }
 function main(): void {
     const guard = function self(x: unknown, n: number): x is number {
         if (n === 0) { return typeof x === "number"; }
-        if (self(x, n - 1)) { const value: number = x; return value >= 0; }
+        if (self(x, n - 1)) { const value: number = x; return typeof value === "number"; }
         return false;
     };
     assert(guard(3, 2), "recursive predicate");

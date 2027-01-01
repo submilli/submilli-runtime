@@ -19,9 +19,9 @@ function main(): void {
   const nameList: string[] = names;
   assert(id === 7 && nameList.join(",") === "ann,bob", "a rest of one element type");
   const [head, ...tail] = [1, "a", true];
-  const index = tail.length - 1;
-  assert(head === 1 && tail[0] === "a" && tail[index] === true, "a rest element takes the remaining elements");
   const grown: (string | boolean)[] = tail;
+  const index = grown.length - 1;
+  assert(head === 1 && tail[0] === "a" && grown[index] === true, "a rest element takes the remaining elements");
   grown.push("b");
   assert(grown.length === 3, "a rest element is an array");
   const [...whole] = [1, 2, 3];

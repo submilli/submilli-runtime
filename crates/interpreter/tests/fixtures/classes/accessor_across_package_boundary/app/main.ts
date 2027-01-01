@@ -29,12 +29,12 @@ class Plain implements Sized { area: number = 1; }
 
 class BagAcc implements Bag {
   tag: string = "t";
-  private n: string = "hidden";
-  get note(): string { return this.n; }
-  set note(v: string) { this.n = v; }
+  private n: string | undefined = "hidden";
+  get note(): string | undefined { return this.n; }
+  set note(v: string | undefined) { this.n = v; }
 }
 
-class BagPlain implements Bag { tag: string = "t"; }
+class BagPlain { tag: string = "t"; }
 
 // A required member backed by a getter with no setter must still reach the
 // accessor branch: the absent-property fallback widens `undefined`, which a
@@ -53,7 +53,7 @@ class NickAcc implements MaybeName {
   }
 }
 
-class NickNone implements MaybeName {}
+class NickNone {}
 
 class NickField implements MaybeName {
   readonly nick?: string = "field-nick";
@@ -73,7 +73,7 @@ function main(): void {
   assert(readNote(b) === "w2", "optional accessor write across the boundary");
 
   // An absent optional member reads undefined until a write creates it.
-  const bp = new BagPlain();
+  const bp = new BagPlain() as unknown as Bag;
   assert(readNote(bp) === undefined, "absent optional member reads undefined");
   writeNote(bp, "gone");
   assert(readNote(bp) === "gone", "write creates an optional member across packages");
@@ -104,7 +104,7 @@ function main(): void {
   assert(chainArea(null) === undefined, "short-circuit across the boundary");
 
   assert(readNick(new NickAcc()) === "acc-nick", "a read-only optional member backed by a getter");
-  assert(readNick(new NickNone()) === undefined, "a genuinely absent optional member reads undefined");
+  assert(readNick(new NickNone() as unknown as MaybeName) === undefined, "a genuinely absent optional member reads undefined");
   assert(readNick(new NickField()) === "field-nick", "an optional data field");
   assert(chainNick(new NickAcc()) === "acc-nick", "the same through an optional chain");
   assert(chainNick(null) === undefined, "short-circuit on the optional member");

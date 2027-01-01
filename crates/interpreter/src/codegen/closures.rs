@@ -640,6 +640,10 @@ pub fn emit_env_types(
             element_type: StorageType::Val(ValType::I64),
             mutable: true,
         },
+        FieldType {
+            element_type: StorageType::Val(ValType::I32),
+            mutable: false,
+        },
     ]);
     symbols.call_metadata_type = Some(*next_type_idx);
     *next_type_idx += 1;

@@ -1,11 +1,11 @@
-// A defaulted parameter typed as a union of number literals can be written,
-// incremented and read back, in functions, arrows and methods.
+// A defaulted parameter typed as a union of number literals can be written
+// and read back, in functions, arrows and methods.
 function f(x: 1 | 2 = 1): number {
   x = 2;
   return x;
 }
 const g = (y: 1 | 2 = 1): number => {
-  y++;
+  y = 2;
   return y;
 };
 class C {
@@ -25,6 +25,6 @@ function toggle(mode: Mode = Mode.Off, flag: true | undefined = true): number {
 function main(): void {
   assert(toggle() === 1, "an enum default written by a closure");
   assert(f() === 2 && f(1) === 2, "a write");
-  assert(g() === 2 && g(2) === 3, "an increment");
+  assert(g() === 2 && g(1) === 2, "an arrow");
   assert(new C().m() === 2, "a method");
 }

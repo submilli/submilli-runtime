@@ -6,7 +6,7 @@ function main(): void {
   let caught = false;
   try { const value = record[key]; } catch (e: Error) { caught = true; }
   assert(caught);
-  const writable: Record<string, unknown> = record;
+  const writable = record as Record<string, unknown>;
   writable["x"] = "changed";
   caught = false;
   try { const value = record.x; } catch (e: Error) { caught = true; }

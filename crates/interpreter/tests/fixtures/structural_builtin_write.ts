@@ -22,7 +22,7 @@ function main(): void {
   const cursor: HasLastIndex = re;
   cursor.lastIndex = 3;
   assert(re.lastIndex === 3);
-  const sizes: HasSize = new Map<string, number>();
+  const sizes = new Map<string, number>() as HasSize;
   let caught = false;
   try {
     sizes.size = 3;

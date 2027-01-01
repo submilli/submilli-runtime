@@ -1,8 +1,8 @@
-// A spread and `Object.assign` copy an interface's generic method, which a
+// A spread and `Object.assign` copy an object's generic method, which a
 // call through the copy then takes type arguments for (SUB-2137).
-interface Identity {
+type Identity = {
   id<T>(value: T): T;
-}
+};
 
 function copy(source: Identity): number {
   return { ...source }.id<number>(1);

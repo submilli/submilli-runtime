@@ -58,10 +58,12 @@ function main(): void {
     }
   }
 
-  const spelled: Spelled = new Map<string, number>([["a", 1]]);
+  const heldSpelled: unknown = new Map<string, number>([["a", 1]]);
+  const spelled = heldSpelled as Spelled;
   assert(spelled["[[MapData]]"] === undefined, "a typed read finds no internal slot");
 
-  const extended: Extra = new Map<string, number>([["a", 1]]);
+  const heldExtended: unknown = new Map<string, number>([["a", 1]]);
+  const extended = heldExtended as Extra;
   extended.extra = 5;
   assert(extended.extra === 5 && extended.size === 1, "a property written onto a Map is kept");
   spelled["[[MapData]]"] = 7;
