@@ -5,7 +5,7 @@ function main(): void {
   let calls = 0;
   const present: Logger = { log(msg: string): void { calls = calls + 1; } };
   const absent: Logger | null = null as Logger | null;
-  const annotated: void | null = absent?.log("skipped");
+  const annotated: void = absent?.log("skipped");
   const inferred = absent?.log("skipped");
   assert(annotated === undefined);
   assert(inferred === undefined);

@@ -1,45 +1,44 @@
 interface Numeric {
   (value: string): number;
-  MAX_SAFE_INTEGER: number;
   isInteger(value: unknown): boolean;
-  absent?: string;
+}
+interface NumericLimits {
+  readonly MAX_SAFE_INTEGER: number;
 }
 interface Textual {
   (value: number): string;
   fromCharCode(...codes: number[]): string;
 }
 interface NumericFields {
-  (value: string): number;
   isInteger: (value: unknown) => boolean;
   parseInt: (text: string, radix?: number) => number;
 }
 interface TextualFields {
-  (value: number): string;
   fromCharCode: (...codes: number[]) => string;
   fromCodePoint: (...points: number[]) => string;
 }
-interface FunctionMeta { (value: string): number; length?: number; }
 let order = "";
 function numbers(): Numeric {
   order += "receiver;";
+  return Number;
+}
+function limits(): NumericLimits {
+  order += "limits;";
   return Number;
 }
 function argument(): number {
   order += "argument;";
   return 3;
 }
-function inspect(number: Numeric): number {
+function inspect(number: Numeric, numberLimits: NumericLimits): number {
   assert(number.isInteger(3));
-  return number.MAX_SAFE_INTEGER;
+  return numberLimits.MAX_SAFE_INTEGER;
 }
 function main(): void {
-  // The structural view preserves the function's existing public length.
-  // Native-constructor length metadata itself is tracked separately in SUB-1829.
-  const numberMeta: FunctionMeta = Number;
-  assert(typeof numberMeta.length === "number");
   const number: Numeric = Number;
   assert(number("3") === 3);
-  assert(number.MAX_SAFE_INTEGER === 9007199254740991);
+  const numberLimits: NumericLimits = Number;
+  assert(numberLimits.MAX_SAFE_INTEGER === 9007199254740991);
   assert(number.isInteger(3));
   assert(!number.isInteger(3.5));
   const numberFields: NumericFields = Number;
@@ -49,10 +48,9 @@ function main(): void {
   assert(numberFields.parseInt.length === 2);
   assert(numberFields.parseInt("10") === 10);
   assert(!integer("3"));
-  assert(number.absent === undefined);
-  assert(inspect(Number) === 9007199254740991);
-  assert(numbers().MAX_SAFE_INTEGER === 9007199254740991);
-  assert(order === "receiver;");
+  assert(inspect(Number, Number) === 9007199254740991);
+  assert(limits().MAX_SAFE_INTEGER === 9007199254740991);
+  assert(order === "limits;");
   order = "";
   assert(numbers().isInteger(argument()));
   assert(order === "receiver;argument;");

@@ -270,6 +270,8 @@ struct ClosureSlot {
     /// instance's is parsed, so the instances share one parse
     /// (`prelude::arguments::metadata`).
     parameters_id: std::sync::atomic::AtomicI64,
+    /// The metadata's `call_arguments::ENDS_IN_REST_FIELD`.
+    ends_in_rest: i32,
 }
 
 impl ClosureSlot {
@@ -322,7 +324,12 @@ impl ClosureSlot {
         let metadata = crate::runtime::prelude::arguments::metadata_type(ctx)?;
         let text = parameters.get(&mut *ctx);
         let pre = StructRefPre::new(&mut *ctx, (*metadata).clone());
-        StructRef::new(&mut *ctx, &pre, &[this, text, Val::I64(id)]).map(Some)
+        StructRef::new(
+            &mut *ctx,
+            &pre,
+            &[this, text, Val::I64(id), Val::I32(self.ends_in_rest)],
+        )
+        .map(Some)
     }
 }
 
@@ -875,6 +882,12 @@ fn closure_slot(
         .parameters
         .map(|text| install_string_value(store, intr, string_vtable, text))
         .transpose()?;
+    let ends_in_rest = match slot.decl.parameters {
+        Some(text) => crate::codegen::call_arguments::ends_in_rest(
+            &crate::codegen::call_arguments::parse_metadata(text).map_err(fatal_host_error)?,
+        ),
+        None => 0,
+    };
     let body = slot.func;
     let generic = slot.decl.generic;
     let wrapped = parameters.is_some();
@@ -910,6 +923,7 @@ fn closure_slot(
         adapter,
         parameters,
         parameters_id: std::sync::atomic::AtomicI64::new(0),
+        ends_in_rest,
     })
 }
 

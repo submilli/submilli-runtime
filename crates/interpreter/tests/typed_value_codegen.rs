@@ -12722,68 +12722,49 @@ fn overloaded_package_function_value_and_calls() {
     );
     assert_eq!(local_gen_out, "tag:k");
 
-    // Directly narrowing a non-rest or mismatched-arity rest function to a
-    // `has_rest: true` `FunctionRef` must fail codegen rather than silently
-    // corrupting packed rest arguments.
-    let bad_narrow_script = r#"
-        function badMarker(): (a: string, ...r: string[]) => string {
-            return (_a: string, ..._r: string[]) => "";
+    // A function referenced directly at a function type with a rest parameter,
+    // which declares none or another number of parameters before it, takes the
+    // packed arguments one by one (SUB-1828).
+    let rest_script = r#"
+        function parseMarker(): (a: string, ...r: number[]) => number {
+            return (_a: string, ..._r: number[]) => 0;
+        }
+        function sumMarker(): (a: number, ...r: number[]) => number {
+            return (_a: number, ..._r: number[]) => 0;
         }
         function main(): string {
-            const f = badMarker();
-            return f("a", "b");
+            const parse = parseMarker();
+            const sum = sumMarker();
+            return `${parse("12")} ${parse("11", 2, 3)} ${sum(1)} ${sum(1, 2, 3)}`;
         }
     "#;
-    let err_non_rest = codegen_overloads_error(bad_narrow_script, &package.declaration, {
-        let target = fn_ty(
-            no_gen(),
-            vec![Type::String, Type::Array(Box::new(Type::String))],
-            0,
-            Type::String,
-            true,
-        );
+    let rest_out = run_overloads_consumer(
+        rest_script,
+        Some(&package),
+        false,
+        |_| {},
         move |ast| {
             for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
-                if let TypedExprKind::Call { mangled, .. } = &ast.try_expr(id).unwrap().kind
-                    && mangled.as_str() == "main#badMarker"
-                {
-                    rewrite_function_ref(ast, id, pkg_sym("parse"), "parse", target.clone());
-                }
+                let (name, first) = match &ast.try_expr(id).unwrap().kind {
+                    TypedExprKind::Call { mangled, .. } => match mangled.as_str() {
+                        "main#parseMarker" => ("parse", Type::String),
+                        "main#sumMarker" => ("sum", Type::Number),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let target = fn_ty(
+                    no_gen(),
+                    vec![first, Type::Array(Box::new(Type::Number))],
+                    0,
+                    Type::Number,
+                    true,
+                );
+                rewrite_function_ref(ast, id, pkg_sym(name), name, target);
             }
-        }
-    });
-    assert!(
-        matches!(
-            err_non_rest,
-            submilli_engine::CompilerFailure::Internal { .. }
-        ),
-        "expected internal error for non-rest -> rest narrow, got {err_non_rest:?}"
+        },
     );
-    let err_mismatched_rest = codegen_overloads_error(bad_narrow_script, &package.declaration, {
-        let target = fn_ty(
-            no_gen(),
-            vec![Type::Number, Type::Array(Box::new(Type::Number))],
-            0,
-            Type::Number,
-            true,
-        );
-        move |ast| {
-            for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
-                if let TypedExprKind::Call { mangled, .. } = &ast.try_expr(id).unwrap().kind
-                    && mangled.as_str() == "main#badMarker"
-                {
-                    rewrite_function_ref(ast, id, pkg_sym("sum"), "sum", target.clone());
-                }
-            }
-        }
-    });
-    assert!(
-        matches!(
-            err_mismatched_rest,
-            submilli_engine::CompilerFailure::Internal { .. }
-        ),
-        "expected internal error for mismatched rest arity narrow, got {err_mismatched_rest:?}"
-    );
+    assert_eq!(rest_out, "12 3 1 6");
 
     // An oversized `RuntimeFunction.generic_count` from external metadata must
     // return a typed limit error without allocating.
@@ -18155,6 +18136,316 @@ fn a_written_missing_value_leaves_its_local_missing() {
         run(source, move |ast| write_undefined(ast, false)),
         "undefined|undefined|missing"
     );
+}
+
+/// SUB-2873: a front end may list an operator's value in
+/// `widened_missing_reads` when one of its parts is a read that may find no
+/// value. The part that gives the value then decides whether the local is
+/// missing: a read that finds an `undefined` leaves it present.
+#[test]
+fn a_part_that_gives_a_held_value_decides_whether_it_is_missing() {
+    // The engine's front end holds only a plain read maybe missing, so each
+    // `held…` local is made one that holds its operator's value.
+    let source = r#"
+        function branch<T>(vs: T[], i: number): T {
+            const held = i < 1 ? vs[0] : i < 2 ? vs[1] : vs[2];
+            return held;
+        }
+        function coalesced<T>(vs: T[], s: string | null): T | string {
+            const held = s ?? vs[0];
+            return held;
+        }
+        function either<T>(vs: T[], s: string): T | string {
+            const held = s || vs[0];
+            return held;
+        }
+        function both<T>(vs: T[], on: boolean): T | boolean {
+            const held = on && vs[0];
+            return held;
+        }
+        function leftOfAnd<T>(vs: T[]): T | string {
+            const held = vs[0] && "right";
+            return held;
+        }
+        function nested<T>(vs: T[], on: boolean): T | string | boolean {
+            const held = on && ((on ? null : "text") ?? vs[0]);
+            return held;
+        }
+        function comma<T>(vs: T[]): T {
+            const held_comma = vs[0];
+            return held_comma;
+        }
+        function sequence<T>(vs: T[]): T {
+            const held_sequence = vs[0];
+            return held_sequence;
+        }
+        function cast<T>(vs: T[]): T {
+            const held_cast = vs[0];
+            return held_cast;
+        }
+        function outcome(read: () => unknown): string {
+            try {
+                return String(read());
+            } catch (e) {
+                return e.name === "MissingValueError" ? "missing" : e.name;
+            }
+        }
+        type N = number | undefined;
+        function main(): string {
+            const found: N[] = [undefined, 2];
+            const none: N[] = [];
+            return [
+                [0, 1, 2].map((i) => outcome(() => branch<N>(found, i))).join(),
+                [found, none].map((vs) => outcome(() => coalesced<N>(vs, null))).join(),
+                outcome(() => coalesced<N>(none, "left")),
+                [found, none].map((vs) => outcome(() => either<N>(vs, ""))).join(),
+                outcome(() => either<N>(none, "left")),
+                [found, none].map((vs) => outcome(() => both<N>(vs, true))).join(),
+                outcome(() => both<N>(none, false)),
+                [found, none, [1]].map((vs) => outcome(() => leftOfAnd<N>(vs))).join(),
+                [found, none].map((vs) => outcome(() => nested<N>(vs, true))).join(),
+                [found, none].map((vs) => outcome(() => comma<N>(vs))).join(),
+                [found, none].map((vs) => outcome(() => sequence<N>(vs))).join(),
+                [found, none].map((vs) => outcome(() => cast<N>(vs))).join(),
+            ].join("|");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| assert_eq!(hold_operator_values(ast), 9)),
+        [
+            "undefined,2,missing",
+            "undefined,missing",
+            "left",
+            "undefined,missing",
+            "left",
+            "undefined,missing",
+            "false",
+            "undefined,missing,right",
+            "undefined,missing",
+            "undefined,missing",
+            "undefined,missing",
+            "undefined,missing",
+        ]
+        .join("|")
+    );
+}
+
+/// Makes each `const` named `held…` a local that holds a maybe-missing value,
+/// and lists its value with the parts that may be missing. The rest of its name
+/// is the node that [`wrap_held_value`] wraps the value in, for the kinds no
+/// source form of this front end gives. Returns how many it changed.
+fn hold_operator_values(ast: &mut TypedAst) -> usize {
+    let mut held = Vec::new();
+    for stmt in ast.stmt_ids().unwrap() {
+        if let TypedStmtKind::Const {
+            name, ty, value, ..
+        } = &mut ast.try_stmt_mut(stmt).unwrap().kind
+            && name.name.starts_with("held")
+        {
+            if !ty.holds_undefined() {
+                *ty = Type::union(vec![ty.clone(), Type::Undefined]);
+            }
+            held.push((name.clone(), *value));
+        }
+    }
+    for (name, value) in &held {
+        ast.maybe_missing_locals.insert(
+            name.span,
+            submilli_front_end::typed_ast::MaybeMissingLocal {
+                message: format!("`{}` is missing", name.name),
+                has_present_flag: true,
+            },
+        );
+        ast.widened_bindings.insert(name.span);
+        list_missing_parts(ast, *value);
+        wrap_held_value(ast, &name.name, *value);
+    }
+    held.len()
+}
+
+/// Lists `id`, and the parts its value comes from, when it may be missing.
+fn list_missing_parts(ast: &mut TypedAst, id: submilli_engine::ExprId) {
+    let parts = match ast.try_expr(id).unwrap().kind.clone() {
+        TypedExprKind::IndexAccess { .. } => vec![],
+        TypedExprKind::Ternary { then_, else_, .. } => vec![then_, else_],
+        TypedExprKind::NullishCoalesce { rhs, .. }
+        | TypedExprKind::Binary {
+            op: BinOp::Or, rhs, ..
+        } => vec![rhs],
+        TypedExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => vec![lhs, rhs],
+        _ => return,
+    };
+    for part in parts {
+        list_missing_parts(ast, part);
+    }
+    let expr = ast.try_expr_mut(id).unwrap();
+    let written = expr.ty.clone();
+    if !written.holds_undefined() {
+        expr.ty = Type::union(vec![written.clone(), Type::Undefined]);
+    }
+    ast.widened_missing_reads.entry(id).or_insert(written);
+}
+
+/// Puts the listed read `id` inside the wrapper that `name` asks for.
+fn wrap_held_value(ast: &mut TypedAst, name: &str, id: submilli_engine::ExprId) {
+    if name == "held" {
+        return;
+    }
+    let read = ast.try_expr(id).unwrap().clone();
+    let (ty, span) = (read.ty.clone(), read.span);
+    let inner = ast.try_push_expr(read).unwrap();
+    let written = ast.widened_missing_reads[&id].clone();
+    ast.widened_missing_reads.insert(inner, written);
+    let kind = match name {
+        "held_comma" => TypedExprKind::EffectThen {
+            effect: ast
+                .try_push_expr(TypedExpr {
+                    kind: TypedExprKind::Number(0.0),
+                    ty: Type::Number,
+                    span,
+                })
+                .unwrap(),
+            result: inner,
+        },
+        "held_sequence" => TypedExprKind::Sequence {
+            stmts: vec![],
+            result: inner,
+        },
+        "held_cast" => TypedExprKind::Cast {
+            value: inner,
+            target_ty: ty,
+            check: None,
+        },
+        _ => panic!("no wrapper for `{name}`"),
+    };
+    ast.try_expr_mut(id).unwrap().kind = kind;
+}
+
+/// SUB-1828: a front end that follows TypeScript places a function of fixed
+/// parameters, or one of another number of them before its rest parameter, at a
+/// function type with a rest parameter. A call through that type passes each
+/// packed argument on by itself.
+#[test]
+fn a_function_at_a_rest_type_takes_the_packed_arguments_one_by_one() {
+    // The engine's front end refuses these, so each is written as a cast
+    // through `unknown` that is then taken out.
+    let source = r#"
+        type Rest = (m: string, ...args: unknown[]) => string;
+        type AllRest = (...args: string[]) => string;
+        type Notify = (m: string, ...args: unknown[]) => void;
+        type Generic = <T>(m: T, ...args: T[]) => T;
+        interface Holder { run: Rest; }
+        function show(...xs: unknown[]): string {
+            return xs.map((x) => String(x)).join(",");
+        }
+        const none = (): string => "none";
+        const same = (m: string, a: unknown): string => show(m, a);
+        const more = (m: string, a: unknown, b: unknown): string => show(m, a, b);
+        const filled = (m: string, a: unknown = "d"): string => show(m, a);
+        const rest = (m: string, a: unknown, ...xs: unknown[]): string => `${show(m, a)}[${show(...xs)}]`;
+        const all = (...xs: unknown[]): string => `[${show(...xs)}]`;
+        const two = (a: string, b: string): string => show(a, b);
+        function declared(m: string, a: unknown): string { return show("declared", m, a); }
+        function call(f: Rest): string {
+            return [f("m"), f("m", 1), f("m", 1, 2, 3)].join(" ");
+        }
+        function spread(f: Rest, xs: unknown[]): string { return f("m", ...xs); }
+        class Runner {
+            held: Rest;
+            constructor(f: Rest) { this.held = f; }
+            run(): string { return this.held("m", 1, 2); }
+            give(): Rest { return this.held; }
+        }
+        function pick<T>(m: T, a: T): T { return a; }
+        function main(): string {
+            const seen: string[] = [];
+            const note = (m: string, a: unknown): void => { seen.push(show(m, a)); };
+            const notify: Notify = note as unknown as Notify;
+            notify("n", 1, 2);
+            const held: Rest = same as unknown as Rest;
+            const joined: AllRest = two as unknown as AllRest;
+            const list: Rest[] = [more as unknown as Rest, none as unknown as Rest];
+            const holder: Holder = { run: rest as unknown as Rest };
+            const erased: unknown = held;
+            const fixedAgain = erased as (m: string, a: unknown) => string;
+            const restAgain = erased as Rest;
+            const generic: Generic = pick as unknown as Generic;
+            return [
+                call(none as unknown as Rest),
+                call(same as unknown as Rest),
+                call(more as unknown as Rest),
+                call(filled as unknown as Rest),
+                call(rest as unknown as Rest),
+                call(all as unknown as Rest),
+                call(declared as unknown as Rest),
+                joined("a", "b", "c"),
+                spread(more as unknown as Rest, [1, 2, 3]),
+                seen.join(),
+                held("m", 1, 2),
+                list.map((f) => f("m", 1, 2)).join(" "),
+                holder.run("m", 1, 2, 3),
+                new Runner(same as unknown as Rest).run(),
+                new Runner(same as unknown as Rest).give()("m", 4, 5),
+                fixedAgain("m", 1),
+                restAgain("m", 1, 2),
+                generic<string>("x", "y", "z"),
+                `${held.length} ${held === (same as unknown as Rest)}`,
+            ].join("|");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| assert_eq!(
+            drop_casts_through_unknown(ast),
+            18
+        )),
+        [
+            "none none none",
+            "m,undefined m,1 m,1",
+            "m,undefined,undefined m,1,undefined m,1,2",
+            "m,d m,1 m,1",
+            "m,undefined[] m,1[] m,1[2,3]",
+            "[m] [m,1] [m,1,2,3]",
+            "declared,m,undefined declared,m,1 declared,m,1",
+            "a,b",
+            "m,1,2",
+            "n,1",
+            "m,1",
+            "m,1,2 none",
+            "m,1[2,3]",
+            "m,1",
+            "m,4",
+            "m,1",
+            "m,1",
+            "y",
+            "2 true",
+        ]
+        .join("|")
+    );
+}
+
+/// Replaces each `value as unknown as T` with `value`, which then flows into a
+/// `T` unchecked. Returns how many it replaced.
+fn drop_casts_through_unknown(ast: &mut TypedAst) -> usize {
+    let mut dropped = Vec::new();
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::Cast { value, .. } = ast.try_expr(id).unwrap().kind
+            && let TypedExprKind::Cast {
+                value: inner,
+                target_ty: Type::Unknown,
+                ..
+            } = ast.try_expr(value).unwrap().kind
+        {
+            dropped.push((id, inner));
+        }
+    }
+    for &(id, inner) in &dropped {
+        *ast.try_expr_mut(id).unwrap() = ast.try_expr(inner).unwrap().clone();
+    }
+    dropped.len()
 }
 
 /// Give each `const` named `held…` the name of a front end's temporary, and

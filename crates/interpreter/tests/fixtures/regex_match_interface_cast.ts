@@ -46,7 +46,9 @@ interface KeyOfBox<T> {
 }
 
 function isHit(value: unknown): value is Hit {
-    return typeof value === "object" && value !== null;
+    return typeof value === "object" && value !== null
+        && "index" in value && typeof value.index === "number"
+        && "input" in value && typeof value.input === "string";
 }
 
 function describeTagged(value: SubTagged | { label: string }): string {
@@ -110,7 +112,7 @@ function main(): void {
 
     // Mutated match arrays fail the carrier invariant check.
     const badElem = /b/.exec("abc")!;
-    const wide: unknown[] = badElem;
+    const wide = badElem as unknown[];
     wide[0] = 123;
     assert(failsHit(badElem), "mutated element fails Hit cast");
 
@@ -119,7 +121,7 @@ function main(): void {
     assert(failsHit(truncated), "truncated match fails Hit cast");
 
     const badGroups = /(?<letter>b)/.exec("abc")!;
-    const groups: Record<string, unknown> = badGroups.groups!;
+    const groups = badGroups.groups! as Record<string, unknown>;
     groups["letter"] = 123;
     assert(failsHit(badGroups), "mutated named groups fail Hit cast");
     assert(failsMatchLike(badGroups), "mutated named groups fail MatchLike cast");

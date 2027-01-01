@@ -184,7 +184,8 @@ function main(): void {
   assert(seen === 3 && evaluations === 1, "the object is evaluated once");
 
   keys = [];
-  for (const k in "ab") keys.push(k);
+  const text: {} = "ab";
+  for (const k in text) keys.push(k);
   assert(keys.join(",") === "0,1", "a string lists its indices, as JavaScript does");
 
   assert(countGeneric({ a: 1, b: 2 }) === 2, "a type-parameter object");

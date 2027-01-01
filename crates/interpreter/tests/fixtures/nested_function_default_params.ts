@@ -185,16 +185,6 @@ function main(): void {
     }
     assert(forwardStep === "outer" && outerParam === "outer-param", "outer bindings preserved");
 
-    // Named function expression whose unannotated default reads `this`.
-    const counter = {
-        base: 4,
-        sum: function self(this: { base: number }, n = this.base): number {
-            return (n * (n + 1)) / 2;
-        },
-    };
-    assert(counter.sum() === 10, "named function expression default reads object `this`");
-    assert(counter.sum(3) === 6, "named function expression with explicit arg");
-
     // Object-rest local binding (shadowing an outer binding of a different type).
     const restObj = "outer";
     {
@@ -268,7 +258,8 @@ function main(): void {
     function useForwardGuard(u: unknown, fn = isNumGuard): number {
         return fn(u) ? u + 1 : 0;
     }
-    function isNumGuard(v: unknown = 1): v is number {
+    function isNumGuard(v: unknown, tag = "number"): v is number {
+        assert(tag === "number", "the guard's own unannotated default");
         return typeof v === "number";
     }
     assert(useForwardGuard(41) === 42, "forward sibling type guard keeps predicate in default");
@@ -495,7 +486,9 @@ function main(): void {
         v: unknown,
         fn = (u: unknown) => (self(u, () => 0) ? u + 1 : 0),
     ): v is number {
-        return typeof v === "number" && fn(v) >= 0;
+        if (typeof v !== "number") return false;
+        assert(fn(v) >= 0, "the default calls the guard");
+        return true;
     };
     assert(isNumSelf(5), "named function expression type guard narrows inside own default");
     assert(!isNumSelf("no"), "named function expression type guard negative case");

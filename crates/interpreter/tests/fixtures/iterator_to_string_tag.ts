@@ -8,12 +8,14 @@ function showEither(x: Iterator<string> | Iterator<number>): string {
 }
 class Counter implements Iterator<number> {
     private n: number = 0;
+    readonly close?: () => void;
     next(): IteratorResult<number> {
         this.n += 1;
         return this.n > 1 ? { done: true, value: undefined } : { done: false, value: this.n };
     }
 }
 class Named implements Iterator<number> {
+    readonly close?: () => void;
     next(): IteratorResult<number> {
         return { done: true, value: undefined };
     }

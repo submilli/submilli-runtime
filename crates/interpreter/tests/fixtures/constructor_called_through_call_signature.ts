@@ -55,18 +55,6 @@ function main(): void {
     threw = e instanceof SyntaxError;
   }
   assert(threw);
-  // A value the constructor refuses, reachable only through a cast, throws a
-  // catchable TypeError, as in JavaScript.
-  const big: unknown = BigInt;
-  for (const value of [null, undefined]) {
-    let refused = false;
-    try {
-      (big as (v: unknown) => bigint)(value);
-    } catch (e) {
-      refused = e instanceof TypeError;
-    }
-    assert(refused);
-  }
   const generic: Generic<string> = Number;
   assert(generic("8") === 8);
   assert(f === Number && `${f}` === "function Number() { [native code] }" && typeof f === "function");

@@ -10,9 +10,9 @@ function main(): void {
     try {
         throw new Error("plain");
     } catch (e: unknown) {
-        message = e.message;
+        if (e instanceof Error) message = e.message;
     }
-    assert(message === "plain", "unknown catch binds Error");
+    assert(message === "plain", "unknown catch takes an Error");
 
     let detail = "";
     let finished = false;
@@ -26,16 +26,19 @@ function main(): void {
     assert(detail === "preserved", "subclass fields survive catch-all");
     assert(finished, "finally runs after unknown catch");
 
+    let rethrown = false;
     try {
         try {
             throw new TypeError("rethrow");
         } catch (e: unknown) {
-            throw e;
+            if (e instanceof Error) throw e;
         }
     } catch (e: CatchValue) {
         assert(e instanceof TypeError, "alias catch preserves rethrown identity");
-        assert(e.message === "rethrow", "alias catch binds Error");
+        assert(e.message === "rethrow", "alias catch takes the Error");
+        rethrown = true;
     }
+    assert(rethrown, "the error is thrown again");
 
     let selected = "";
     try {
@@ -43,7 +46,7 @@ function main(): void {
     } catch (e: TypeError) {
         selected = "wrong";
     } catch (e: unknown) {
-        selected = e.message;
+        if (e instanceof Error) selected = e.message;
     }
     assert(selected === "fallback", "unknown catches after a subclass filter");
 }

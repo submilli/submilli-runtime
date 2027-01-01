@@ -16,6 +16,7 @@ class GetterOptions {
   get cause(): unknown {
     return "from getter";
   }
+  set cause(value: unknown) {}
 }
 function owns(error: Error): boolean {
   const inOperator = "cause" in error;

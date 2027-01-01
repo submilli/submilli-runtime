@@ -1,4 +1,4 @@
-interface View { value: string | null; }
+interface View { readonly value: string | null; }
 class Source { value: string = "ok"; }
 class GetterSource {
   calls: number = 0;
@@ -31,7 +31,7 @@ function main(): void {
   assert(snapshot.length === 2 && getter.calls === 1, "getter snapshot");
   const { x: union }: { x: string | null } = unionSource(true);
   assert(union.length === 2, "union source");
-  const [first]: [string | null, number | boolean] = tupleSource(false);
+  const [first]: readonly [string | null, number | boolean] = tupleSource(false);
   assert(first.length === 2, "tuple union source");
   let { inline }: { inline: string | null } = { inline: "yes" };
   assert(inline.length === 3, "contextual literal");

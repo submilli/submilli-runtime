@@ -10,7 +10,7 @@ export function pick<T, K extends keyof T>(value: T, key: K): Pick<T, K> { retur
 /** The value of property `key` of `value`. */
 export function read<T, K extends keyof T>(value: T, key: K): T[K] { return value[key]; }
 /** `fallback`, typed as what `f` returns. */
-export function call<F extends (...args: never[]) => unknown>(f: F, fallback: ReturnType<F>): ReturnType<F> { return fallback; }
+export function call<F extends () => unknown>(f: F, fallback: ReturnType<F>): ReturnType<F> { return fallback; }
 /** `value` unless it is null or undefined, else `fallback`. */
 export function present<T>(value: T, fallback: NonNullable<T>): NonNullable<T> {
   if (value === null || value === undefined) { return fallback; }

@@ -3,7 +3,8 @@
 // catchable TypeError rather than ending the run or emitting invalid JSON.
 function main(): void {
     const record: Record<string, () => number[]> = {};
-    record["toJson"] = () => [1, 2];
+    const key: string = "toJson";
+    record[key] = () => [1, 2];
     let message = "";
     try {
         JSON.stringify(record);
@@ -15,7 +16,7 @@ function main(): void {
     // A Uint8Array is not a string either, even though its bytes could be read
     // as text.
     const bytes: Record<string, () => Uint8Array> = {};
-    bytes["toJson"] = () => new Uint8Array([65, 66, 67]);
+    bytes[key] = () => new Uint8Array([65, 66, 67]);
     let bytesMessage = "";
     try {
         JSON.stringify([bytes]);

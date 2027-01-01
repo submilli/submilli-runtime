@@ -1,7 +1,7 @@
 // An empty array literal binds its slot's element type to `never`, as tsc
 // infers from its `never[]`, and a `never` candidate gives way to the next
 // argument's: `a` is `number` below, not the outer call's open `a`.
-function merge<a>(as1: a[], as2: a[], cmp: (a1: a, a2: a) => number): a[] {
+function merge<a>(as1: readonly a[], as2: a[], cmp: (a1: a, a2: a) => number): a[] {
   return [...as1, ...as2].sort(cmp);
 }
 

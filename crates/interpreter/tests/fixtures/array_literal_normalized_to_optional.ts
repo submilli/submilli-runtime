@@ -1,7 +1,6 @@
 // A normalized array of object literals fits a type whose field is optional:
 // the field the normalization adds (`b?: undefined`, as in tsc) is
-// absent, which any optional field allows. Writes through the wider type land
-// on the same objects.
+// absent, which any optional field allows.
 type Row = { a: number; b?: number };
 
 function total(rows: Row[]): number {
@@ -12,13 +11,9 @@ function total(rows: Row[]): number {
 
 function main(): void {
   const rows = [{ a: 1 }, { a: 2, b: 10 }];
-  const one: Row = rows[0];
+  const one: Readonly<Row> = rows[0];
   assert(total(rows) === 13 && one.a === 1, "passes as Row[] and Row");
 
-  one.b = 5;
-  assert(rows[0].b === 5, "a write through Row reaches the element");
-
-  const asRows: Row[] = rows;
-  asRows.push({ a: 3, b: 1 });
-  assert(total(rows) === 22, "a push through Row[] reaches the array");
+  const asRows: readonly Readonly<Row>[] = rows;
+  assert(asRows.length === 2 && asRows[1].b === 10, "and as an array of them");
 }

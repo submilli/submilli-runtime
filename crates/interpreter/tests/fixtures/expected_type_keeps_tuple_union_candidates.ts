@@ -16,18 +16,17 @@ function pairs<K, V>(entries: [K, V][]): Map<K, V> {
 }
 
 function main(): void {
-  const styles: Map<Kind, Style[]> = new Map([
+  const styles: ReadonlyMap<Kind, readonly Style[]> = new Map([
     [Kind.Header, [Style.Standard, Style.Mini]],
     [Kind.List, [Style.Tree]],
   ]);
   assert(styles.get(Kind.Header)?.length === 2, "the header's styles");
   assert(styles.get(Kind.List)?.[0] === Style.Tree, "the list's style");
 
-  const first: Map<Kind, Style> = pairs([
+  const first: ReadonlyMap<Kind, Style> = pairs([
     [Kind.Header, Style.Tree],
     [Kind.List, Style.Mini],
   ]);
-  first.set(Kind.Header, Style.Standard);
-  assert(first.get(Kind.Header) === Style.Standard, "a wider value written back");
+  assert(first.get(Kind.Header) === Style.Tree && first.get(Kind.List) === Style.Mini, "the values");
   assert(first.size === 2, "both entries");
 }

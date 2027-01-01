@@ -39,6 +39,9 @@ pub fn emit_expr(
     ctx: &CodegenCtx,
     id: ExprId,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if let Some(flag) = take_present_flag_part(emitter, id) {
+        return emit_value_setting_flag(emitter, ctx, id, flag);
+    }
     // `Sub.hello()` reads `Sub` before it reaches `Base`'s static method.
     if let Some(class) = ctx.ta.inherited_static_receivers.get(&id) {
         crate::codegen::init_guard::emit_check(emitter, ctx, class);
@@ -1053,12 +1056,7 @@ fn emit_function_ref(
     let adapter = emit_adapter_closure(emitter, ctx, mangled)?;
     if let Type::Function { has_rest, .. } = result_ty.lowered() {
         let target_sig = crate::codegen::closures::classify(result_ty)?;
-        if *has_rest && (!adapter.has_rest || target_sig.arity != adapter.closure.arity) {
-            return Err(crate::codegen::internal_failure(format!(
-                "function reference `{mangled}` cannot narrow directly to a rest function type with a mismatched rest arity"
-            )));
-        }
-        if target_sig != adapter.closure || (adapter.has_rest && !*has_rest) {
+        if target_sig != adapter.closure || adapter.has_rest != *has_rest {
             crate::codegen::closure_coercions::emit_erased_cast(
                 emitter, ctx, target_sig, *has_rest,
             )?;
@@ -1373,7 +1371,7 @@ fn emit_index_access(
     // to `$Array` and fall through to the default arm.
     //
     // Only an array or record read sets a present flag (see
-    // `emit_value_with_present_flag`); a string or `Uint8Array` element is
+    // `emit_value_setting_flag`); a string or `Uint8Array` element is
     // never `undefined`, so its value tells. Taken before anything nested is
     // emitted, so no nested read can take it.
     let mut present_flag = take_present_flag(emitter, id);
@@ -2357,11 +2355,8 @@ fn inferred_never(
 }
 
 /// Emits `value`, stored next in a local holding a maybe-missing read, and
-/// with `present_flag`, that local's present flag, sets the flag. A value the
-/// typechecker let hold a missing read (`widened_missing_reads`) sets it as
-/// that read finds: an array or record read reports it, another local's flag
-/// is copied, and anything else is present unless it is `undefined`. Any
-/// other value is present, even an `undefined` one.
+/// with `present_flag`, that local's present flag, sets the flag. The flag
+/// changes only once the whole value is there, which may read the local itself.
 pub(super) fn emit_value_with_present_flag(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -2371,6 +2366,25 @@ pub(super) fn emit_value_with_present_flag(
     let Some(flag) = present_flag else {
         return emit_expr(emitter, ctx, value);
     };
+    let found = emitter.add_anonymous_local(ValType::I32)?;
+    emit_value_setting_flag(emitter, ctx, value, found)?;
+    emitter.instruction(Instruction::LocalGet(found));
+    emitter.instruction(Instruction::LocalSet(flag));
+    Ok(())
+}
+
+/// Emits `value` and sets `flag` to whether it was found. A value the front
+/// end let hold a missing read (`widened_missing_reads`) sets it as the part
+/// that gives the value finds: an array or record read reports it, another
+/// local's flag is copied, and anything else is present unless it is
+/// `undefined`. Any other value is present, even an `undefined` one.
+#[inline(never)]
+fn emit_value_setting_flag(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value: ExprId,
+    flag: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let expr = ctx
         .ta
         .try_expr(value)
@@ -2408,15 +2422,58 @@ pub(super) fn emit_value_with_present_flag(
                 set_present_flag_from_value(emitter, ctx, flag, &expr.ty)?;
             }
         }
-        _ => {
+        kind => {
+            let parts = value_giving_parts(kind);
+            if parts.is_empty() {
+                emit_expr(emitter, ctx, value)?;
+                return set_present_flag_from_value(emitter, ctx, flag, &expr.ty);
+            }
+            // A `??`'s or `||`'s left operand, kept, is a value that is there.
+            set_present_flag(emitter, flag, true);
+            emitter
+                .present_flag_parts
+                .extend(parts.iter().map(|part| (*part, flag)));
             emit_expr(emitter, ctx, value)?;
-            set_present_flag_from_value(emitter, ctx, flag, &expr.ty)?;
+            // A part the operator never evaluates stays requested.
+            for part in &parts {
+                emitter.present_flag_parts.remove(part);
+            }
         }
     }
     Ok(())
 }
 
-/// The present flag `emit_value_with_present_flag` asked the read `id` to
+/// The parts of `kind` whose value its own may be, a missing one included:
+/// both branches of a conditional, the right operand of `??` and `||`, both of
+/// `&&` (its left one's falsy value), the result of a sequence, and a cast's
+/// value.
+fn value_giving_parts(kind: &TypedExprKind) -> Vec<ExprId> {
+    match kind {
+        TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
+        TypedExprKind::NullishCoalesce { rhs, .. }
+        | TypedExprKind::Binary {
+            op: BinOp::Or, rhs, ..
+        } => vec![*rhs],
+        TypedExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => vec![*lhs, *rhs],
+        TypedExprKind::Sequence { result, .. } | TypedExprKind::EffectThen { result, .. } => {
+            vec![*result]
+        }
+        TypedExprKind::Cast { value, .. } => vec![*value],
+        _ => Vec::new(),
+    }
+}
+
+/// The flag that the enclosing [`emit_value_setting_flag`] asked its part `id`
+/// to set, taken so that the part is emitted once with it.
+fn take_present_flag_part(emitter: &mut FunctionEmitter, id: ExprId) -> Option<u32> {
+    emitter.present_flag_parts.remove(&id)
+}
+
+/// The present flag `emit_value_setting_flag` asked the read `id` to
 /// set, taken so no read nested inside it sets it.
 fn take_present_flag(emitter: &mut FunctionEmitter, id: ExprId) -> Option<u32> {
     match emitter.present_flag_request {
@@ -7675,7 +7732,7 @@ fn emit_method_call_with_receiver_on_stack(
                 type_args,
                 call_ret_ty,
                 slot_index_local: None,
-                unwrap_adapters: call_span.is_some_and(|span| ctx.ta.is_rest_packed_call(span)),
+                packs_rest: call_span.is_some_and(|span| ctx.ta.is_rest_packed_call(span)),
             },
         )?;
         return Ok(());
@@ -7792,7 +7849,7 @@ pub(in crate::codegen) fn emit_interface_method_via_shape_with_receiver_on_stack
             type_args: &[],
             call_ret_ty,
             slot_index_local,
-            unwrap_adapters: false,
+            packs_rest: false,
         },
     )
 }
@@ -7803,7 +7860,7 @@ struct ShapeMethodCall<'a> {
     type_args: &'a [Type],
     call_ret_ty: &'a Type,
     slot_index_local: Option<u32>,
-    unwrap_adapters: bool,
+    packs_rest: bool,
 }
 
 /// [`emit_interface_method_via_shape_with_receiver_on_stack`] for a generic
@@ -7873,7 +7930,7 @@ fn emit_shape_method_with_arguments(
             type_args: &[],
             call_ret_ty,
             slot_index_local,
-            unwrap_adapters: false,
+            packs_rest: false,
         },
     )
 }
@@ -7889,7 +7946,7 @@ fn emit_shape_method_with_type_arguments(
         type_args,
         call_ret_ty,
         slot_index_local,
-        unwrap_adapters,
+        packs_rest,
     } = call;
     let intrinsics = ctx
         .symbols
@@ -7982,7 +8039,7 @@ fn emit_shape_method_with_type_arguments(
         emitter,
         ctx,
         crate::codegen::closures::ClosureSig::of(args.len(), call_ret_ty)?,
-        unwrap_adapters,
+        packs_rest,
         method_value,
     )?;
     emitter.instruction(Instruction::LocalTee(closure_local));
@@ -8663,7 +8720,7 @@ fn emit_class_method_dispatch(
             own_val,
             type_args,
             call_ret_ty,
-            unwrap_adapters: abi.as_ref().is_some_and(|a| a.has_rest),
+            packs_rest: abi.as_ref().is_some_and(|a| a.has_rest),
         },
     )?;
     emitter.emit_else();
@@ -8744,7 +8801,7 @@ fn emit_class_universal_method_dispatch(
             own_val,
             type_args,
             call_ret_ty,
-            unwrap_adapters: false,
+            packs_rest: false,
         },
     )?;
     emitter.emit_else();
@@ -8824,7 +8881,7 @@ struct OwnMethodCall<'a> {
     own_val: u32,
     type_args: &'a [Type],
     call_ret_ty: &'a Type,
-    unwrap_adapters: bool,
+    packs_rest: bool,
 }
 
 /// Invoke an own-property value (`own_val`, already fetched from `rcv_shape`)
@@ -8840,7 +8897,7 @@ fn emit_invoke_own_method_value(
         own_val,
         type_args,
         call_ret_ty,
-        unwrap_adapters,
+        packs_rest,
     } = call;
     let intrinsics = ctx
         .symbols
@@ -8886,7 +8943,7 @@ fn emit_invoke_own_method_value(
         emitter,
         ctx,
         closure_sig,
-        unwrap_adapters,
+        packs_rest,
         own_val,
     )?;
     emitter.instruction(Instruction::LocalTee(closure_local));

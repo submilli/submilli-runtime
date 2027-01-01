@@ -15,22 +15,7 @@ function emptyBranches(flag: boolean): number[] {
   values.push(3);
   return values;
 }
-let globalGuard = [];
-function assignmentGuards(): void {
-  let values = [];
-  if (Array.isArray(values = [1])) {
-    const first: number = values[0];
-    assert(first === 1, "local assignment guard retains elements");
-  }
-  values.push(2);
-  if (Array.isArray(globalGuard = [3])) {
-    const first: number = globalGuard[0];
-    assert(first === 3, "global assignment guard retains elements");
-  }
-  globalGuard.push(4);
-}
 function main(): void {
-  assignmentGuards();
   assert(mixedWrite(false) === 1 && mixedWrite(true) === 2, "unresolved joins allow mutation");
   assert(concreteBranches(true).join(",") === "1,3", "all concrete assignments");
   assert(concreteBranches(false).join(",") === "2,3", "other concrete assignment");

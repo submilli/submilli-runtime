@@ -1,4 +1,4 @@
-function notNull<T>(x: T | null): x is T {
+function notNull<T extends {}>(x: T | null): x is T {
   return x !== null;
 }
 

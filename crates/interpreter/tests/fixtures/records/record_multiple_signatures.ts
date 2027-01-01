@@ -11,7 +11,7 @@ interface Combined extends Base, Wide {
   [s: string]: number | string | boolean;
 }
 // Recursive types whose signatures nest relate without looping.
-interface Node1 { [k: `a${string}`]: Node1; [k: `ab${string}`]: Node2 }
+interface Node1 { [k: `a${string}`]: Node1; [k: `ab${string}`]: Node2; x?: number }
 interface Node2 { [k: `a${string}`]: Node1; [k: `ab${string}`]: Node2; x?: number }
 // Disjoint from a number's name, by its first or last character.
 type NumberBeside = { [i: number]: boolean; [k: `${string}px`]: number };
@@ -47,7 +47,7 @@ function readKey<K extends keyof SameValue>(o: SameValue, k: K): number {
   return o[k];
 }
 
-function values<T>(r: Record<string, T>): T[] {
+function values<T>(r: Readonly<Record<string, T>>): T[] {
   const out: T[] = [];
   for (const key in r) {
     out.push(r[key]);
@@ -58,10 +58,10 @@ function values<T>(r: Record<string, T>): T[] {
 // A bound whose nested signatures read the parameter itself relates without
 // looping: reading `T["abz"]` intersects values that read it again (the
 // re-entry bound of `TypeLimits::enter_intersection`).
-function selfBound<T extends { [k: `a${string}`]: { v: T["abz"] | 1 }; [k: `ab${string}`]: { v: T["abz"] } }>(
+function selfBound<T extends { [k: `a${string}`]: { readonly v: T["abz"] | 1 }; [k: `ab${string}`]: { readonly v: T["abz"] } }>(
   u: T["abz"],
 ): boolean {
-  const n: { v: unknown } = u;
+  const n: { readonly v: unknown } = u;
   return n === undefined;
 }
 
@@ -142,7 +142,7 @@ function main(): void {
   const m2: string | undefined = merged.b1;
   assert(m1 === 1 && m2 === "x", "Object.assign keeps both signatures");
 
-  const wide: { [k: string]: number | string } = disjoint;
+  const wide: { readonly [k: string]: number | string } = disjoint;
   assert(Object.keys(wide).length === 4, "assignable to a wider signature");
   const kinds = Object.values(disjoint).map((v) => typeof v);
   kinds.sort();

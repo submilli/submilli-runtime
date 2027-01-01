@@ -1257,7 +1257,9 @@ pub struct TypedAst {
     /// check of a maybe-missing local, and as a value that may clear a
     /// present flag. A use not listed tests the value, except a use of a
     /// local without a present flag typed with room for `undefined`, which
-    /// takes the value as it is.
+    /// takes the value as it is. When a listed value comes from a part of it
+    /// (a branch of a conditional, an operand of `??`, `||` or `&&`, the last
+    /// of a sequence, a cast's operand), a part not listed is present.
     pub widened_missing_reads: std::collections::BTreeMap<ExprId, Type>,
     /// Generic reads (`o[k]` typed `T[K]`) whose missing key reads
     /// `undefined`: every instantiation's property holds it (an optional

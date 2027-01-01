@@ -833,8 +833,9 @@ fn reduced_interface_admits_closure(ta: &crate::TypedAst, mut ty: &Type) -> bool
 /// the function type `ty`. A rest closure shares the struct of its Wasm arity
 /// but takes its arguments packed, and only a closure whose environment carries
 /// argument metadata can have one. So a closure of the target's struct without
-/// metadata passes outright unless the target ends in a rest parameter, and
-/// `__value_defaults_fit` decides every other case.
+/// metadata passes outright for a fixed-arity target, and one that takes its
+/// last argument packed passes outright for a target ending in a rest
+/// parameter. `__value_defaults_fit` decides every other case.
 fn emit_function_structural_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -849,7 +850,7 @@ fn emit_function_structural_test(
         .ok_or_else(|| {
             crate::codegen::internal_failure("closure signature registered during analysis")
         })?;
-    let target = super::closure_coercions::DefaultsFitTarget::exact(signature, has_rest);
+    let target = super::closure_coercions::DefaultsFitTarget::callable_as(signature, has_rest);
     // A `void` function fits a function type returning `unknown`, as in
     // TypeScript; the cast adapts its convention.
     let returns_unknown = matches!(ty.lowered(), Type::Function { ret, .. } if matches!(ret.lowered(), Type::Unknown));
@@ -863,6 +864,23 @@ fn emit_function_structural_test(
     };
     emit_ref_test(emitter, value_local, closure_struct);
     emitter.emit_if(BlockType::Result(ValType::I32));
+    if has_rest {
+        super::closure_coercions::emit_takes_packed_rest(
+            emitter,
+            ctx,
+            value_local,
+            closure_struct,
+        )?;
+        emitter.emit_else();
+        emitter.instruction(Instruction::I32Const(0));
+        emitter.emit_end();
+        emitter.emit_if(BlockType::Result(ValType::I32));
+        emitter.instruction(Instruction::I32Const(1));
+        emitter.emit_else();
+        fit(emitter)?;
+        emitter.emit_end();
+        return Ok(());
+    }
     super::closure_coercions::emit_may_have_argument_metadata(
         emitter,
         ctx,
@@ -872,7 +890,7 @@ fn emit_function_structural_test(
     emitter.emit_if(BlockType::Result(ValType::I32));
     fit(emitter)?;
     emitter.emit_else();
-    emitter.instruction(Instruction::I32Const(i32::from(!has_rest)));
+    emitter.instruction(Instruction::I32Const(1));
     emitter.emit_end();
     emitter.emit_else();
     fit(emitter)?;
@@ -1110,7 +1128,7 @@ fn emit_bigint_literal_test(
 
 /// Pushes whether `value_local` satisfies a rest-parameter overload member of
 /// a callable `Type::Intersection`. Unlike a standalone `has_rest: true`
-/// function slot (which requires a matching packed rest ABI), a callable
+/// function slot (whose calls pass the rest arguments packed), a callable
 /// intersection is erased to `$Object` and dispatched unpacked, so a rest
 /// overload only requires accepting its required prefix arity
 /// (`params.len() - 1 - optional`).
@@ -1124,7 +1142,7 @@ fn emit_callable_intersection_rest_member_test(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let required_prefix = params.len().saturating_sub(1).saturating_sub(optional);
     let prefix_sig = crate::codegen::closures::ClosureSig::of(required_prefix, ret)?;
-    let target = super::closure_coercions::DefaultsFitTarget::exact(prefix_sig, false);
+    let target = super::closure_coercions::DefaultsFitTarget::callable_as(prefix_sig, false);
     let target = if matches!(ret.lowered(), Type::Unknown) {
         target.either_convention()
     } else {
@@ -1390,24 +1408,20 @@ pub(crate) fn emit_operation_cast_on_stack(
             emit_ref_test(emitter, scratch, structure);
             emitter.instruction(Instruction::I32Or);
         }
-        if matches!(
-            target_ty.lowered(),
-            Type::Function {
-                has_rest: false,
-                ..
-            }
-        ) {
-            emitter.emit_if(BlockType::Result(ValType::I32));
-            emitter.instruction(Instruction::I32Const(1));
-            emitter.emit_else();
-            super::closure_coercions::emit_defaults_fit(
-                emitter,
-                ctx,
-                scratch,
-                super::closure_coercions::DefaultsFitTarget::any_convention(signature.arity),
-            )?;
-            emitter.emit_end();
-        }
+        emitter.emit_if(BlockType::Result(ValType::I32));
+        emitter.instruction(Instruction::I32Const(1));
+        emitter.emit_else();
+        super::closure_coercions::emit_defaults_fit(
+            emitter,
+            ctx,
+            scratch,
+            super::closure_coercions::DefaultsFitTarget::callable_as(
+                signature,
+                super::closure_coercions::is_rest_function(target_ty),
+            )
+            .either_convention(),
+        )?;
+        emitter.emit_end();
     } else {
         emit_target_test(emitter, ctx, scratch, target_ty)?;
     }

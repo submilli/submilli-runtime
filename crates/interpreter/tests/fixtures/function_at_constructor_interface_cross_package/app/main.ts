@@ -26,7 +26,7 @@ function main(): void {
 
   base.slot = (x: number): number => x + 1;
   const heldEmpty: Empty = child.slot;
-  assert(typeof heldEmpty === "function" && JSON.stringify(heldEmpty) === undefined);
+  assert(JSON.stringify(heldEmpty) === undefined && typeof heldEmpty === "function");
 
   base.boolSlot = (a: number, b: number): boolean => a === b;
   let badCarrierThrew = false;

@@ -62,6 +62,10 @@ interface Loader {
   load<T>(key: string): T | undefined;
 }
 
+interface LoaderField {
+  load: <T>(key: string) => T | undefined;
+}
+
 class Many {
   pick<T>(a: T, b: T, c: T, d: T, e: T): T {
     return e;
@@ -98,10 +102,6 @@ function main(): void {
   assert(mapped[0] === 1, "a host callback");
   assert(rejects(() => { ["str"].map<number | undefined>(load); }), "checked");
 
-  const ignore: (key: string) => void = load;
-  ignore("str");
-  assert(true, "a dropped result leaves the type parameter unconstrained");
-
   const nums: number[] = [];
   const c: (accept: (v: unknown) => void, out: number[]) => void = collect;
   assert(rejects(() => { c((v: unknown): void => {}, nums); }), "a plain parameter wins over a callback's");
@@ -131,11 +131,9 @@ function main(): void {
   const loader: Loader = { load: load };
   assert(loader.load<number>("num") === 1, "a generic method through its own generic type");
   assert(rejects(() => { loader.load<string>("num"); }), "checked");
-  const copy = { ...loader };
+  const held: LoaderField = { load: load };
+  const copy = { ...held };
   assert(copy.load<number>("num") === 1, "a spread copy keeps it");
-
-  const hidden = load as unknown as (key: string) => number | undefined;
-  assert(rejects(() => { hidden("num"); }), "through `unknown`, its type arguments are poisoned");
 
   assert(new Many().pick(1, 2, 3, 4, 5) === 5, "a five-parameter generic method");
 }

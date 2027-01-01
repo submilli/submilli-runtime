@@ -1,6 +1,7 @@
-interface Sized { size: number }
-interface Pattern { source: string; lastIndex: number }
+interface Sized { readonly size: number }
+interface Pattern { readonly source: string; lastIndex: number }
 interface Length { length: number }
+interface TextLength { readonly length: number }
 function size(value: Sized): number { return value.size; }
 function source(value: Pattern): string { return value.source; }
 function increment(value: Pattern): number { return value.lastIndex++; }
@@ -21,6 +22,6 @@ function main(): void {
   const array: Length = [1, 2];
   array.length--;
   assert(array.length === 1);
-  const text: Length = "abcd";
+  const text: TextLength = "abcd";
   assert(text.length === 4);
 }

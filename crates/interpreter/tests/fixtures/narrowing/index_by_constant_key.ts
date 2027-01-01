@@ -24,13 +24,13 @@ function lengthOf(obj: Thing, key: "a" | "b"): number {
   return obj[key] + 100;
 }
 
-function element(items: (string | number | null)[], position: number): number {
+function throughLet(obj: Thing, position: "a" | "b"): number {
   let at = position;
-  if (items[at] !== null) {
-    if (typeof items[at] === "string") {
-      return items[at].length;
+  if (obj[at] !== null) {
+    if (typeof obj[at] === "string") {
+      return obj[at].length;
     }
-    return items[at] * 10;
+    return obj[at] * 10;
   }
   return 0;
 }
@@ -51,6 +51,8 @@ function main(): void {
   assert(upperOf({ xx: "both" }, "x") === "both" && upperOf({}, "x") === "-", "a `const` key");
   assert(lengthOf({ a: "abc", b: null }, "a") === 3 && lengthOf({ a: null, b: 5 }, "b") === 105, "nested guards");
   assert(lengthOf({ a: null, b: null }, "a") === -1, "an early exit");
-  assert(element(["abcd", 2], 0) === 4 && element(["x", 2], 1) === 20 && element([null], 0) === 0, "an element");
+  const both: Thing = { a: "abcd", b: 2 };
+  assert(throughLet(both, "a") === 4 && throughLet(both, "b") === 20, "a `let` key never assigned");
+  assert(throughLet({ a: null, b: 2 }, "a") === 0, "a null under a `let` key");
   assert(keyInBlock({ k: "kk" }, true) === 2 && keyInBlock({}, true) === -1, "a key declared in a block");
 }

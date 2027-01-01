@@ -53,8 +53,7 @@ type Tree = { readonly val: number; kids: Tree[] };
 type Left = { readonly a: number; b: string };
 type Right = { readonly a: number; c: number };
 type Both = { readonly a: number; b: string; c: number };
-type Pair = { readonly id: number; xs: number[] };
-type Loose = { readonly id: number; tag: number; v: number | string };
+type Loose = { readonly id: number; readonly tag: number; v: number | string };
 type Twin = { readonly a: number[]; n: number };
 interface TwinFace {
   readonly a: number[];
@@ -62,7 +61,7 @@ interface TwinFace {
 }
 
 class Pt {
-  readonly x: number = 1;
+  x: number = 1;
   y: number = 2;
 }
 
@@ -125,7 +124,7 @@ class Square {
 }
 
 interface HasArea {
-  area: number;
+  readonly area: number;
 }
 
 class Holder<T> {
@@ -155,24 +154,17 @@ function readonlyDeclarations(): void {
   o2 = both;
   assert(o2.a === 5, "a value with readonly of its own narrows to the accepting members");
 
-  const frozen: { readonly id: number; readonly xs: number[] } = { id: 7, xs: [] };
-  let pair: Pair | null = null;
-  pair = frozen;
-  assert(pair.id === 7, "a readonly the member drops still narrows away null");
-
   let hx: HasX | null = null;
   hx = new Pt();
   assert(hx.x + hx.y === 3, "a class instance narrows to the interface it is written to");
 
-  const strict: { readonly id: number; readonly tag: number; v: number } = { id: 1, tag: 2, v: 3 };
   let loose: Loose | null = null;
-  loose = strict;
+  loose = { id: 1, tag: 2, v: 3 };
   loose.v = "s";
   assert(loose.v === "s", "a write keeps the declared field types");
 
   let twin: Twin | TwinFace | readonly string[] = [];
-  twin = { a: [1], n: 1 };
-  twin.n = 5;
+  twin = { a: [1], n: 5 };
   assert(twin.n === 5, "members with the same readonly narrow to one of them");
 
   let guarded: Guarded | Open | null = null;
@@ -198,15 +190,14 @@ function readonlyDeclarations(): void {
   assert(nest.v === 1, "a generic type nesting itself deeper still narrows");
 
   let fields: OneOf | EitherOf = { id: 0, p: { a: 1 } };
-  fields = { id: 1, p: { a: 1 } };
-  fields.p = { a: 2 };
+  fields = { id: 1, p: { a: 2 } };
   assert(fields.p.a === 2, "a lone type meets a union of alternatives");
 
   let shape: HasArea | null = null;
   shape = new Square();
   assert(shape.area === 4, "a getter-only property narrows to the interface");
 
-  const one: { readonly a: number } = { a: 1 };
+  const one: { a: number } = { a: 1 };
   let either: { a: number } | readonly string[] = [];
   either = one;
   assert(!Array.isArray(either) && either.a === 1, "an object narrows away a readonly array member");

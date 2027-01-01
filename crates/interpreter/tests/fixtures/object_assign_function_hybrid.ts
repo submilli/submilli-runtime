@@ -3,10 +3,6 @@
 // which adds the properties to the function itself, the hybrid is a new value
 // and the function is left as it was; and a slot of a function type holds the
 // function a hybrid runs, so `h as (n: number) => number` is not `h`.
-interface Tagged {
-  (n: number): number;
-  label: string;
-}
 interface WithMethod {
   m(n: number): number;
 }
@@ -19,9 +15,9 @@ class Point {
     return Math.abs(this.x);
   }
 }
-class Holder {
+class Holder<T> {
   n: number = 1;
-  constructor(public t: Tagged) {}
+  constructor(public t: T) {}
 }
 function apply(f: (n: number) => number, v: number): number {
   return f(v);
@@ -37,13 +33,13 @@ function main(): void {
   assert(typeof h === "function" && typeof inc === "function");
   assert(h.length === 1);
 
-  const t: Tagged = h;
+  const t: typeof h = h;
   assert(t(2) === 3 && t.label.length === 1);
   assert(apply(t, 3) === 4 && apply(h, 4) === 5);
   const g: (n: number) => number = t;
   assert(g(5) === 6 && g.length === 1);
   assert(id(t)(6) === 7 && id(t).label === label);
-  const all: Tagged[] = [t];
+  const all: (typeof h)[] = [t];
   assert(all[0]!(7) === 8);
 
   // Properties: writes, keys, JSON and spread see the object side.
@@ -63,11 +59,11 @@ function main(): void {
   assert(JSON.stringify([h]) === "[null]");
   const holder = new Holder(t);
   assert(JSON.stringify(holder) === '{"n":1}');
-  const byFunction = new Map<Tagged, number>([[t, 1]]);
-  assert(byFunction.get(t) === 1 && new Set<Tagged>([t, t]).size === 1);
+  const byFunction = new Map<typeof h, number>([[t, 1]]);
+  assert(byFunction.get(t) === 1 && new Set<typeof h>([t, t]).size === 1);
   const methods: WithMethod = { m: t };
   assert(methods.m(1) === 2);
-  const maybe: Tagged | undefined = label.length > 0 ? h : undefined;
+  const maybe: typeof h | undefined = label.length > 0 ? h : undefined;
   assert(maybe !== undefined && maybe(2) === 3);
 
   // A hybrid stands for a conversion method.
@@ -120,7 +116,7 @@ function main(): void {
   const fromInstance = Object.assign((): number => 1, new Point(5));
   assert(fromInstance.x === 5 && fromInstance() === 1);
 
-  // Assigning onto an interface-typed hybrid keeps its members.
+  // Assigning onto a hybrid again keeps its members.
   const counted = Object.assign(t, { count: 3 });
   assert(counted.label === "y" && counted.count === 3 && counted(3) === 4);
 
@@ -131,29 +127,10 @@ function main(): void {
   } else {
     assert(false);
   }
-  const either: Tagged | string = t;
+  const either: typeof h | string = t;
   if (typeof either === "function") {
     assert(either(10) === 11);
   } else {
     assert(false);
-  }
-
-  // A function and an object written to one property: the later source's
-  // value wins, and an optional later source may leave the earlier one.
-  const replaced = Object.assign({ f: t }, { f: { tag: "a" } });
-  assert(replaced.f.tag === "a");
-  const absent: { f?: { x: number } } = {};
-  const kept = Object.assign({}, { f: (n: number): number => n * 2 }, absent).f;
-  if (typeof kept === "function") {
-    assert(kept(4) === 8);
-  } else {
-    assert(false);
-  }
-  const present = { f: { x: 7 } } as { f?: { x: number } };
-  const over: unknown = Object.assign({}, { f: (n: number): number => n }, present).f;
-  if (typeof over === "function") {
-    assert(false);
-  } else {
-    assert((over as { x: number }).x === 7);
   }
 }

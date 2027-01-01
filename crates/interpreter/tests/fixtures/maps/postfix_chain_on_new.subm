@@ -6,14 +6,8 @@ function main(): void {
   assert(m.size === 1, "chained set after new produces a one-entry map");
   assert(m.get("x") === 99, "chained set stored the value");
 
-  // Type arguments inferred from the call arguments through the builder chain:
-  // the constructor's K,V are unresolved at the receiver and resolve from
-  // `.set`'s arguments (and the assignment's expected type).
-  const inferred: Map<string, number> = new Map().set("y", 7);
-  assert(inferred.get("y") === 7, "inferred-type-arg chain stores the value");
-
-  // Longer inferred chain: every link is a postfix off the constructor result.
-  const n: Map<string, number> = new Map()
+  // Longer chain: every link is a postfix off the constructor result.
+  const n: Map<string, number> = new Map<string, number>()
     .set("a", 1)
     .set("b", 2)
     .set("c", 3);

@@ -5,7 +5,8 @@ function spreadOf<T>(value: T): string {
   if (value === null || value === undefined) {
     return "nullish";
   }
-  return String(JSON.stringify({ ...value }));
+  const held: {} = value;
+  return String(JSON.stringify({ ...held }));
 }
 
 function main(): void {
@@ -35,7 +36,7 @@ function main(): void {
   assert(JSON.stringify({ ...n, ...b }) === "{}", "a number or boolean copies nothing");
   assert(Object.keys(n).length === 0 && !Object.hasOwn(n, "0"), "and lists nothing");
 
-  assert(spreadOf("hey") === "{\"0\":\"h\",\"1\":\"e\",\"2\":\"y\"}", "a narrowed type parameter spreads a string");
+  assert(spreadOf("hey") === "{\"0\":\"h\",\"1\":\"e\",\"2\":\"y\"}", "a type parameter's value held in `{}` spreads a string");
   assert(spreadOf([7]) === "{\"0\":7}", "and an array");
   assert(spreadOf(3) === "{}", "and copies nothing from a number");
 }

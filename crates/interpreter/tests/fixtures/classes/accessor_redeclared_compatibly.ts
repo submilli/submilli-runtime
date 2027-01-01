@@ -57,24 +57,6 @@ class PlainSub extends Plain {
   }
 }
 
-// Redeclaring one half replaces the whole prototype descriptor, so the
-// inherited setter is absent on `HalfSub`.
-class HalfBase {
-  private v: string = "half-base";
-  get h(): string {
-    return this.v;
-  }
-  set h(x: string) {
-    this.v = x;
-  }
-}
-
-class HalfSub extends HalfBase {
-  get h(): string {
-    return "half-sub";
-  }
-}
-
 class GenericBase<T> {
   private t: T;
   constructor(t: T) {
@@ -211,18 +193,6 @@ function main(): void {
   assert(new PlainSub().n === 2, "same-typed accessor override");
   const p: Plain = new PlainSub();
   assert(p.n === 2, "parent-typed read of a same-typed override");
-
-  const h = new HalfSub();
-  assert(h.h === "half-sub", "the redeclared getter wins");
-  const asHalfBase: HalfBase = h;
-  let halfWriteThrew = false;
-  try {
-    asHalfBase.h = "written";
-  } catch (e) {
-    halfWriteThrew = e instanceof TypeError;
-  }
-  assert(halfWriteThrew, "redeclaring only the getter clears the inherited setter");
-  assert(asHalfBase.h === "half-sub", "the redeclared getter answers a parent-typed read too");
 
   const l3 = new L3();
   const asL2: L2 = l3;

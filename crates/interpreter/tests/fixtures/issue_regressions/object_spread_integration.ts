@@ -32,7 +32,7 @@ function main(): void {
   const match = /a/.exec("a");
   assert(match !== null, "regexp matches");
   if (match !== null) {
-    const matchObj: { index: number } = match;
+    const matchObj: { readonly index: number; readonly input: string } = match;
     const { index: matchIndex, ...matchRest } = matchObj;
     assert(matchIndex === 0, "object rest reads named property from RegExpMatchArray");
     assert(!("index" in matchRest), "object rest omits excluded key on indexed source");

@@ -41,7 +41,7 @@ function withLater<T>(value: T | string | number, later: T): T[] {
 }
 
 class Box<X> {
-  constructor(public value: X) {}
+  constructor(public readonly value: X) {}
 }
 
 function boxed<T>(value: T | Box<T> | null): T[] {

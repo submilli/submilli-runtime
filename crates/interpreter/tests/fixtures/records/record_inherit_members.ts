@@ -1,4 +1,4 @@
-interface Base { [key: string]: number; x: number; }
+interface Base { [key: string]: number; readonly x: number; }
 interface Child extends Base { readonly x: number; }
 interface MethodBase { [key: string]: unknown; read(first: number): number; }
 interface OtherMethodBase { [key: string]: unknown; read(second: number): number; }

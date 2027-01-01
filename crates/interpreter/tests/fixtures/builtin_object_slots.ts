@@ -52,12 +52,12 @@ function more(): void {
   const view: { length: number } = array;
   view.length--;
   assert(array.length === 1);
-  const c: Partial<Console> = console;
+  const c: Readonly<Partial<Console>> = console;
   assert(keepConsole(c) === 7);
   assert(length("\ud800") === 1);
 }
 
-function keepConsole(value: Partial<Console>): number { return 7; }
+function keepConsole(value: Readonly<Partial<Console>>): number { return 7; }
 function checked(): void {
  const text: unknown = "abc";
  assert((text as { length: number }).length === 3);

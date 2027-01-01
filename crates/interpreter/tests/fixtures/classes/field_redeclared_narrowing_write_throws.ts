@@ -172,7 +172,7 @@ class SubstNarrow<T> extends SubstBox<T> {
 class NumSubstSub extends SubstNarrow<number> {}
 class ObjSubstSub extends SubstNarrow<{ a: number }> {}
 interface HasUnknownV {
-  v: unknown;
+  readonly v: unknown;
 }
 interface HasObjA {
   v: { a: number };

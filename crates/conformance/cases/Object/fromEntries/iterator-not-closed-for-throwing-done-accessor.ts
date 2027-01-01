@@ -10,7 +10,8 @@ class DummyError extends Error {
 }
 class ThrowingDone {
   value: [string, number] = ["key", 1];
-  get done(): false { throw new DummyError(); }
+  get done(): false | undefined { throw new DummyError(); }
+  set done(value: false | undefined) {}
 }
 function main(): void {
   const iterable: Iterable<[string, number]> = {

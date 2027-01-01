@@ -18,13 +18,12 @@ function main(): void {
     assert(listed("a1".matchAll(/\d/g)) === "[]", "matchAll");
     assert(Object.hasOwn(values, "next") === false, "hasOwn");
     assert(("next" in values) === true, "in");
-    const copy = { ...values };
+    const held: object = values;
+    const copy = { ...held };
     assert(JSON.stringify(copy) === "{}", "spread json");
     assert(JSON.stringify(Object.keys(copy)) === "[]", "spread lists nothing");
-    const copied = copy.next();
-    assert(copied.done === false && copied.value === 1, "spread keeps next");
     assert(JSON.stringify(Object.keys(Object.assign({}, values))) === "[]", "assign from iterator");
-    const assigned = Object.assign(values, { next: 1 });
+    const assigned = Object.assign(held, { next: 1 });
     assert(assigned.next === 1, "assign writes next");
     assert(JSON.stringify(Object.keys(assigned)) === "[\"next\"]", "assign makes next own");
     const again = { ...assigned };

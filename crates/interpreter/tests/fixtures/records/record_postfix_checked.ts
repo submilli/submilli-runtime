@@ -3,7 +3,7 @@ function bump(values: Record<"x" | "y", number>, key: "x" | "y"): number {
 }
 function main(): void {
   const values: Record<"x" | "y", number> = { x: 1, y: 2 };
-  const writable: Record<string, unknown> = values;
+  const writable = values as Record<string, unknown>;
   writable["x"] = "10";
   let caught = false;
   try { const before = bump(values, "x"); }

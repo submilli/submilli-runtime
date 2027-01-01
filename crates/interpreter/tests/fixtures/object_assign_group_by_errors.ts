@@ -5,8 +5,9 @@ class PartialTarget {
   set c(value: number) { writes += "c"; }
 }
 class ThrowingValue {
-  done: false = false;
+  done: false | undefined = false;
   get value(): number { throw new Error("value failed"); }
+  set value(value: number) {}
 }
 function main(): void {
   let message = "";

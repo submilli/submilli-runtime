@@ -1,6 +1,6 @@
 // `asserts x`: after the call, the argument is truthy.
 function assertDefined<T>(x: T | null | undefined): asserts x {
-  if (x === null || x === undefined) throw new Error("missing");
+  if (!x) throw new Error("missing");
 }
 
 function length(s: string | undefined): number {

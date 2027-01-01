@@ -212,7 +212,7 @@ pub fn emit_coerce_to_slot(
     let target_val = ctx.symbols.value_type(target_ty)?;
     let target_is_rest = crate::codegen::closure_coercions::is_rest_function(target_ty);
     if source_val == target_val
-        && !crate::codegen::closure_coercions::packs_rest_arguments(source_ty, target_is_rest)
+        && !crate::codegen::closure_coercions::rest_convention_differs(source_ty, target_is_rest)
     {
         return Ok(());
     }
@@ -252,9 +252,9 @@ pub fn emit_coerce_to_wasm_slot_with_rest(
     target_is_rest: bool,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let source_val = ctx.symbols.value_type(source_ty)?;
-    let packs_same_arity_rest =
-        crate::codegen::closure_coercions::packs_rest_arguments(source_ty, target_is_rest);
-    if source_val == target_val && !packs_same_arity_rest {
+    let convention_differs =
+        crate::codegen::closure_coercions::rest_convention_differs(source_ty, target_is_rest);
+    if source_val == target_val && !convention_differs {
         return Ok(());
     }
     // A `never`-typed argument comes from a call that always throws, so this

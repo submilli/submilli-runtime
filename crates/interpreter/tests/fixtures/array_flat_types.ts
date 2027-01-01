@@ -20,7 +20,7 @@ function main(): void {
   const xs: number[][][] = [[[1, 2]], [[3]]];
   const one: number[][] = xs.flat();
   const two: number[] = xs.flat(2);
-  const deep: number[] = xs.flat(21);
+  const deep = flatten(xs, 21);
   const dynamic = flatten(xs, 2);
   assert(JSON.stringify(one) === "[[1,2],[3]]", "default depth");
   assert(JSON.stringify(two) === "[1,2,3]", "literal depth");
@@ -41,8 +41,8 @@ function main(): void {
   assert(JSON.stringify(missing) === "[[1,2],[3]]", "undefined uses runtime default");
   assert(JSON.stringify(varied) === "[[[1,2]],[[3]]]", "union depth zero");
   assert(JSON.stringify(readonlyFlat([[8], [9]])) === "[8,9]", "readonly arrays");
-  const negative: number[][][][] = xs.flat(-1);
-  const fractional: number[] = xs.flat(1.5);
+  const negative = flatten(xs, -1);
+  const fractional = flatten(xs, 1.5);
   assert(JSON.stringify(negative) === "[[[1,2]],[[3]]]", "negative runtime depth is zero");
   assert(JSON.stringify(fractional) === "[[1,2],[3]]", "fractional runtime depth truncates");
   assert(JSON.stringify(genericFlat([[10], [11]])) === "[10,11]", "generic element type");

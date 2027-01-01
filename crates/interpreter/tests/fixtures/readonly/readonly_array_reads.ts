@@ -39,7 +39,7 @@ function swap(pair: readonly [number, string]): [string, number] {
 }
 
 function lengthOf(value: readonly number[] | string): number {
-  if (Array.isArray(value)) {
+  if (typeof value !== "string" && Array.isArray(value)) {
     const list: readonly number[] = value;
     return list.length;
   }

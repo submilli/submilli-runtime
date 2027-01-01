@@ -1,0 +1,5 @@
+# A mutable static that a readonly static shadows in an intermediate ancestor,
+# which the consumer doesn't import.
+# name           dir     deps                       root
+@test/hidden     hidden  -
+main             app     @test/hidden               root

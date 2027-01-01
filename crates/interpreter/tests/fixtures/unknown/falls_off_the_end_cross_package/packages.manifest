@@ -1,0 +1,5 @@
+# A function or method of an imported package returning `unknown` that ends
+# without a `return` yields `undefined` across the package boundary.
+# name         dir   deps         root
+@test/maybe    lib   -
+main           app   @test/maybe  root

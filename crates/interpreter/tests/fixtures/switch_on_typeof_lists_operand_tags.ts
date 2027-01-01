@@ -1,13 +1,16 @@
 // A switch on a `typeof` value needs no `default` and need not list every
 // tag: it lists the tags its operand can have and falls through otherwise.
 function describe(x: string | number): string {
+  let kind = "other";
   switch (typeof x) {
     case "string":
-      return "text";
+      kind = "text";
+      break;
     case "number":
-      return "count";
+      kind = "count";
+      break;
   }
-  return "other";
+  return kind;
 }
 
 function classify(x: unknown): string {

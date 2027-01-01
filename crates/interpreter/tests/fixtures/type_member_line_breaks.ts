@@ -10,11 +10,6 @@ interface Counts {
   [key: string]: string[];
 }
 
-interface Lookup {
-  size: number
-  (key: string): number
-}
-
 type Methods = {
   names(): string[]
   [key: string]: () => string[];

@@ -12,6 +12,7 @@ class GetterOptions {
   get cause(): unknown {
     return "from getter";
   }
+  set cause(value: unknown) {}
 }
 class Quiet extends Error {
   constructor(message?: string) {

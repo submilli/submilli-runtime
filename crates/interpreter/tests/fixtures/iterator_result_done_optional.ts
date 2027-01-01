@@ -58,14 +58,23 @@ class GetterEnd {
   get done(): true {
     return true;
   }
+  set done(flag: true) {
+    throw new Error("a result is only read");
+  }
 }
 class GetterYield<T> {
   constructor(readonly item: T) {}
   get done(): false {
     return false;
   }
+  set done(flag: false | undefined) {
+    throw new Error("a result is only read");
+  }
   get value(): T {
     return this.item;
+  }
+  set value(item: T) {
+    throw new Error("a result is only read");
   }
 }
 function getters<T>(items: T[]): Iterable<T> {

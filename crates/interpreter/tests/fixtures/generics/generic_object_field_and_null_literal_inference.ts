@@ -26,7 +26,7 @@ function pair<T>(p: { a: T; b: T }): T | null {
 }
 
 class Box<T> {
-  value: T;
+  readonly value: T;
   constructor(value: T) {
     this.value = value;
   }

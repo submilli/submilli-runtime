@@ -1,5 +1,6 @@
 interface Hook { run?(value: number): number; }
 class Holder { run?(value: number): number; }
+class FieldHolder { run?: (value: number) => number; }
 function invoke(hook: Hook): number | undefined { return hook.run?.(3); }
 function main(): void {
   const empty: Hook = {};
@@ -8,6 +9,8 @@ function main(): void {
   assert(invoke(provided) === 4);
   const holder = new Holder();
   assert(holder.run?.(1) === undefined);
-  holder.run = (value: number): number => value * 2;
-  assert(holder.run?.(3) === 6);
+  const fieldHolder = new FieldHolder();
+  assert(fieldHolder.run?.(1) === undefined);
+  fieldHolder.run = (value: number): number => value * 2;
+  assert(fieldHolder.run?.(3) === 6);
 }

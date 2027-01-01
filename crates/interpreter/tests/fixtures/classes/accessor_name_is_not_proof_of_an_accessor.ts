@@ -14,11 +14,11 @@ interface Bar {
 
 class RealAccessor implements Foo {
   private n: number = 3;
-  get x(): number {
+  get x(): number | undefined {
     return this.n * this.n;
   }
-  set x(v: number) {
-    this.n = v;
+  set x(v: number | undefined) {
+    this.n = v ?? 0;
   }
 }
 

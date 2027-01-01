@@ -13,7 +13,7 @@ function main(): void {
   assert(optionalLiteral(values) === 1);
   assert(optional(null) === undefined);
   assert(optionalLiteral({}) === undefined);
-  const wide: Record<string, unknown> = values;
+  const wide = values as Record<string, unknown>;
   wide["x"] = "wrong";
   let errors = 0;
   try { dot(values); } catch (e: Error) { assert(e.name === "TypeError"); errors += 1; }

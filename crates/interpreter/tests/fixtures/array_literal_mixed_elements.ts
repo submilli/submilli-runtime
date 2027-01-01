@@ -85,11 +85,12 @@ function main(): void {
   const spreadCall = [1, ...[txns[0].createdAt.slice(0, 4)]];
   const spreadCallTyped: (number | string)[] = spreadCall;
   assert(spreadCallTyped.join(",") === "1,2026", "a spread source holding a call");
-  const seen = [{ name: "a", ids: new Set<number>() }, { name: "b", ids: new Set() }];
-  seen[1].ids.add(3);
-  const byKey = [[new Map<string, number>()], [new Map()]];
-  byKey[1][0].set("k", 4);
-  assert(seen[1].ids.size === 1 && byKey[1][0].get("k") === 4, "the earlier type when it fits");
+  const seen = [{ name: "a", ids: [1] }, { name: "b", ids: [] }];
+  seen[1].ids.push(3);
+  const byKey = [[[1]], [[]]];
+  byKey[1][0].push(4);
+  const filled: number = seen[1].ids.length + byKey[1][0].length;
+  assert(filled === 2, "the earlier type when it fits");
   // An element inferred twice still runs once.
   const counted = [["x"], [bump(), bump()]];
   assert(JSON.stringify(counted) === '[["x"],[1,2]]' && calls === 2, "effects run once");
@@ -99,26 +100,6 @@ function main(): void {
   const written = [[true], [cell, (cell = 2)]];
   const writtenTyped: ((string | number)[] | boolean[])[] = written;
   assert(JSON.stringify(writtenTyped) === '[[true],["a",2]]', "an element that writes");
-  let nextId = 1;
-  const buckets = [{ id: nextId++, seen: new Set<string>() }, { id: nextId++, seen: new Set() }];
-  buckets[1].seen.add("x");
-  assert(nextId === 3 && buckets[1].seen.size === 1, "a writing element that fits the earlier type");
-  // Growing an evolving array is a write too.
-  let grown = [];
-  grown.push("s");
-  const grownRows = [[true], [grown, grown.push(1)]];
-  const grownRowsTyped: (boolean[] | (number | string[])[])[] = grownRows;
-  assert(JSON.stringify(grownRowsTyped) === '[[true],[["s",1],2]]', "an element that grows an array");
-  let grownOptionally = [];
-  grownOptionally.push("s");
-  const optionalRows = [[true], [grownOptionally, grownOptionally.push?.(1)]];
-  const optionalRowsTyped: (boolean[] | (number | string[])[])[] = optionalRows;
-  assert(JSON.stringify(optionalRowsTyped) === '[[true],[["s",1],2]]', "an optional call that grows an array");
-  let grownChained = [];
-  grownChained.push("s");
-  const chainedRows = [[true], [grownChained, grownChained?.push(1)]];
-  const chainedRowsTyped: (boolean[] | (number | string[])[])[] = chainedRows;
-  assert(JSON.stringify(chainedRowsTyped) === '[[true],[["s",1],2]]', "an optional chain that grows an array");
 
   // Arrays of different element types join as a union of array types.
   const nested = [[1], ["x"]];

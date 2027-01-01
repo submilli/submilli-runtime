@@ -4,6 +4,17 @@ function catchesRangeError(action: () => void): boolean {
 function catchesTypeError(action: () => void): boolean {
   try { action(); return false; } catch (e) { return e instanceof TypeError; }
 }
+interface DateFields {
+  year?: number; month?: number; day: number;
+  calendar?: string; era?: string; eraYear?: number; monthCode?: string;
+}
+type Options = { overflow?: "constrain" | "reject" };
+// Gives `value` at the type of `like`, whatever it holds.
+function untyped<T>(value: unknown, like: T): T {
+  const held: { value: T } = { value: like };
+  (held as { value: unknown }).value = value;
+  return held.value;
+}
 function main(): void {
   assert(Temporal.PlainDate.from({ year: 2023, month: 13, day: 1 }).month === 12, "default constrain");
   assert(catchesRangeError(() => { Temporal.PlainDate.from({ year: 2023, month: 13, day: 1 }, { overflow: "reject" }); }), "reject month");
@@ -33,9 +44,9 @@ function main(): void {
   assert(Temporal.PlainDate.from({ year: 2023, month: 5, day: 18, calendar: "ISO8601" }).month === 5, "ISO calendar is case insensitive");
   assert(catchesRangeError(() => { Temporal.PlainDate.from({ month: Infinity, day: 1 }); }), "prepare fields before checking missing year");
   assert(catchesRangeError(() => { Temporal.PlainDateTime.from({ month: Infinity, day: 1 }); }), "datetime prepares fields before missing year");
-  const missingDay = (((): unknown => ({ year: 2023, month: 5 })) as () => { year: number; month: number; day: number });
+  const missingDay = (): DateFields => untyped<DateFields>({ year: 2023, month: 5 }, { day: 1 });
   assert(catchesTypeError(() => { Temporal.PlainDate.from(missingDay()); }), "missing day at erased boundary");
-  const invalidOptions = (((): unknown => ({ overflow: "invalid" })) as () => { overflow: "reject" });
+  const invalidOptions = (): Options => untyped<Options>({ overflow: "invalid" }, {});
   assert(catchesTypeError(() => { Temporal.PlainDate.from({ month: 1, day: 1 }, invalidOptions()); }), "date fields required before overflow");
   assert(catchesRangeError(() => { Temporal.PlainYearMonth.from({}, invalidOptions()); }), "year-month validates overflow before required fields");
   assert(catchesRangeError(() => { Temporal.PlainTime.from({}, invalidOptions()); }), "time validates overflow before empty bag");
@@ -44,7 +55,7 @@ function main(): void {
   const options = (): { overflow: "reject" } => { trace += "options"; return { overflow: "reject" }; };
   Temporal.PlainDate.from(input(), options());
   assert(trace === "inputoptions", "argument evaluation order and side effects");
-  const erased = (value: unknown): (() => { overflow: "reject" }) => ((() => value) as () => { overflow: "reject" });
+  const erased = (value: unknown): (() => Options) => () => untyped<Options>(value, {});
   for (const value of [null, true, 1, "reject", 1n]) {
     assert(catchesTypeError(() => { Temporal.PlainDate.from("2023-05-18", erased(value)()); }), "primitive options must throw TypeError");
     assert(catchesTypeError(() => { Temporal.PlainTime.from({ hour: 12 }, erased(value)()); }), "time primitive options must throw TypeError");

@@ -4,10 +4,10 @@ function main(): void {
     JSON.stringify(instant) === "\"2024-03-09T15:30:45.123Z\"",
     "Instant JSON.stringify uses ISO string"
   );
-  const instantUnknown: unknown = instant;
+  const instantObject: {} = instant;
   assert(
-    instantUnknown.toJson() === "\"2024-03-09T15:30:45.123Z\"",
-    "Instant unknown.toJson uses Temporal vtable"
+    instantObject.toJson() === "\"2024-03-09T15:30:45.123Z\"",
+    "toJson of an Instant held as `{}` uses Temporal vtable"
   );
   assert(instant.toJSON() === "2024-03-09T15:30:45.123Z", "Instant toJSON returns ISO string");
   const duration: Temporal.Duration = Temporal.Duration.from("PT1H30M");

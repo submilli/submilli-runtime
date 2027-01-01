@@ -1,9 +1,9 @@
 interface Bag { tag: string; note?: string; }
 class Acc implements Bag {
   tag: string = "a";
-  private held: string = "i";
-  get note(): string { return this.held; }
-  set note(v: string) { this.held = v; }
+  private held: string | undefined = "i";
+  get note(): string | undefined { return this.held; }
+  set note(v: string | undefined) { this.held = v; }
   private get secret(): string { return "hidden"; }
 }
 class Child extends Acc { extra: number = 2; }

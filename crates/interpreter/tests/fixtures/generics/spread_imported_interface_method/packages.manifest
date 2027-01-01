@@ -1,0 +1,5 @@
+# A spread of an imported interface's value copies its generic method, which a
+# call through the copy takes type arguments for.
+# name         dir   deps         root
+@test/ident    lib   -
+main           app   @test/ident  root

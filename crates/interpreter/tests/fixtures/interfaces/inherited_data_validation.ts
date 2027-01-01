@@ -1,5 +1,5 @@
 interface Named { name: string; }
-interface Generic<T> { value: T; optional?: T; }
+interface Generic<T> { readonly value: T; optional?: T; }
 type Other = { enabled: boolean; name: string; };
 interface Pet<T> extends Generic<T>, Other { age: number; }
 interface Narrow extends Generic<number | string> { value: number; }

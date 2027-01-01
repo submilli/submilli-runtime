@@ -16,7 +16,8 @@ function main(): void {
 
   const r: Record<string, () => string> = {};
   assert(String(r) === "[object Object]", "an empty record");
-  r["toString"] = () => "rec";
+  const key: string = "toString";
+  r[key] = () => "rec";
   assert(String(r) === "rec", "String finds the record's entry");
   assert(`${r}` === "rec", "and so does interpolation");
 }

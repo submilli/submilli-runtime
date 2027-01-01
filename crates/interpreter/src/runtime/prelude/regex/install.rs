@@ -778,8 +778,8 @@ const REPLACER_ARITY: usize = 8;
 
 /// `replace`'s and `replaceAll`'s replacement: a template string, or a
 /// function of the match. tsc's lib types it `(substring: string, ...args:
-/// any[]) => string`; a fixed-arity function can't stand for a rest one here,
-/// so the arguments after the match are optional `unknown`s instead.
+/// any[]) => string`; the front ends take no function of fixed parameters for
+/// a rest one, so the arguments after the match are optional `unknown`s instead.
 pub(crate) fn replacement_type() -> Type {
     let mut params = vec![Type::String];
     params.resize(REPLACER_ARITY, Type::Unknown);

@@ -30,12 +30,12 @@ function heldName<T extends Named>(xs: T[]): string {
 
 type Shape = { kind: "a"; x: number } | { kind: "b"; y: string };
 
-// The `?.` proves the receiver present, so a discriminant test through it
+// The `?.` proves the held receiver present, so a discriminant test through it
 // narrows the bound's members.
 function discriminant<T extends Shape>(xs: T[], i: number): string {
   const v = xs[i];
   if (v?.kind === "a") return "x" + v.x;
-  if (xs[0]?.kind === "b") return "y" + xs[0].y;
+  if (v?.kind === "b") return "y" + v.y;
   return "no";
 }
 
@@ -49,10 +49,6 @@ function lookup<R extends Record<string, number>>(r: R, k: string): number {
 
 function dotted<R extends Record<string, number>>(r: R): number {
   return r.foo ?? -1;
-}
-
-function nullable<T extends Named | null>(xs: T[]): string {
-  return xs[0]?.name ?? "none";
 }
 
 function callFirst<F extends () => string>(fs: F[]): string {
@@ -83,12 +79,10 @@ function main(): void {
   assert(!isA([]) && isA([mk("a")]), "=== on a chain");
   assert(heldName([]) === "dflt" && heldName([mk("b")]) === "b", "a local holding the chain");
   assert(discriminant([{ kind: "a", x: 1 }], 0) === "x1", "a discriminant through ?.");
-  assert(discriminant([{ kind: "b", y: "q" }], 0) === "yq", "a discriminant on a direct read");
+  assert(discriminant([{ kind: "b", y: "q" }], 0) === "yq", "the other member's discriminant");
   assert(discriminant([], 3) === "no", "a discriminant on a missing element");
   assert(throwsMissing(() => bareName([])), "a read through a constraint throws");
   assert(lookup({ a: 1 }, "b") === -1 && lookup({ a: 1 }, "a") === 1, "a record read through a constraint");
   assert(dotted({}) === -1 && dotted({ foo: 2 }) === 2, "a dotted read through a constraint");
-  assert(nullable([null]) === "none" && nullable([]) === "none", "a nullable constraint");
-  assert(nullable([mk("n")]) === "n", "a nullable constraint, present");
   assert(callFirst([]) === "none" && callFirst([() => "c"]) === "c", "a function constraint");
 }

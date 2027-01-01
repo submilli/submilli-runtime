@@ -1,6 +1,6 @@
 // A block-bodied closure typed `unknown` only by where it is used takes
-// `unknown` as its return type: its returns need not agree, a bare `return;`
-// yields `undefined`, and it may fall off the end.
+// `unknown` as its return type: its returns need not agree, and a bare
+// `return;` yields `undefined`.
 interface Handler {
   handle: (flag: boolean) => unknown;
 }
@@ -10,6 +10,7 @@ class Holder {
     if (flag) {
       return 1;
     }
+    return undefined;
   };
 }
 

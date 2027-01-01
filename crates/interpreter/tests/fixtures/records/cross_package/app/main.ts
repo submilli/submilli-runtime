@@ -7,7 +7,7 @@ function main(): void {
   assert(read(values, "absent") === undefined);
   assert(JSON.stringify(values) === '{"count":1,"new":3}');
   assert(readOptional(values) === 1);
-  const wide: Record<string, unknown> = values;
+  const wide = values as Record<string, unknown>;
   wide["count"] = "wrong";
   let errors = 0;
   try { const count = values.count; } catch (e: Error) { assert(e.name === "TypeError"); errors += 1; }

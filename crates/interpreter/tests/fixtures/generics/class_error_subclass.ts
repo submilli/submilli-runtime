@@ -18,13 +18,17 @@ function boom<T>(payload: T): void {
   throw new Wrapped(payload, "bad");
 }
 
+function isWrapped(e: Error): e is Wrapped<unknown> {
+  return e instanceof Wrapped;
+}
+
 function main(): void {
   let seen = 0;
   try {
     boom("s");
   } catch (e) {
-    assert(e instanceof Wrapped, "generic Error subclass narrows via instanceof");
-    if (e instanceof Wrapped) {
+    assert(isWrapped(e), "generic Error subclass narrows via instanceof");
+    if (isWrapped(e)) {
       assert(e.message === "bad", "inherited Error field");
       assert(e.describe() === "bad:\"s\"", "method mixing this.message and T");
       seen = seen + 1;
@@ -33,7 +37,7 @@ function main(): void {
   try {
     boom(7);
   } catch (e) {
-    if (e instanceof Wrapped) {
+    if (isWrapped(e)) {
       assert(e.message === "bad", "the generic subclass at a second instantiation");
       const p: unknown = e.payload;
       assert(typeof p === "number" && p === 7, "payload at a second instantiation");

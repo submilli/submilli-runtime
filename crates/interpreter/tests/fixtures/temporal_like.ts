@@ -1,5 +1,8 @@
 interface DateFields { year: number; month: number; day: number; }
-class Expiry { year: number = 2023; month: number = 5; day: number = 18; }
+class Expiry {
+  year?: number = 2023; month?: number = 5; day: number = 18;
+  calendar?: string; era?: string; eraYear?: number; monthCode?: string;
+}
 function main(): void {
   const date = Temporal.PlainDate.from({ year: 2023, month: 5, day: 18 });
   assert(date.toString() === "2023-05-18", "date bag");

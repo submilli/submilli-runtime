@@ -320,6 +320,12 @@ pub(super) fn rebind_body(
         struct_type_index: metadata,
         field_index: 2,
     });
+    ins(Instruction::LocalGet(0));
+    ins(Instruction::RefCastNonNull(HeapType::Concrete(metadata)));
+    ins(Instruction::StructGet {
+        struct_type_index: metadata,
+        field_index: super::call_arguments::ENDS_IN_REST_FIELD,
+    });
     ins(Instruction::StructNew(metadata));
     ins(Instruction::Else);
     // The generic wrapper: a new one with these descriptors, unless it

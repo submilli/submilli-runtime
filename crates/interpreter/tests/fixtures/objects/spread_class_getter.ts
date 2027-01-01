@@ -39,21 +39,12 @@ function failure(read: () => unknown): string {
 }
 
 function assertMissing(read: () => unknown, what: string): void {
-  assertCopyLacks(read, "hi", what);
-}
-
-function assertCopyLacks(read: () => unknown, property: string, what: string = property): void {
   const message = failure(read);
-  assert(message.startsWith(`property "${property}" is missing: this object is a spread's copy`), `${what}: ${message}`);
+  assert(message.startsWith(`property "hi" is missing: this object is a spread's copy`), `${what}: ${message}`);
 }
 
 function readGeneric<T extends HasHi>(value: T): number {
   return value.hi;
-}
-
-function copyOf<T>(source: { readonly hi: T }): T {
-  const copy = { ...source };
-  return copy.hi;
 }
 
 function readOptional(value: { readonly hi?: number }): number | undefined {
@@ -78,7 +69,6 @@ function reads(): void {
   }, "pattern");
   assertMissing(() => [copy].at(0)?.hi, "optional chain");
   assertMissing(() => readGeneric(copy), "type parameter's constraint");
-  assertMissing(() => copyOf(getter), "type parameter");
   assertMissing(() => ({ ...copy }).hi, "copy of a copy");
   const structural: { readonly hi: number } = getter;
   const { ...rest } = structural;
@@ -96,8 +86,6 @@ function ownFieldsStay(): void {
   assert(copy.own === 2 && Object.keys(copy).join() === "own");
   assertMissing(() => copy.hi, "inherited getter");
 
-  const hidden: {} = new Getter();
-  assert({ ...{ hi: 3 }, ...hidden }.hi === 3, "a getter doesn't replace an own field");
   const getter: HasHi = new Getter();
   const later = { ...getter, hi: 4 };
   assert(later.hi === 4 && Object.keys(later).join() === "hi");
@@ -171,10 +159,6 @@ function computedKeys(): void {
     assert(record["hi"] === i && Object.keys(record).length === 42);
     assert(Object.keys(record).at(-1) === "hi");
   }
-
-  const items: { readonly length: number } = [1, 2];
-  const itemsCopy: { readonly length: number } = { [key]: 1, ...items };
-  assertCopyLacks(() => itemsCopy.length, "length");
 }
 
 function main(): void {

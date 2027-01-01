@@ -1,17 +1,19 @@
-// A body returning `unknown` that ends without a `return`, or returns with a
-// bare `return;`, yields `undefined`.
+// A body returning `unknown` that returns with a bare `return;` or with
+// `return undefined;` yields `undefined`.
 type Anything = unknown;
 
 function pick(flag: boolean): unknown {
   if (flag) {
     return 1;
   }
+  return undefined;
 }
 
 function aliased(flag: boolean): Anything {
   if (flag) {
     return "x";
   }
+  return undefined;
 }
 
 function early(flag: boolean): unknown {
@@ -42,6 +44,7 @@ function viaFinally(flag: boolean): unknown {
   } finally {
     console.log("finally");
   }
+  return undefined;
 }
 
 class Base {
@@ -62,6 +65,7 @@ class Base {
     if (flag) {
       return true;
     }
+    return undefined;
   }
 
   skip(flag: boolean): unknown {
@@ -75,6 +79,7 @@ class Base {
     if (this.n > 0) {
       return this.n;
     }
+    return undefined;
   }
 }
 
@@ -83,6 +88,7 @@ class Derived extends Base {
     if (!flag) {
       return 7;
     }
+    return undefined;
   }
 }
 
@@ -118,6 +124,7 @@ function main(): void {
     if (flag) {
       return 2;
     }
+    return undefined;
   };
   assert(arrow(false) === undefined);
   assert(arrow(true) === 2);
@@ -131,7 +138,7 @@ function main(): void {
   assert(annotatedBare(false) === 5);
 
   // A closure typed `unknown` only by its context behaves as an annotated
-  // one: its returns need not agree, and it may fall off the end.
+  // one: its returns need not agree.
   const contextual: () => unknown = () => {
     return;
   };
@@ -148,6 +155,7 @@ function main(): void {
     if (flag) {
       return "p";
     }
+    return undefined;
   };
   assert(partial(false) === undefined);
   assert(partial(true) === "p");
@@ -156,6 +164,7 @@ function main(): void {
     if (x > 1) {
       return x;
     }
+    return undefined;
   });
   assert(mapped[0] === undefined);
   assert(mapped[1] === 2);
@@ -178,6 +187,7 @@ function main(): void {
     if (!flag) {
       return;
     }
+    return undefined;
   }
   assert(nested(false) === undefined);
   assert(nested(true) === 3);

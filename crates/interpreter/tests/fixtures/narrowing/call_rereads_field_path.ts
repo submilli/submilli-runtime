@@ -77,19 +77,15 @@ class MethodValueImpl {
   go(): number { return 2; }
 }
 
-function isMethodValue(value: PlainValue): value is MethodValue {
-  return value instanceof MethodValueImpl;
-}
-
 class InterfaceMutation {
-  value: PlainValue = new MethodValueImpl();
+  value: PlainValue | MethodValue = new MethodValueImpl();
 
   clear(): void {
     this.value = { n: 5 };
   }
 
   readAfterCall(): number {
-    if (isMethodValue(this.value)) {
+    if ("go" in this.value) {
       this.clear();
       return this.value.go();
     }

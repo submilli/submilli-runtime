@@ -23,7 +23,7 @@ function orNull<T>(x: T | null): T | null {
 }
 
 class Holder<T> {
-  value: T;
+  readonly value: T;
 
   constructor(value: T) {
     this.value = value;
