@@ -2,6 +2,7 @@
 //! live in the sibling type modules.
 
 use super::class::{TemporalClass, register_fn, wrap};
+use super::to_string::{self, Stringer, ToStringOptions};
 use crate::runtime::host::{abi_arg, abi_result};
 use crate::runtime::host_class::UniversalSlots;
 use std::collections::BTreeMap;
@@ -157,7 +158,7 @@ pub(crate) fn install_abi(
         store,
         intr,
         intr.temporal_instant.clone(),
-        instant_to_string_host,
+        instant_to_string,
         instant_equals_host,
     )?;
     let instant_vtable = define_plain_vtable(
@@ -187,7 +188,7 @@ pub(crate) fn install_abi(
         store,
         intr,
         intr.temporal_zdt.clone(),
-        zoned_date_time_to_string_host,
+        zoned_date_time_to_string,
         zoned_date_time_equals_host,
     )?;
     let zoned_date_time_vtable = define_plain_vtable(
@@ -347,8 +348,6 @@ fn define_plain_vtable(
     Ok(global)
 }
 
-pub(super) type PlainStringer =
-    fn(&mut Caller<'_, StoreData>, Rooted<StructRef>) -> wasmtime::Result<String>;
 pub(super) type PlainEquals =
     fn(&mut Caller<'_, StoreData>, Rooted<StructRef>, Rooted<StructRef>) -> wasmtime::Result<bool>;
 
@@ -356,7 +355,7 @@ fn plain_vtable_slots(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
     ty: StructType,
-    stringer: PlainStringer,
+    stringer: Stringer,
     equals_op: PlainEquals,
 ) -> wasmtime::Result<[Func; 4]> {
     let to_string_ty = intr.to_string_fn.clone();
@@ -377,7 +376,7 @@ fn plain_vtable_slots(
                     &st_ty,
                     "Temporal.Plain.toString",
                 )?;
-                let out = stringer(&mut caller, st)?;
+                let out = stringer(&mut caller, st, &ToStringOptions::default())?;
                 let s = write_submilli_string_struct(&mut caller, &out)?;
                 *abi_result(results, 0)? = Val::AnyRef(Some(s.to_anyref()));
                 Ok(())
@@ -398,7 +397,7 @@ fn plain_vtable_slots(
                     &st_ty,
                     "Temporal.Plain.toJSON",
                 )?;
-                let out = stringer(&mut caller, st)?;
+                let out = stringer(&mut caller, st, &ToStringOptions::default())?;
                 let json = serde_json::to_string(&out).map_err(|_| {
                     wasmtime::Error::msg(
                         "Temporal.Plain.toJSON: could not encode the ISO value as JSON; use a value within the supported date and time range",
@@ -551,6 +550,7 @@ pub(super) fn st_i32(
 pub(super) fn plain_to_string_date(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
     let y = st_i32(caller, st, 1, "PlainDate")?;
     let m = st_i32(caller, st, 2, "PlainDate")?;
@@ -561,12 +561,13 @@ pub(super) fn plain_to_string_date(
         i64::from(d),
         "PlainDate.toString",
     )?;
-    Ok(super::plain_date::to_string(date))
+    Ok(to_string::plain_date(date, options))
 }
 
 pub(super) fn plain_to_string_time(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
     let h = st_i32(caller, st, 1, "PlainTime")?;
     let m = st_i32(caller, st, 2, "PlainTime")?;
@@ -579,12 +580,13 @@ pub(super) fn plain_to_string_time(
         i64::from(ns),
         "PlainTime.toString",
     )?;
-    Ok(super::plain_time::to_string(t))
+    to_string::plain_time(t, options)
 }
 
 pub(super) fn plain_to_string_date_time(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
     let date = y_m_d_date(
         i64::from(st_i32(caller, st, 1, "PlainDateTime")?),
@@ -599,26 +601,47 @@ pub(super) fn plain_to_string_date_time(
         i64::from(st_i32(caller, st, 7, "PlainDateTime")?),
         "PlainDateTime.toString",
     )?;
-    Ok(super::plain_date_time::to_string(date.to_datetime(time)))
+    to_string::plain_date_time(date.to_datetime(time), options)
 }
 
 pub(super) fn plain_to_string_year_month(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
-    Ok(super::plain_year_month::to_string(
-        st_i32(caller, st, 1, "PlainYearMonth")?,
-        st_i32(caller, st, 2, "PlainYearMonth")?,
+    let year = st_i32(caller, st, 1, "PlainYearMonth")?;
+    let month = st_i32(caller, st, 2, "PlainYearMonth")?;
+    let first_day = y_m_d_date(
+        i64::from(year),
+        i64::from(month),
+        1,
+        "PlainYearMonth.toString",
+    )?;
+    Ok(to_string::plain_partial_date(
+        super::plain_year_month::to_string(year, month),
+        first_day,
+        options,
     ))
 }
 
 pub(super) fn plain_to_string_month_day(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
-    Ok(super::plain_month_day::to_string(
-        st_i32(caller, st, 1, "PlainMonthDay")?,
-        st_i32(caller, st, 2, "PlainMonthDay")?,
+    let month = st_i32(caller, st, 1, "PlainMonthDay")?;
+    let day = st_i32(caller, st, 2, "PlainMonthDay")?;
+    // The leap year Temporal gives a month-day, so that it can be February 29.
+    let in_reference_year = y_m_d_date(
+        1972,
+        i64::from(month),
+        i64::from(day),
+        "PlainMonthDay.toString",
+    )?;
+    Ok(to_string::plain_partial_date(
+        super::plain_month_day::to_string(month, day),
+        in_reference_year,
+        options,
     ))
 }
 
@@ -692,11 +715,15 @@ pub(super) fn plain_equals_month_day(
     ))
 }
 
-fn instant_to_string_host(
+pub(super) fn instant_to_string(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
-    Ok(instant_from_struct(caller, st, "Instant.toString")?.to_string())
+    to_string::instant(
+        instant_from_struct(caller, st, "Instant.toString")?,
+        options,
+    )
 }
 
 pub(super) fn instant_equals_host(
@@ -710,9 +737,11 @@ pub(super) fn instant_equals_host(
     )
 }
 
+/// `Duration`'s text without options; its `toString` reads its own.
 fn duration_to_string_host(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    _options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
     let span = span_from_duration_struct(caller, st, "Duration.toString")?;
     duration_to_string_with_options(&span, None, None, None)
@@ -734,12 +763,13 @@ fn duration_equals_host(
     Ok(true)
 }
 
-fn zoned_date_time_to_string_host(
+pub(super) fn zoned_date_time_to_string(
     caller: &mut Caller<'_, StoreData>,
     st: Rooted<StructRef>,
+    options: &ToStringOptions,
 ) -> wasmtime::Result<String> {
     let z = zoned_date_time_from_struct(caller, st, "ZonedDateTime.toString")?;
-    Ok(z.to_string())
+    to_string::zoned_date_time(&z, options)
 }
 
 fn zoned_date_time_equals_host(
@@ -857,31 +887,6 @@ fn fresh(
     } else {
         Ok(out)
     }
-}
-
-pub(super) fn reg_plain_string(
-    linker: &mut Linker<StoreData>,
-    engine: &wasmtime::Engine,
-    obj: &ValType,
-    string: &ValType,
-    iface: &str,
-    method: &str,
-    op: PlainStringer,
-) -> wasmtime::Result<()> {
-    let label = format!("{iface}.{method}");
-    register_fn(
-        linker,
-        crate::runtime::prelude::MODULE_NAME,
-        prelude_key(iface, method),
-        FuncType::new(engine, [obj.clone()], [string.clone()]),
-        move |caller, params, results| {
-            let st = as_struct_val(caller, abi_arg(params, 0)?, &label)?;
-            let out = op(caller, st)?;
-            let s = write_submilli_string_struct(caller, &out)?;
-            *abi_result(results, 0)? = Val::AnyRef(Some(s.to_anyref()));
-            Ok(())
-        },
-    )
 }
 
 pub(super) fn reg_plain_equals(
@@ -2251,23 +2256,55 @@ pub(super) fn unit_from_str(unit: &str, label: &str) -> wasmtime::Result<Unit> {
     })
 }
 
+pub(super) const ROUNDING_MODES: [(&str, RoundMode); 9] = [
+    ("ceil", RoundMode::Ceil),
+    ("floor", RoundMode::Floor),
+    ("expand", RoundMode::Expand),
+    ("trunc", RoundMode::Trunc),
+    ("halfCeil", RoundMode::HalfCeil),
+    ("halfFloor", RoundMode::HalfFloor),
+    ("halfExpand", RoundMode::HalfExpand),
+    ("halfTrunc", RoundMode::HalfTrunc),
+    ("halfEven", RoundMode::HalfEven),
+];
+
 pub(super) fn round_mode_from_str(mode: &str, label: &str) -> wasmtime::Result<RoundMode> {
-    Ok(match mode {
-        "ceil" => RoundMode::Ceil,
-        "floor" => RoundMode::Floor,
-        "expand" => RoundMode::Expand,
-        "trunc" => RoundMode::Trunc,
-        "halfCeil" => RoundMode::HalfCeil,
-        "halfFloor" => RoundMode::HalfFloor,
-        "halfExpand" => RoundMode::HalfExpand,
-        "halfTrunc" => RoundMode::HalfTrunc,
-        "halfEven" => RoundMode::HalfEven,
-        other => {
-            return Err(crate::runtime::host::range_error(format!(
-                "Temporal.{label}: unknown roundingMode {other:?}; use ceil, floor, expand, trunc, halfCeil, halfFloor, halfExpand, halfTrunc, or halfEven"
-            )));
-        }
-    })
+    find(mode, &ROUNDING_MODES)
+        .ok_or_else(|| unknown_choice(mode, "roundingMode", label, &ROUNDING_MODES))
+}
+
+/// Temporal rounds a point in time along a timeline that starts at the
+/// earliest one, so toward and away from zero are down and up, for a time
+/// before 1970 too.
+pub(super) fn as_if_positive(mode: RoundMode) -> RoundMode {
+    match mode {
+        RoundMode::Trunc => RoundMode::Floor,
+        RoundMode::Expand => RoundMode::Ceil,
+        RoundMode::HalfTrunc => RoundMode::HalfFloor,
+        RoundMode::HalfExpand => RoundMode::HalfCeil,
+        other => other,
+    }
+}
+
+/// The value of the choice that an option names.
+pub(super) fn find<T: Copy>(name: &str, choices: &[(&str, T)]) -> Option<T> {
+    choices
+        .iter()
+        .find(|(choice, _)| *choice == name)
+        .map(|(_, value)| *value)
+}
+
+pub(super) fn unknown_choice<T>(
+    value: &str,
+    option: &str,
+    label: &str,
+    choices: &[(&str, T)],
+) -> wasmtime::Error {
+    let names: Vec<&str> = choices.iter().map(|(choice, _)| *choice).collect();
+    crate::runtime::host::range_error(format!(
+        "Temporal.{label}: unknown {option} {value:?}; use one of {}",
+        names.join(", ")
+    ))
 }
 
 fn temporal_option(value: Option<&str>) -> String {
@@ -2379,7 +2416,7 @@ fn round_span_for_to_string(
     span.round(round).map_err(temporal_err("Duration.toString"))
 }
 
-fn rounding_for_fractional_second_digits(digits: u8) -> wasmtime::Result<(Unit, i64)> {
+pub(super) fn rounding_for_fractional_second_digits(digits: u8) -> wasmtime::Result<(Unit, i64)> {
     Ok(match digits {
         0 => (Unit::Second, 1),
         1 => (Unit::Millisecond, 100),
@@ -2813,20 +2850,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toString".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::String,
-                            predicate: None,
-                            doc: doc(
-                                "/** Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`). */",
-                            ),
-                            private_name: false,
-                            abstract_member: false,
-                            inherited_from: None,
-                            reads_this: false,
-                        },
+                        to_string::signature(
+                            TemporalClass::Instant,
+                            "/** Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`), optionally rounded or in a time zone. */",
+                        ),
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
                     (
@@ -3356,6 +3383,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             "/** Options for `Temporal.Duration.prototype.toString(...)`. */",
         ),
     );
+    for (name, properties, doc_text) in to_string::option_interfaces() {
+        temporal
+            .types
+            .insert(name.to_string(), opt_interface(name, properties, doc_text));
+    }
     temporal.types.insert(
         "DurationCompareOptions".to_string(),
         opt_interface(
@@ -3466,22 +3498,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toString".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::with_default(
-                                "options",
-                                temporal_ref("DurationToStringOptions"),
-                                crate::DefaultValue::Undefined,
-                            )],
-                            ret: Type::String,
-                            predicate: None,
-                            doc: doc("/** Returns the ISO 8601 duration form (e.g. `\"PT1H30M\"`), optionally rounded/formatted. */"),
-                            private_name: false,
-                            abstract_member: false,
-                            inherited_from: None,
-                            reads_this: false,
-                        },
+                        to_string::signature(
+                            TemporalClass::Duration,
+                            "/** Returns the ISO 8601 duration form (e.g. `\"PT1H30M\"`), optionally rounded/formatted. */",
+                        ),
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
                     (
@@ -3880,20 +3900,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toString".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::String,
-                            predicate: None,
-                            doc: doc(
-                                "/** Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`). */",
-                            ),
-                            private_name: false,
-                            abstract_member: false,
-                            inherited_from: None,
-                            reads_this: false,
-                        },
+                        to_string::signature(
+                            TemporalClass::ZonedDateTime,
+                            "/** Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`), optionally rounded or without some of its parts. */",
+                        ),
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
                     (
@@ -4243,7 +4253,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     insert_temporal_plain_type(
         &mut temporal,
         &temporal_prefix,
-        "PlainDate",
+        TemporalClass::PlainDate,
         "/** A calendar date (year, month, day) with no time or time zone. ISO-8601 proleptic Gregorian. */",
         &[
             ("year", "/** Calendar year. */"),
@@ -4322,7 +4332,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     insert_temporal_plain_type(
         &mut temporal,
         &temporal_prefix,
-        "PlainTime",
+        TemporalClass::PlainTime,
         "/** A wall-clock time (hour, minute, second, nanosecond) with no date or time zone. */",
         &[
             ("hour", "/** Hour of the day (0–23). */"),
@@ -4351,7 +4361,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     insert_temporal_plain_type(
         &mut temporal,
         &temporal_prefix,
-        "PlainDateTime",
+        TemporalClass::PlainDateTime,
         "/** A calendar date and wall-clock time with no time zone. */",
         &[
             ("year", "/** Calendar year. */"),
@@ -4453,7 +4463,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     insert_temporal_plain_type(
         &mut temporal,
         &temporal_prefix,
-        "PlainYearMonth",
+        TemporalClass::PlainYearMonth,
         "/** A calendar year and month with no day or time zone (e.g. `2026-06`). */",
         &[
             ("year", "/** Calendar year. */"),
@@ -4500,7 +4510,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     insert_temporal_plain_type(
         &mut temporal,
         &temporal_prefix,
-        "PlainMonthDay",
+        TemporalClass::PlainMonthDay,
         "/** A calendar month and day with no year or time zone (e.g. `06-07`). */",
         &[
             ("month", "/** Calendar month (1–12). */"),

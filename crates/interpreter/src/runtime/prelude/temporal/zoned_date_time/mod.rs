@@ -110,6 +110,13 @@ fn format_offset(seconds: i32) -> String {
     }
 }
 
+/// The offset as date-time text has it, rounded to a minute.
+pub(super) fn offset_to_minute(zoned: &Zoned) -> String {
+    let seconds = zoned.offset().seconds();
+    let minutes = (seconds.abs() + 30) / 60;
+    format_offset(seconds.signum() * minutes * 60)
+}
+
 pub(super) fn month_code(zoned: &Zoned, _: &str) -> String {
     format!("M{:02}", zoned.month())
 }

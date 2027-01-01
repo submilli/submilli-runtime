@@ -1093,7 +1093,7 @@ A point in time, to nanosecond precision.
 | `since(other: string \| Temporal.Instant \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `other` to `this` (positive if `this` is later). |
 | `subtract(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.Instant` | Returns a new Instant `d` earlier. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
-| `toString(): string` | Returns the ISO 8601 representation (e.g. `"2024-03-09T15:30:45.123Z"`). |
+| `toString(options?: Temporal.InstantToStringOptions): string` | Returns the ISO 8601 representation (e.g. `"2024-03-09T15:30:45.123Z"`), optionally rounded or in a time zone. |
 | `toZonedDateTimeISO(tz: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Project this Instant onto the IANA time zone `tz`. |
 | `until(other: string \| Temporal.Instant \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `this` to `other` (positive if `other` is later). |
 
@@ -1119,6 +1119,17 @@ Options for `Temporal.Instant.round(...)`.
 | `readonly roundingIncrement?: number` | Positive increment of `smallestUnit`; defaults to 1. |
 | `readonly roundingMode?: string` | Rounding mode; defaults to `"halfExpand"`. |
 | `readonly smallestUnit: string` | Smallest time unit to retain, from hour through nanosecond. |
+
+### `Temporal.InstantToStringOptions`
+
+Options for `Temporal.Instant.prototype.toString(...)`.
+
+| Member | Description |
+| --- | --- |
+| `readonly fractionalSecondDigits?: 0 \| 1 \| 2 \| 3 \| 4 \| 5 \| 6 \| 7 \| 8 \| 9 \| "auto"` | Exact fraction digits of the seconds to print, or `"auto"` (default) to drop trailing zeros. |
+| `readonly roundingMode?: "ceil" \| "expand" \| "floor" \| "halfCeil" \| "halfEven" \| "halfExpand" \| "halfFloor" \| "halfTrunc" \| "trunc"` | How to round to the last unit printed; defaults to `"trunc"`. |
+| `readonly smallestUnit?: "microsecond" \| "microseconds" \| "millisecond" \| "milliseconds" \| "minute" \| "minutes" \| "nanosecond" \| "nanoseconds" \| "second" \| "seconds"` | Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`. |
+| `readonly timeZone?: string \| Temporal.ZonedDateTime` | Time zone to print the instant in, with its UTC offset; `Z` (UTC) when omitted. |
 
 ### `Temporal.PlainDate`
 
@@ -1148,7 +1159,7 @@ A calendar date (year, month, day) with no time or time zone.
 | `toPlainDateTime(time?: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): Temporal.PlainDateTime` | Combines this date with `time` (default midnight) into a `PlainDateTime`. |
 | `toPlainMonthDay(): Temporal.PlainMonthDay` | The month-and-day part as a `PlainMonthDay`. |
 | `toPlainYearMonth(): Temporal.PlainYearMonth` | The year-and-month part as a `PlainYearMonth`. |
-| `toString(): string` | The ISO 8601 string form. |
+| `toString(options?: Temporal.PlainDateToStringOptions): string` | The ISO 8601 string form. |
 | `toZonedDateTime(timeZoneOrOptions: string \| Temporal.ZonedDateTime \| Temporal.PlainDateToZonedOptions): Temporal.ZonedDateTime` | Interprets this date in a time zone — pass a zone id (midnight) or `{ timeZone, plainTime? |
 | `until(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainDateFields): Temporal.PlainDate` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
@@ -1209,7 +1220,7 @@ A calendar date and wall-clock time with no time zone.
 | `toPlainMonthDay(): Temporal.PlainMonthDay` | The month-and-day part as a `PlainMonthDay`. |
 | `toPlainTime(): Temporal.PlainTime` | The wall-clock-time part as a `PlainTime`. |
 | `toPlainYearMonth(): Temporal.PlainYearMonth` | The year-and-month part as a `PlainYearMonth`. |
-| `toString(): string` | The ISO 8601 string form. |
+| `toString(options?: Temporal.PlainDateTimeToStringOptions): string` | The ISO 8601 string form. |
 | `toZonedDateTime(timeZone: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Interprets this wall clock in `timeZone`, resolving DST gaps with `compatible` disambiguation. |
 | `until(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainDateTimeFields): Temporal.PlainDateTime` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
@@ -1241,6 +1252,25 @@ Partial fields bag for `with(...)`.
 | `readonly second?: number` | Optional field; omitted fields keep the receiver's value. |
 | `readonly year?: number` | Optional field; omitted fields keep the receiver's value. |
 
+### `Temporal.PlainDateTimeToStringOptions`
+
+Options for `Temporal.PlainDateTime.prototype.toString(...)`.
+
+| Member | Description |
+| --- | --- |
+| `readonly calendarName?: "always" \| "auto" \| "critical" \| "never"` | Whether to print the calendar, `[u-ca=iso8601]`: `"always"`, or `"critical"` with a `!`; `"auto"` (default) and `"never"` leave it out. |
+| `readonly fractionalSecondDigits?: 0 \| 1 \| 2 \| 3 \| 4 \| 5 \| 6 \| 7 \| 8 \| 9 \| "auto"` | Exact fraction digits of the seconds to print, or `"auto"` (default) to drop trailing zeros. |
+| `readonly roundingMode?: "ceil" \| "expand" \| "floor" \| "halfCeil" \| "halfEven" \| "halfExpand" \| "halfFloor" \| "halfTrunc" \| "trunc"` | How to round to the last unit printed; defaults to `"trunc"`. |
+| `readonly smallestUnit?: "microsecond" \| "microseconds" \| "millisecond" \| "milliseconds" \| "minute" \| "minutes" \| "nanosecond" \| "nanoseconds" \| "second" \| "seconds"` | Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`. |
+
+### `Temporal.PlainDateToStringOptions`
+
+Options for `toString(...)` of `Temporal.PlainDate`, `PlainYearMonth` and `PlainMonthDay`.
+
+| Member | Description |
+| --- | --- |
+| `readonly calendarName?: "always" \| "auto" \| "critical" \| "never"` | Whether to print the calendar, `[u-ca=iso8601]`: `"always"`, or `"critical"` with a `!`; `"auto"` (default) and `"never"` leave it out. |
+
 ### `Temporal.PlainDateToZonedOptions`
 
 Options for `PlainDate.toZonedDateTime`.
@@ -1263,7 +1293,7 @@ A calendar month and day with no year or time zone (e.g. `06-07`).
 | `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainMonthDay \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(fields: Temporal.PlainMonthDayToDateFields): Temporal.PlainDate` | Adds a `year` to make a `PlainDate`; a Feb-29 month-day constrains to Feb-28 in a non-leap year. |
-| `toString(): string` | The ISO 8601 string form. |
+| `toString(options?: Temporal.PlainDateToStringOptions): string` | The ISO 8601 string form. |
 | `with(fields: Temporal.PlainMonthDayFields): Temporal.PlainMonthDay` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
 ### `Temporal.PlainMonthDayConstructor`
@@ -1311,7 +1341,7 @@ A wall-clock time (hour, minute, second, nanosecond) with no date or time zone.
 | `since(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
 | `subtract(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainTime` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
-| `toString(): string` | The ISO 8601 string form. |
+| `toString(options?: Temporal.PlainTimeToStringOptions): string` | The ISO 8601 string form. |
 | `until(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainTimeFields): Temporal.PlainTime` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
@@ -1339,6 +1369,16 @@ Partial fields bag for `with(...)`.
 | `readonly nanosecond?: number` | Optional field; omitted fields keep the receiver's value. |
 | `readonly second?: number` | Optional field; omitted fields keep the receiver's value. |
 
+### `Temporal.PlainTimeToStringOptions`
+
+Options for `Temporal.PlainTime.prototype.toString(...)`.
+
+| Member | Description |
+| --- | --- |
+| `readonly fractionalSecondDigits?: 0 \| 1 \| 2 \| 3 \| 4 \| 5 \| 6 \| 7 \| 8 \| 9 \| "auto"` | Exact fraction digits of the seconds to print, or `"auto"` (default) to drop trailing zeros. |
+| `readonly roundingMode?: "ceil" \| "expand" \| "floor" \| "halfCeil" \| "halfEven" \| "halfExpand" \| "halfFloor" \| "halfTrunc" \| "trunc"` | How to round to the last unit printed; defaults to `"trunc"`. |
+| `readonly smallestUnit?: "microsecond" \| "microseconds" \| "millisecond" \| "milliseconds" \| "minute" \| "minutes" \| "nanosecond" \| "nanoseconds" \| "second" \| "seconds"` | Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`. |
+
 ### `Temporal.PlainYearMonth`
 
 A calendar year and month with no day or time zone (e.g. `2026-06`).
@@ -1359,7 +1399,7 @@ A calendar year and month with no day or time zone (e.g. `2026-06`).
 | `subtract(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainYearMonth` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(fields: Temporal.PlainYearMonthToDateFields): Temporal.PlainDate` | Adds a `day` to make a `PlainDate`; the day constrains to the month length. |
-| `toString(): string` | The ISO 8601 string form. |
+| `toString(options?: Temporal.PlainDateToStringOptions): string` | The ISO 8601 string form. |
 | `until(other: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainYearMonthFields): Temporal.PlainYearMonth` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
@@ -1445,7 +1485,7 @@ An Instant paired with an IANA time zone.
 | `toPlainDate(): Temporal.PlainDate` | The wall-clock calendar date in this time zone, as a tz-free `PlainDate`. |
 | `toPlainDateTime(): Temporal.PlainDateTime` | The wall-clock date and time in this time zone, as a tz-free `PlainDateTime`. |
 | `toPlainTime(): Temporal.PlainTime` | The wall-clock time in this time zone, as a tz-free `PlainTime` (with nanosecond precision). |
-| `toString(): string` | Returns the ISO 8601 form with bracketed tz (e.g. `"2024-03-09T12:00:00+00:00[UTC]"`). |
+| `toString(options?: Temporal.ZonedDateTimeToStringOptions): string` | Returns the ISO 8601 form with bracketed tz (e.g. `"2024-03-09T12:00:00+00:00[UTC]"`), optionally rounded or without some of its parts. |
 | `until(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the calendar-aware Duration from `this` to `other`. |
 | `with(fields: Temporal.ZonedDateTimeFields): Temporal.ZonedDateTime` | Returns a copy with the listed wall-clock fields replaced (keeping the time zone); unlisted fields are kept. |
 | `withTimeZone(tz: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Same instant, different IANA time zone. |
@@ -1486,6 +1526,19 @@ Options for `Temporal.ZonedDateTime.round(...)`.
 | `readonly roundingIncrement?: number` | Positive increment of `smallestUnit`; defaults to 1. |
 | `readonly roundingMode?: string` | Rounding mode; defaults to `"halfExpand"`. |
 | `readonly smallestUnit: string` | Smallest wall-clock unit to retain, from day through nanosecond. |
+
+### `Temporal.ZonedDateTimeToStringOptions`
+
+Options for `Temporal.ZonedDateTime.prototype.toString(...)`.
+
+| Member | Description |
+| --- | --- |
+| `readonly calendarName?: "always" \| "auto" \| "critical" \| "never"` | Whether to print the calendar, `[u-ca=iso8601]`: `"always"`, or `"critical"` with a `!`; `"auto"` (default) and `"never"` leave it out. |
+| `readonly fractionalSecondDigits?: 0 \| 1 \| 2 \| 3 \| 4 \| 5 \| 6 \| 7 \| 8 \| 9 \| "auto"` | Exact fraction digits of the seconds to print, or `"auto"` (default) to drop trailing zeros. |
+| `readonly offset?: "auto" \| "never"` | `"never"` leaves out the UTC offset; defaults to `"auto"`. |
+| `readonly roundingMode?: "ceil" \| "expand" \| "floor" \| "halfCeil" \| "halfEven" \| "halfExpand" \| "halfFloor" \| "halfTrunc" \| "trunc"` | How to round to the last unit printed; defaults to `"trunc"`. |
+| `readonly smallestUnit?: "microsecond" \| "microseconds" \| "millisecond" \| "milliseconds" \| "minute" \| "minutes" \| "nanosecond" \| "nanoseconds" \| "second" \| "seconds"` | Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`. |
+| `readonly timeZoneName?: "auto" \| "critical" \| "never"` | `"never"` leaves out the time zone in brackets, and `"critical"` prints it with a `!`; defaults to `"auto"`. |
 
 | Function | Capability | Description |
 | --- | --- | --- |

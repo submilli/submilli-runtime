@@ -397,7 +397,7 @@ impl<'a> Inferer<'a> {
                     self.check_conversion_method(
                         "class",
                         m_name,
-                        &resolved_params,
+                        resolved_params.iter().all(|p| p.is_omittable() || p.rest),
                         &m_generic_names,
                         &resolved_ret,
                     );
@@ -1611,13 +1611,13 @@ impl<'a> Inferer<'a> {
         // A generic declared on the method itself is not in this map and keeps
         // its existing (lenient) treatment.
         let opaque = self.opaque_own_generics(&member.child_class)?;
-        let Some(parent_sig) = self.ancestor_method_sig(&member.child_class, &member.name, &opaque)
-        else {
+        let inherited = self.ancestor_method_sigs(&member.child_class, &member.name, &opaque);
+        let Some((_, parent_sig)) = inherited.first() else {
             return Ok(());
         };
         let child_fn = substitute_typevars(&method_fn_type(&child_sig), &opaque, &self.type_limits)
             .map_err(type_limit_at(member.span))?;
-        let parent_fn = method_fn_type(&parent_sig);
+        let parent_fn = method_fn_type(parent_sig);
         // A generic method's slot takes its type arguments; one inherited
         // from a method without type parameters doesn't, so its override
         // would run without them.
@@ -1640,9 +1640,12 @@ impl<'a> Inferer<'a> {
         // TypeScript lets an override declare fewer parameters, as any function
         // may. Submilli requires a non-rest override to spell at least the
         // inherited parameter count (an override with a rest parameter accepts
-        // trailing inherited arguments there).
+        // trailing inherited arguments there). `toString` and `toJson` are
+        // exempt: `toString(): string` is the form a class usually declares,
+        // and a built-in's takes options (`Temporal.PlainDate`'s).
         let child_has_rest = child_sig.params.last().is_some_and(|p| p.rest);
-        if !child_has_rest && child_sig.params.len() < parent_sig.params.len() {
+        let is_conversion = matches!(member.name.as_str(), "toString" | "toJson");
+        if !child_has_rest && !is_conversion && child_sig.params.len() < parent_sig.params.len() {
             self.error_with_help(
                 member.span,
                 format!(
@@ -1679,9 +1682,32 @@ impl<'a> Inferer<'a> {
                     format!("override:  {child_fn}"),
                 ]
                 .into_iter()
-                .chain(required_where_omittable(&parent_sig, &child_sig))
+                .chain(required_where_omittable(parent_sig, &child_sig))
                 .collect(),
             );
+            return Ok(());
+        }
+        // The parent's `toString` may leave out parameters that an ancestor's
+        // takes, so a call through the ancestor can pass this one an argument
+        // that the parent's signature doesn't describe.
+        if is_conversion {
+            let incompatible = inherited.iter().skip(1).find(|(_, ancestor_sig)| {
+                !super::assignable(&child_fn, &method_fn_type(ancestor_sig), self.resolver())
+            });
+            if let Some((ancestor, ancestor_sig)) = incompatible {
+                self.error_with_help(
+                    member.span,
+                    ts::incompatible_override(
+                        &member.name,
+                        self.class_name_of(&member.child_class),
+                        ancestor.clone(),
+                    ),
+                    vec![
+                        format!("inherited: {}", method_fn_type(ancestor_sig)),
+                        format!("override:  {child_fn}"),
+                    ],
+                );
+            }
         }
         Ok(())
     }
@@ -4074,31 +4100,32 @@ impl<'a> Inferer<'a> {
         }
     }
 
-    /// Nearest ancestor's signature for `method`, walking the `extends` chain
-    /// (cycle-guarded), substituted at the bindings the child's extends clause
-    /// instantiates — so an override check compares against the parent sig as
-    /// the child actually sees it. `None` when no ancestor declares it.
-    fn ancestor_method_sig(
+    /// The signature of `method` in each ancestor that declares it, nearest
+    /// first, with the ancestor's name. Walks the `extends` chain
+    /// (cycle-guarded) and substitutes the bindings the child's extends clause
+    /// instantiates — so an override check compares against the inherited sig
+    /// as the child actually sees it.
+    fn ancestor_method_sigs(
         &self,
         child: &MangledName,
         method: &str,
         own_bindings: &BTreeMap<String, Type>,
-    ) -> Option<MethodSig> {
+    ) -> Vec<(String, MethodSig)> {
+        let mut inherited = Vec::new();
         self.walk_ancestors_at(child, own_bindings, |sym, bindings| {
-            let TypeKind::Class { methods, .. } = &sym.kind else {
-                return ControlFlow::Continue(());
-            };
-            match methods.get(method) {
-                Some(sig) => {
-                    ControlFlow::Break(self.type_limits.ok_or_record(substitute_method_sig(
-                        sig,
-                        bindings,
-                        &self.type_limits,
-                    )))
-                }
-                None => ControlFlow::Continue(()),
+            if let TypeKind::Class { methods, .. } = &sym.kind
+                && let Some(sig) = methods.get(method)
+                && let Some(sig) = self.type_limits.ok_or_record(substitute_method_sig(
+                    sig,
+                    bindings,
+                    &self.type_limits,
+                ))
+            {
+                inherited.push((self.class_name_of(&sym.mangled_name), sig));
             }
-        })
+            ControlFlow::<Option<()>>::Continue(())
+        });
+        inherited
     }
 
     /// The class's *own* [`data_field`], ignoring anything inherited. Statics

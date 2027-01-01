@@ -18,17 +18,12 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         super::super::TemporalClass::PlainTime,
         super::super::like::plain_time,
     )?;
-    for method in ["toString", "toJSON"] {
-        shared::reg_plain_string(
-            linker,
-            engine,
-            obj,
-            &types.string,
-            "PlainTime",
-            method,
-            shared::plain_to_string_time,
-        )?;
-    }
+    super::super::to_string::register(
+        linker,
+        types,
+        super::super::TemporalClass::PlainTime,
+        shared::plain_to_string_time,
+    )?;
     shared::reg_plain_equals(
         linker,
         engine,

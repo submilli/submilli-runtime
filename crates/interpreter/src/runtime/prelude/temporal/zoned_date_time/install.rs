@@ -552,26 +552,12 @@ fn install_conversions(
 }
 
 fn install_strings(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
-    for method in ["toString", "toJSON"] {
-        register_fn(
-            linker,
-            MODULE_NAME,
-            shared::prelude_key("ZonedDateTime", method),
-            FuncType::new(
-                &types.engine,
-                [types.object.clone()],
-                [types.string.clone()],
-            ),
-            move |caller, params, results| {
-                let zoned =
-                    shared::zoned_date_time_from_val(caller, abi_arg(params, 0)?, "ZonedDateTime")?;
-                *abi_result(results, 0)? = Val::AnyRef(Some(
-                    write_submilli_string_struct(caller, &zoned.to_string())?.to_anyref(),
-                ));
-                Ok(())
-            },
-        )?;
-    }
+    super::super::to_string::register(
+        linker,
+        types,
+        super::super::TemporalClass::ZonedDateTime,
+        shared::zoned_date_time_to_string,
+    )?;
     register_fn(
         linker,
         MODULE_NAME,

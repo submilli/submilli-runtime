@@ -25,7 +25,7 @@ impl Overflow {
         if crate::runtime::prelude::undefined::is_undefined(caller, &options)? {
             return Ok(Self::Constrain);
         }
-        require_options_object(caller, &options)?;
+        require_options_object(caller, &options, "from")?;
         let Some(overflow) = object_field(caller, &options, "overflow")? else {
             return Ok(Self::Constrain);
         };
@@ -339,7 +339,7 @@ pub(super) fn date_time(
         .to_datetime(regulate_time(time, overflow)?))
 }
 
-fn string(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<Option<String>> {
+pub(super) fn is_string(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
     let ty: StructType = caller
         .data()
         .host_abi
@@ -347,7 +347,11 @@ fn string(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<O
         .ok_or_else(|| crate::runtime::host::fatal_host_error("Temporal: host ABI unset"))?
         .string_type
         .clone();
-    if !is_a(caller, value, &ty)? {
+    is_a(caller, value, &ty)
+}
+
+fn string(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<Option<String>> {
+    if !is_string(caller, value)? {
         return Ok(None);
     }
     let text = read_string_arg(caller, value, "Temporal.from")?;
@@ -707,6 +711,11 @@ pub(super) fn time_zone(
     if is_a(caller, value, &ty)? {
         return zoned_date_time_time_zone_id_from_val(caller, value, label);
     }
+    if !is_string(caller, value)? {
+        return Err(type_error(format!(
+            "{label}: the time zone must be a string or a Temporal.ZonedDateTime"
+        )));
+    }
     read_string_arg(caller, value, label)
 }
 
@@ -761,11 +770,16 @@ pub(super) fn zoned_value(
     zoned(caller, value, None).map(|(zoned, _)| zoned)
 }
 
-fn require_options_object(
+pub(super) fn require_options_object(
     caller: &mut Caller<'_, StoreData>,
     options: &Val,
+    label: &str,
 ) -> wasmtime::Result<()> {
-    let invalid = || type_error("Temporal.from: options must be an object or undefined");
+    let invalid = || {
+        type_error(format!(
+            "Temporal.{label}: options must be an object or undefined"
+        ))
+    };
     let Val::AnyRef(Some(reference)) = options else {
         return Err(invalid());
     };
