@@ -18,10 +18,6 @@ pub(super) fn parse(input: &str) -> Result<civil::DateTime> {
     })
 }
 
-pub(super) fn to_string(date_time: civil::DateTime) -> String {
-    date_time.to_string()
-}
-
 pub(super) fn equals(a: civil::DateTime, b: civil::DateTime) -> bool {
     a == b
 }

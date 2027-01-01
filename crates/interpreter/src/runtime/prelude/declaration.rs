@@ -38,30 +38,19 @@ pub const MODULE_NAME: &str = "submilli:prelude";
 pub(crate) fn insert_temporal_plain_type(
     temporal: &mut crate::NamespaceSymbol,
     temporal_prefix: &crate::mangle::MangledName,
-    local: &str,
+    class: super::temporal::TemporalClass,
     type_doc: &'static str,
     properties: &[(&str, &'static str)],
     extra_methods: Vec<(String, MethodSig)>,
     has_compare: bool,
 ) {
+    let local = class.local();
     let self_ref = || temporal_ref(local);
 
     let mut methods = BTreeMap::from([
         (
             "toString".to_string(),
-            MethodSig {
-                overloads: Vec::new(),
-                optional: false,
-                generics: Default::default(),
-                params: Vec::new(),
-                ret: Type::String,
-                predicate: None,
-                doc: doc("/** The ISO 8601 string form. */"),
-                private_name: false,
-                abstract_member: false,
-                inherited_from: None,
-                reads_this: false,
-            },
+            super::temporal::to_string::signature(class, "/** The ISO 8601 string form. */"),
         ),
         (
             "toJSON".to_string(),
@@ -606,12 +595,15 @@ mod tests {
                 "Temporal#Instant",
                 "Temporal#InstantConstructor",
                 "Temporal#InstantRoundOptions",
+                "Temporal#InstantToStringOptions",
                 "Temporal#PlainDate",
                 "Temporal#PlainDateConstructor",
                 "Temporal#PlainDateFields",
                 "Temporal#PlainDateTime",
                 "Temporal#PlainDateTimeConstructor",
                 "Temporal#PlainDateTimeFields",
+                "Temporal#PlainDateTimeToStringOptions",
+                "Temporal#PlainDateToStringOptions",
                 "Temporal#PlainDateToZonedOptions",
                 "Temporal#PlainMonthDay",
                 "Temporal#PlainMonthDayConstructor",
@@ -620,6 +612,7 @@ mod tests {
                 "Temporal#PlainTime",
                 "Temporal#PlainTimeConstructor",
                 "Temporal#PlainTimeFields",
+                "Temporal#PlainTimeToStringOptions",
                 "Temporal#PlainYearMonth",
                 "Temporal#PlainYearMonthConstructor",
                 "Temporal#PlainYearMonthFields",
@@ -629,6 +622,7 @@ mod tests {
                 "Temporal#ZonedDateTimeConstructor",
                 "Temporal#ZonedDateTimeFields",
                 "Temporal#ZonedDateTimeRoundOptions",
+                "Temporal#ZonedDateTimeToStringOptions",
                 "TextDecoder",
                 "TextDecoderConstructor",
                 "TextEncoder",

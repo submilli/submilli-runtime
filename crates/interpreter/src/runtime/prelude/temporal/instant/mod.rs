@@ -7,7 +7,7 @@ pub(super) use install::{declare, install};
 use std::cmp::Ordering;
 use std::str::FromStr;
 
-use jiff::{RoundMode, Span, Timestamp, TimestampDifference, TimestampRound, Zoned};
+use jiff::{Span, Timestamp, TimestampDifference, TimestampRound, Zoned};
 use num_bigint::BigInt;
 use wasmtime::Caller;
 
@@ -55,10 +55,6 @@ pub(super) fn compare(a: Timestamp, b: Timestamp) -> f64 {
         Ordering::Equal => 0.0,
         Ordering::Greater => 1.0,
     }
-}
-
-pub(super) fn to_string(ts: Timestamp) -> String {
-    ts.to_string()
 }
 
 pub(super) fn equals(a: Timestamp, b: Timestamp) -> bool {
@@ -126,27 +122,6 @@ pub(super) fn round(
                 "cannot round {ts} with {description}; choose a positive roundingIncrement that divides evenly into the next larger unit"
             ),
         )
-    })
-}
-
-pub(super) fn round_mode(mode: &str) -> Result<RoundMode> {
-    Ok(match mode {
-        // Temporal rounds along its representable timeline, whose origin is
-        // the minimum Instant rather than the Unix epoch.
-        "trunc" => RoundMode::Floor,
-        "expand" => RoundMode::Ceil,
-        "halfTrunc" => RoundMode::HalfFloor,
-        "halfExpand" => RoundMode::HalfCeil,
-        "ceil" => RoundMode::Ceil,
-        "floor" => RoundMode::Floor,
-        "halfCeil" => RoundMode::HalfCeil,
-        "halfFloor" => RoundMode::HalfFloor,
-        "halfEven" => RoundMode::HalfEven,
-        other => {
-            return Err(format!(
-                "Temporal.Instant.round: unknown roundingMode {other:?}; use ceil, floor, expand, trunc, halfCeil, halfFloor, halfExpand, halfTrunc, or halfEven"
-            ));
-        }
     })
 }
 

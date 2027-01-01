@@ -12,6 +12,7 @@ mod plain_month_day;
 mod plain_time;
 mod plain_year_month;
 pub(crate) mod shared;
+pub(crate) mod to_string;
 mod zoned_date_time;
 
 use wasmtime::{Engine, HeapType, Linker, RefType, Store, ValType};

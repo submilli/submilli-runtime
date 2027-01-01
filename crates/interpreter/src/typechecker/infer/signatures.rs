@@ -337,21 +337,28 @@ impl<'a> Inferer<'a> {
 
     /// `toString` and `toJson` fill the universal vtable slots that `String(x)`,
     /// string interpolation and `JSON.stringify` call, whose shape is fixed at
-    /// `(): string`, so a class or interface may declare them only so.
+    /// `(): string`, so an interface may declare them only so. A class's method
+    /// may also take parameters that a caller can omit: the slot then calls it
+    /// without them.
     pub(super) fn check_conversion_method(
         &mut self,
         owner: &str,
         name: &Ident,
-        params: &[Param],
+        callable_without_arguments: bool,
         generics: &[String],
         ret: &crate::Type,
     ) {
         if !matches!(name.name.as_str(), "toString" | "toJson") {
             return;
         }
-        if params.is_empty() && generics.is_empty() && self.returns_string(ret) {
+        if callable_without_arguments && generics.is_empty() && self.returns_string(ret) {
             return;
         }
+        let parameters = if owner == "class" {
+            ", with parameters only if a caller can omit them (`options?: T`),"
+        } else {
+            ""
+        };
         self.error_with_help(
             name.span,
             format!(
@@ -361,7 +368,7 @@ impl<'a> Inferer<'a> {
             vec![format!(
                 "`{}` overrides the built-in conversion used by `String(x)`, \
                  string interpolation, and `JSON.stringify`; declare it as \
-                 `{}(): string` or pick another method name",
+                 `{}(): string`{parameters} or pick another method name",
                 name.name, name.name
             )],
         );
@@ -582,7 +589,7 @@ impl<'a> Inferer<'a> {
                     self.check_conversion_method(
                         "interface",
                         &m_name,
-                        &resolved_params,
+                        resolved_params.is_empty(),
                         &m_generic_names,
                         &resolved_ret,
                     );

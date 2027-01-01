@@ -229,7 +229,7 @@ pub(crate) fn both_nan(
 }
 
 /// The number a boxed `number` holds, or `None` for any other value.
-fn boxed_number_value(
+pub(crate) fn boxed_number_value(
     caller: &mut Caller<'_, StoreData>,
     val: &Val,
 ) -> wasmtime::Result<Option<f64>> {

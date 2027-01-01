@@ -10,17 +10,17 @@ use super::super::shared::{
 };
 use super::super::{DirectTypes, shared};
 use crate::runtime::StoreData;
-use crate::runtime::host::{read_string_arg, write_submilli_string_struct};
+use crate::runtime::host::read_string_arg;
 use crate::runtime::intrinsic_types::IntrinsicTypes;
 use crate::{PackageDeclaration, Param, Type};
 
 pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
-    install_direct(
+    install_direct(linker, &types.engine, &types.intr, &types.object)?;
+    super::super::to_string::register(
         linker,
-        &types.engine,
-        &types.intr,
-        &types.object,
-        &types.string,
+        types,
+        super::super::TemporalClass::Instant,
+        shared::instant_to_string,
     )
 }
 
@@ -29,7 +29,6 @@ fn install_direct(
     engine: &wasmtime::Engine,
     intr: &IntrinsicTypes,
     obj: &ValType,
-    string: &ValType,
 ) -> wasmtime::Result<()> {
     let host = crate::runtime::prelude::MODULE_NAME;
     let obj_result = [obj.clone()];
@@ -107,22 +106,6 @@ fn install_direct(
             Ok(())
         },
     )?;
-
-    for method in ["toString", "toJSON"] {
-        register_fn(
-            linker,
-            host,
-            prelude_key("Instant", method),
-            FuncType::new(engine, [obj.clone()], [string.clone()]),
-            move |caller, params, results| {
-                let ts = instant_from_val(caller, abi_arg(params, 0)?, "Instant.toString")?;
-                let text = super::to_string(ts);
-                let value = write_submilli_string_struct(caller, &text)?;
-                *abi_result(results, 0)? = Val::AnyRef(Some(value.to_anyref()));
-                Ok(())
-            },
-        )?;
-    }
 
     register_fn(
         linker,
@@ -298,7 +281,8 @@ fn instant_round_direct(
         .smallest(unit)
         .mode(RoundMode::HalfCeil);
     if let Some(mode) = mode {
-        round = round.mode(super::round_mode(&mode).map_err(crate::runtime::host::range_error)?);
+        let mode = shared::round_mode_from_str(&mode, "Instant.round")?;
+        round = round.mode(shared::as_if_positive(mode));
     }
     if let Some(increment) = increment {
         round = round.increment(increment);

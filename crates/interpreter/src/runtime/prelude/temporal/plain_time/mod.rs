@@ -18,10 +18,6 @@ pub(super) fn parse(input: &str) -> Result<civil::Time> {
     })
 }
 
-pub(super) fn to_string(time: civil::Time) -> String {
-    time.to_string()
-}
-
 pub(super) fn equals(a: civil::Time, b: civil::Time) -> bool {
     a == b
 }
