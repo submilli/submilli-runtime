@@ -307,6 +307,31 @@ async fn a_client_that_asks_for_discovery_is_sent_back_to_initialize() {
 }
 
 #[tokio::test]
+async fn a_body_over_the_limit_is_refused_without_reading_it_all() {
+    use futures::StreamExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const CHUNK: usize = 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_in(dir.path(), NO_VFS).await;
+    // (chunks sent, status, chunks read). The body is not JSON, so rmcp answers 400
+    // when it gets that far.
+    for (chunks, status, read) in [
+        (4, StatusCode::BAD_REQUEST, 4),
+        (64, StatusCode::PAYLOAD_TOO_LARGE, 5),
+    ] {
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let counter = pulled.clone();
+        let body = Body::from_stream(futures::stream::iter(0..chunks).map(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(vec![b' '; CHUNK])
+        }));
+        let reply = h.send(request("POST").body(body).unwrap()).await;
+        assert_eq!(reply.status, status, "{chunks}: {}", reply.text);
+        assert_eq!(pulled.load(Ordering::SeqCst), read, "{chunks}");
+    }
+}
+
+#[tokio::test]
 async fn meta_variables_win_over_the_variables_header() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness_in(

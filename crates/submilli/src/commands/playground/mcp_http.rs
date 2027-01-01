@@ -12,6 +12,7 @@ use base64::Engine as _;
 use serde_json::Value;
 
 use super::client::read_feed;
+use super::host::mcp::MAX_BODY_BYTES;
 
 const SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
@@ -120,6 +121,18 @@ impl McpHttp {
     /// arrives. A notification or a response is answered with none.
     pub(crate) fn send(&self, message: &Value, mut each: impl FnMut(Value)) -> Result<(), Failure> {
         let initialize = message["method"] == "initialize";
+        let body = message.to_string();
+        // Refused here rather than by the playground, which may close the connection
+        // before it has read a body it will not take.
+        if body.len() > MAX_BODY_BYTES {
+            return Err(Failure::Refused {
+                status: 413,
+                text: format!(
+                    "the message is {} bytes, more than the {MAX_BODY_BYTES} it takes; send less",
+                    body.len()
+                ),
+            });
+        }
         let mut builder = ureq::http::Request::builder()
             .method("POST")
             .uri(&self.url)
@@ -136,7 +149,7 @@ impl McpHttp {
             builder = builder.header(SECRETS_HEADER, secrets);
         }
         let request = builder
-            .body(message.to_string())
+            .body(body)
             .map_err(|error| Failure::Unanswered(error.to_string()))?;
         let mut response = self
             .agent
@@ -378,6 +391,20 @@ mod tests {
             failure.to_string(),
             "the playground refused the request (HTTP 400): missing required variable customerId"
         );
+    }
+
+    #[test]
+    fn a_message_over_the_limit_is_refused_without_sending_it() {
+        let padded = |size: usize| {
+            let empty = json!({ "jsonrpc": "2.0", "method": "x", "params": "" });
+            let padding = "x".repeat(size - empty.to_string().len());
+            json!({ "jsonrpc": "2.0", "method": "x", "params": padding })
+        };
+        let (connection, requests) = answering(vec![reply("202 Accepted", "", "")]);
+        let over = collect(&connection, &padded(MAX_BODY_BYTES + 1)).1;
+        assert!(matches!(over, Err(Failure::Refused { status: 413, .. })));
+        assert!(requests.try_recv().is_err());
+        collect(&connection, &padded(MAX_BODY_BYTES)).1.unwrap();
     }
 
     #[test]
