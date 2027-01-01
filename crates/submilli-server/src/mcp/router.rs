@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rmcp::transport::common::http_header::HEADER_SESSION_ID;
@@ -17,6 +17,10 @@ use crate::app::AppState;
 use crate::handlers::execute::blueprint_miss_message;
 use crate::mcp::server::SubmilliMcp;
 use crate::mcp::session::{RmcpSessionStore, VfsSessionManager, initialize_binding_error};
+
+/// The most a POST body may hold. Our check of `initialize` reads the body before
+/// rmcp does, so both get this limit.
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) struct McpService {
     transport: StreamableHttpService<SubmilliMcp, VfsSessionManager>,
@@ -113,7 +117,8 @@ pub(crate) async fn mcp_handler(
 /// Reject an `initialize` whose `${vars.NAME}` bindings don't satisfy the
 /// blueprint, with a logged 400. Buffering the body lets us inspect it and hand
 /// the exact bytes onward; a non-`initialize` or unparseable body passes straight
-/// through for rmcp to handle.
+/// through for rmcp to handle. A body over [`MAX_BODY_BYTES`] is a 413, and is read
+/// no further than that.
 async fn reject_invalid_variables(
     name: &str,
     blueprint: &Blueprint,
@@ -123,13 +128,11 @@ async fn reject_invalid_variables(
         return Ok(req);
     }
     let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-        // An unreadable body is rmcp's to reject (it returns its own error); we
-        // can't reconstruct it, so surface a 400 rather than a silent hang.
-        return Err(Box::new(
-            (StatusCode::BAD_REQUEST, "unreadable request body").into_response(),
-        ));
-    };
+    let mut limited = Request::from_parts(parts.clone(), body);
+    DefaultBodyLimit::max(MAX_BODY_BYTES).apply(&mut limited);
+    let bytes = Bytes::from_request(limited, &())
+        .await
+        .map_err(|rejection| Box::new(rejection.into_response()))?;
     if let Some(err) = initialize_binding_error(blueprint, &parts, &bytes) {
         tracing::warn!(blueprint = name, error = %err, "rejecting MCP initialize: invalid bindings");
         return Err(Box::new((StatusCode::BAD_REQUEST, err).into_response()));
@@ -153,6 +156,7 @@ fn get_or_build(state: &AppState, name: &str, blueprint: &Blueprint) -> Arc<McpS
     // — the key `lastRun` stores its run under.
     let mut config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(true)
+        .with_max_request_body_bytes(MAX_BODY_BYTES)
         .with_sse_retry(None);
     if let Some(hosts) = state.mcp_allowed_hosts() {
         config = config.with_allowed_hosts(hosts.to_vec());
@@ -185,6 +189,7 @@ fn get_or_build(state: &AppState, name: &str, blueprint: &Blueprint) -> Arc<McpS
 
 #[cfg(test)]
 mod tests {
+    use futures::StreamExt;
     use rmcp::transport::common::http_header::{EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE};
     use serde_json::{Value, json};
 
@@ -208,6 +213,42 @@ mod tests {
             .await
             .unwrap()
             .status()
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_is_refused_without_reading_it_all() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const CHUNK: usize = 1024 * 1024;
+        let state = AppState::new(crate::config::test_config()).await.unwrap();
+        let blueprint = submilli_blueprint::parse("name: test\n").unwrap();
+        state.blueprints().upsert(blueprint).await.unwrap();
+        // (chunks sent, status, chunks read). The body is not JSON, so rmcp answers
+        // 400 when it gets that far.
+        for (chunks, status, read) in [
+            (4, StatusCode::BAD_REQUEST, 4),
+            (64, StatusCode::PAYLOAD_TOO_LARGE, 5),
+        ] {
+            let pulled = Arc::new(AtomicUsize::new(0));
+            let counter = pulled.clone();
+            let body = Body::from_stream(futures::stream::iter(0..chunks).map(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::io::Error>(vec![b' '; CHUNK])
+            }));
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/test")
+                .header("host", "localhost")
+                .header("content-type", JSON_MIME_TYPE)
+                .header(
+                    "accept",
+                    format!("{JSON_MIME_TYPE}, {EVENT_STREAM_MIME_TYPE}"),
+                )
+                .body(body)
+                .unwrap();
+            let response = crate::app(state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{chunks}");
+            assert_eq!(pulled.load(Ordering::SeqCst), read, "{chunks}");
+        }
     }
 
     #[tokio::test]

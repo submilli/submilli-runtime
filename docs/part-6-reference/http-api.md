@@ -51,7 +51,7 @@ refused before the endpoint runs, with a plain-text body:
 | --- | --- | --- |
 | `400` | Body is not JSON | `Failed to parse the request body as JSON: key must be a string at line 1 column 2` |
 | `400` | Required query parameter missing | ``Failed to deserialize query string: missing field `name` `` |
-| `413` | Body over 2 MiB | `Failed to buffer the request body: length limit exceeded` |
+| `413` | Body over the limit | `Failed to buffer the request body: length limit exceeded` |
 | `415` | No `Content-Type: application/json` | ``Expected request with `Content-Type: application/json` `` |
 | `422` | JSON of the wrong shape | ``Failed to deserialize the JSON body into the target type: missing field `code` at line 1 column 20`` |
 

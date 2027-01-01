@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -39,6 +39,10 @@ mod tests;
 
 use session::{EXPLICIT_DELETE, HostSessionManager, HostSessionStore, initialize_binding_error};
 use tools::SubmilliMcp;
+
+/// The most a POST body may hold. Our check of `initialize` reads the body before
+/// rmcp does, so both get this limit.
+pub(crate) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// What the endpoint's sessions and tools share.
 #[derive(Clone)]
@@ -105,6 +109,7 @@ impl McpEndpoint {
         // Default loopback Host checks and stateful session recovery remain on.
         let mut config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(true)
+            .with_max_request_body_bytes(MAX_BODY_BYTES)
             .with_sse_retry(None);
         config.session_store = Some(Arc::new(HostSessionStore::new(
             Arc::clone(&shared),
@@ -218,7 +223,8 @@ fn storage_unavailable(error: &anyhow::Error) -> Response {
 }
 
 /// Refuse, with a 400, an `initialize` whose variables or secrets do not satisfy
-/// `blueprint`. Anything else passes through for rmcp.
+/// `blueprint`. Anything else passes through for rmcp. A body over
+/// [`MAX_BODY_BYTES`] is a 413, and is read no further than that.
 async fn reject_invalid_variables(
     blueprint: &Blueprint,
     req: Request,
@@ -227,11 +233,11 @@ async fn reject_invalid_variables(
         return Ok(req);
     }
     let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-        return Err(Box::new(
-            (StatusCode::BAD_REQUEST, "unreadable request body").into_response(),
-        ));
-    };
+    let mut limited = Request::from_parts(parts.clone(), body);
+    DefaultBodyLimit::max(MAX_BODY_BYTES).apply(&mut limited);
+    let bytes = Bytes::from_request(limited, &())
+        .await
+        .map_err(|rejection| Box::new(rejection.into_response()))?;
     if let Some(err) = initialize_binding_error(blueprint, &parts, &bytes) {
         return Err(Box::new((StatusCode::BAD_REQUEST, err).into_response()));
     }
