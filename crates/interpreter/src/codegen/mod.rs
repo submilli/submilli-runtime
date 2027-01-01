@@ -2849,11 +2849,21 @@ fn record_authored_param_types(
         }
         record_authored_value_param_types(&defs.values, &defs.namespaces, defs, symbols);
         for symbol in defs.types.values().chain(defs.runtime_types.values()) {
-            let TypeKind::Class { methods, .. } = &symbol.kind else {
+            let TypeKind::Class {
+                methods, statics, ..
+            } = &symbol.kind
+            else {
                 continue;
             };
-            for (name, method) in methods {
+            let methods = methods.iter().map(|(name, method)| {
                 let key = classes::method_export_name(&symbol.mangled_name, name);
+                (key, method)
+            });
+            let statics = statics.iter().map(|(name, method)| {
+                let key = crate::mangle::static_member(&symbol.mangled_name, name);
+                (key, method)
+            });
+            for (key, method) in methods.chain(statics) {
                 if defs.runtime_functions.contains_key(&key) {
                     symbols.record_authored_fn_param_types(
                         key,
