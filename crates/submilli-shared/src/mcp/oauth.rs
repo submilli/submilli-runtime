@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use interpreter::runtime::{HttpClient, HttpRequest};
+use interpreter::stdlib::http::HttpTransportPolicy;
 use serde::Deserialize;
+use url::Url;
 
 use crate::OAuthProvider;
 use crate::secret_store::SecretStore;
@@ -35,6 +37,7 @@ pub struct TokenGrant {
 
 #[derive(Deserialize)]
 struct ProtectedResource {
+    resource: Option<String>,
     #[serde(default)]
     authorization_servers: Vec<String>,
     #[serde(default)]
@@ -166,12 +169,37 @@ async fn fetch_well_known<T: serde::de::DeserializeOwned>(
     Err(format!("no OAuth metadata found for {url}"))
 }
 
+/// Whether protected-resource metadata for `resource` applies to the MCP server
+/// at `mcp_url`: the same origin, and the server's path or a parent of it, since
+/// one document may describe every server of an origin.
+fn resource_covers(resource: &str, mcp_url: &str) -> bool {
+    let (Ok(resource), Ok(server)) = (Url::parse(resource), Url::parse(mcp_url)) else {
+        return false;
+    };
+    resource.origin() == server.origin()
+        && server
+            .path()
+            .strip_prefix(resource.path().trim_end_matches('/'))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Discover a provider's endpoints from the MCP server URL (RFC 9728 → 8414).
+///
+/// Metadata about another resource is refused, as RFC 9728 section 3.3 requires:
+/// its authorization server is not the one that protects this server.
 pub async fn discover(http: &Arc<dyn HttpClient>, mcp_url: &str) -> Result<Endpoints, String> {
     let ProtectedResource {
+        resource,
         authorization_servers,
         scopes_supported,
     } = fetch_well_known(http, mcp_url, &["oauth-protected-resource"]).await?;
+    let resource = resource.ok_or("protected-resource metadata names no resource")?;
+    if !resource_covers(&resource, mcp_url) {
+        return Err(format!(
+            "the protected-resource metadata is for `{resource}`, not for the MCP server \
+             `{mcp_url}`; check the server's `url` in the blueprint"
+        ));
+    }
     let issuer = authorization_servers
         .into_iter()
         .next()
@@ -239,6 +267,17 @@ pub async fn register_client(
     Ok(reg.client_id)
 }
 
+/// The policy of a request to a token endpoint. Its body holds the client secret
+/// and the code or refresh token, and a 307 or 308 repeats the body, so a redirect
+/// must stay on the endpoint's origin.
+pub(crate) fn token_request_policy() -> Arc<HttpTransportPolicy> {
+    Arc::new(HttpTransportPolicy {
+        allow_insecure_http: true,
+        auth_proxy_hosts: Vec::new(),
+        same_origin_redirects: true,
+    })
+}
+
 /// Exchange an authorization code (+ PKCE verifier) for a token. GitHub-aware:
 /// asks for JSON, falls back to form parsing, and treats a `200` with an `error`
 /// field as a failure.
@@ -278,7 +317,7 @@ pub async fn exchange_code(
         timeout_ms: TIMEOUT_MS,
         max_response_size: MAX_RESPONSE,
         decompress: false,
-        transport_policy: None,
+        transport_policy: Some(token_request_policy()),
         redirect_guard: None,
         recorded_as: None,
     };
@@ -337,6 +376,10 @@ impl TokenFields {
 
 #[cfg(test)]
 mod tests {
+    use interpreter::runtime::ReqwestHttpClient;
+    use interpreter::stdlib::http::HttpError;
+    use interpreter::stdlib::http::transport::{DownloadMeta, HttpResponse};
+
     use super::*;
 
     #[test]
@@ -394,6 +437,144 @@ mod tests {
         );
         assert_eq!(host_of("http://127.0.0.1:8128/x"), Some("127.0.0.1"));
         assert_eq!(host_of("notaurl"), None);
+    }
+
+    /// Serves each URL's document, and 404 for the rest.
+    struct Documents(Vec<(&'static str, serde_json::Value)>);
+
+    #[async_trait::async_trait]
+    impl HttpClient for Documents {
+        async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+            let document = self.0.iter().find(|(url, _)| *url == req.url);
+            Ok(HttpResponse {
+                status: if document.is_some() { 200 } else { 404 },
+                status_text: String::new(),
+                headers: Vec::new(),
+                body: document.map_or_else(Vec::new, |(_, body)| body.to_string().into_bytes()),
+                final_url: req.url.clone(),
+            })
+        }
+
+        async fn download(
+            &self,
+            _req: &HttpRequest,
+            _writer: &mut (dyn std::io::Write + Send),
+        ) -> Result<DownloadMeta, HttpError> {
+            unreachable!("discovery never downloads")
+        }
+    }
+
+    async fn discover_with(resource: serde_json::Value) -> Result<Endpoints, String> {
+        let http: Arc<dyn HttpClient> = Arc::new(Documents(vec![
+            (
+                "https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+                resource,
+            ),
+            (
+                "https://idp.example.com/.well-known/oauth-authorization-server",
+                serde_json::json!({
+                    "authorization_endpoint": "https://idp.example.com/authorize",
+                    "token_endpoint": "https://idp.example.com/token",
+                }),
+            ),
+        ]));
+        discover(&http, "https://mcp.example.com/mcp").await
+    }
+
+    #[tokio::test]
+    async fn discovery_uses_only_metadata_about_the_server() {
+        let endpoints = discover_with(serde_json::json!({
+            "resource": "https://mcp.example.com/mcp",
+            "authorization_servers": ["https://idp.example.com"],
+        }))
+        .await
+        .unwrap();
+        assert_eq!(endpoints.token_endpoint, "https://idp.example.com/token");
+
+        let error = discover_with(serde_json::json!({
+            "resource": "https://other.example.com/mcp",
+            "authorization_servers": ["https://idp.example.com"],
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            error.contains("https://other.example.com/mcp")
+                && error.contains("https://mcp.example.com/mcp"),
+            "{error}"
+        );
+
+        let error = discover_with(serde_json::json!({
+            "authorization_servers": ["https://idp.example.com"],
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(error.contains("names no resource"), "{error}");
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_code_exchange_does_not_follow_a_redirect_to_another_origin() {
+        let other = httpmock::MockServer::start_async().await;
+        let received = other
+            .mock_async(|when, then| {
+                when.any_request();
+                then.status(200).body(r#"{"access_token":"at"}"#);
+            })
+            .await;
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/token");
+                then.status(307).header("location", other.url("/token"));
+            })
+            .await;
+        let http: Arc<dyn HttpClient> = Arc::new(ReqwestHttpClient::default());
+
+        let result = exchange_code(
+            &http,
+            &server.url("/token"),
+            "client",
+            Some("client-secret"),
+            "code",
+            "http://127.0.0.1:8765/callback",
+            "verifier",
+        )
+        .await;
+
+        let error = result.err().unwrap();
+        assert!(error.contains("same-origin redirect"), "{error}");
+        assert_eq!(received.hits_async().await, 0);
+    }
+
+    #[test]
+    fn a_resource_covers_a_server_at_or_below_it() {
+        for (resource, server) in [
+            ("https://a.example/mcp", "https://a.example/mcp"),
+            ("https://a.example/mcp", "https://a.example/mcp/"),
+            ("https://a.example/mcp/", "https://a.example/mcp"),
+            ("https://a.example/", "https://a.example"),
+            ("https://a.example", "https://a.example/v1/mcp"),
+            ("https://a.example/v1", "https://a.example/v1/mcp"),
+            ("https://A.example:443/mcp", "https://a.example/mcp"),
+            ("https://a.example/mcp", "https://a.example/mcp?team=1"),
+        ] {
+            assert!(resource_covers(resource, server), "{resource} {server}");
+        }
+        for (resource, server) in [
+            ("https://b.example/mcp", "https://a.example/mcp"),
+            ("http://a.example/mcp", "https://a.example/mcp"),
+            ("https://a.example:8443/mcp", "https://a.example/mcp"),
+            ("https://a.example/mc", "https://a.example/mcp"),
+            ("https://a.example/mcp/team", "https://a.example/mcp"),
+            ("https://a.example/v2/mcp", "https://a.example/sse"),
+            ("https://a.example@b.example/mcp", "https://a.example/mcp"),
+            ("urn:example:mcp", "urn:example:mcp"),
+            ("mcp", "https://a.example/mcp"),
+        ] {
+            assert!(!resource_covers(resource, server), "{resource} {server}");
+        }
     }
 
     #[test]

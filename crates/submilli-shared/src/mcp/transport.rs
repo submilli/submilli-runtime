@@ -555,10 +555,34 @@ fn map_token_err(err: McpTokenError) -> McpCallError {
 /// The reqwest client rmcp drives, built on the policy's resolver. Idle pooling
 /// is off for the same reason rmcp's own default disables it: a stall on
 /// connection reuse after an unconsumed body.
+///
+/// A redirect is followed only within the origin the blueprint names. The
+/// server's `headers` are sent again on every hop, and reqwest removes only the
+/// standard credential headers from one that leaves the origin.
 pub(crate) fn policy_http_client(
     policy: &Arc<NetworkPolicy>,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    policy.client_builder().pool_max_idle_per_host(0).build()
+    let same_origin = reqwest::redirect::Policy::custom(|attempt| {
+        let target = attempt.url().origin();
+        if attempt
+            .previous()
+            .first()
+            .is_some_and(|initial| initial.origin() == target)
+        {
+            // The default policy's hop limit still applies.
+            return reqwest::redirect::Policy::default().redirect(attempt);
+        }
+        attempt.error(format!(
+            "the MCP server redirected to another origin, {}; \
+             if you trust it, use its address in the server's `url`",
+            target.ascii_serialization()
+        ))
+    });
+    policy
+        .client_builder()
+        .pool_max_idle_per_host(0)
+        .redirect(same_origin)
+        .build()
 }
 
 fn client_initialization_failure(error: reqwest::Error) -> McpCallError {
@@ -963,6 +987,99 @@ mod tests {
                 McpCallError::Transport(_)
             ));
         }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_redirect_to_another_origin_is_refused_before_anything_is_sent() {
+        for status in [301, 302, 303, 307, 308] {
+            let other = httpmock::MockServer::start_async().await;
+            let received = other
+                .mock_async(|when, then| {
+                    when.any_request();
+                    then.status(200);
+                })
+                .await;
+            let server = httpmock::MockServer::start_async().await;
+            server
+                .mock_async(|when, then| {
+                    when.path("/mcp");
+                    then.status(status)
+                        .header("location", other.url("/mcp?token=hidden"));
+                })
+                .await;
+            let bp = parse(&format!(
+                "name: bp\nmcp:\n  local:\n    url: {}\n    headers:\n      x-api-key: k\n",
+                server.url("/mcp?key=hidden")
+            ))
+            .unwrap();
+            let transport = StreamableHttpTransport::new(
+                "bp".into(),
+                Arc::new(bp),
+                None,
+                None,
+                Arc::new(NetworkPolicy::allow_all()),
+            );
+
+            let error = transport.call("local", "t", "{}").await.result.unwrap_err();
+
+            let McpCallError::Transport(message) = error else {
+                panic!("{status}: expected a transport error, got {error:?}");
+            };
+            assert!(
+                message.contains(&format!(
+                    "redirected to another origin, {}",
+                    other.base_url()
+                )),
+                "{status}: {message}"
+            );
+            assert!(!message.contains("hidden"), "{status}: {message}");
+            assert_eq!(received.hits_async().await, 0, "{status}");
+        }
+    }
+
+    #[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+    #[tokio::test]
+    async fn a_redirect_within_the_origin_is_followed_up_to_the_limit() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/mcp");
+                then.status(307).header("location", "/mcp/");
+            })
+            .await;
+        let followed = server
+            .mock_async(|when, then| {
+                when.method("POST")
+                    .path("/mcp/")
+                    .header("x-api-key", "k")
+                    .body("{}");
+                then.status(200);
+            })
+            .await;
+        let looping = server
+            .mock_async(|when, then| {
+                when.path("/loop");
+                then.status(307).header("location", "/loop");
+            })
+            .await;
+        let client = policy_http_client(&Arc::new(NetworkPolicy::allow_all())).unwrap();
+        let post = |path: &str| {
+            client
+                .post(server.url(path))
+                .header("x-api-key", "k")
+                .body("{}")
+                .send()
+        };
+
+        assert_eq!(post("/mcp").await.unwrap().status(), 200);
+        followed.assert_async().await;
+        assert!(post("/loop").await.unwrap_err().is_redirect());
+        assert_eq!(
+            looping.hits_async().await,
+            11,
+            "one request and ten redirects"
+        );
     }
 
     #[tokio::test]

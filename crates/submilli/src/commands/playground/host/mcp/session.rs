@@ -53,6 +53,12 @@ impl HostSessionManager {
         }
     }
 
+    /// How many sessions rmcp holds in memory.
+    #[cfg(test)]
+    pub(super) async fn live_sessions(&self) -> usize {
+        self.inner.sessions.read().await.len()
+    }
+
     /// Whether `id` names an open session that finished its `initialize`.
     pub(super) async fn contains_session(&self, id: &str) -> anyhow::Result<bool> {
         Ok(load(&self.shared, id, &self.blueprint_name)

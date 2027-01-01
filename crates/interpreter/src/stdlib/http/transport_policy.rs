@@ -12,8 +12,9 @@ pub struct HttpTransportPolicy {
     pub allow_insecure_http: bool,
     /// Ordered, first-match-wins host rules, including their cleartext opt-ins.
     pub auth_proxy_hosts: Vec<(String, bool)>,
-    /// Set only after auth-proxy injection. Never forward injected credentials
-    /// to a different scheme, host, or effective port.
+    /// Set for a request that carries credentials, after auth-proxy injection or
+    /// to an OAuth token endpoint. Never forward them to a different scheme,
+    /// host, or effective port.
     pub same_origin_redirects: bool,
 }
 
@@ -102,7 +103,7 @@ impl std::fmt::Display for TransportPolicyError {
                 "WSS required: host '{host}' has an auth_proxy rule and cannot be contacted over cleartext ws://",
             ),
             Self::CrossOriginRedirect => f.write_str(
-                "auth_proxy credentials require a same-origin redirect (same scheme, host, and effective port)",
+                "a request with credentials requires a same-origin redirect (same scheme, host, and effective port)",
             ),
             Self::UnsupportedScheme => f.write_str("HTTP requests require an http or https URL"),
             Self::UnsupportedWsScheme => {

@@ -21,6 +21,7 @@ use rmcp::transport::common::http_header::HEADER_SESSION_ID;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use submilli_blueprint::Blueprint;
 use submilli_build::PackageStore;
+use submilli_shared::mcp::handshake::missing_session_refusal;
 use tower::ServiceExt;
 
 use super::auth::{ApiToken, authenticate};
@@ -161,7 +162,7 @@ async fn handle(
 
     // Checked here, not in rmcp's session layer, which answers any
     // `initialize_session` error with a bare 500.
-    let req = match reject_invalid_variables(&applied.blueprint, req).await {
+    let req = match check_initialize(&applied.blueprint, req).await {
         Ok(req) => req,
         Err(response) => return *response,
     };
@@ -219,11 +220,9 @@ fn storage_unavailable(error: &anyhow::Error) -> Response {
 }
 
 /// Refuse, with a 400, an `initialize` whose variables or secrets do not satisfy
-/// `blueprint`. Anything else passes through for rmcp.
-async fn reject_invalid_variables(
-    blueprint: &Blueprint,
-    req: Request,
-) -> Result<Request, Box<Response>> {
+/// `blueprint`, and, with a 422, any other message sent without a session.
+/// Anything else passes through for rmcp.
+async fn check_initialize(blueprint: &Blueprint, req: Request) -> Result<Request, Box<Response>> {
     if req.method() != Method::POST {
         return Ok(req);
     }
@@ -235,6 +234,9 @@ async fn reject_invalid_variables(
     };
     if let Some(err) = initialize_binding_error(blueprint, &parts, &bytes) {
         return Err(Box::new((StatusCode::BAD_REQUEST, err).into_response()));
+    }
+    if let Some(refusal) = missing_session_refusal(&parts.headers, &bytes) {
+        return Err(Box::new(refusal.into_response()));
     }
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }

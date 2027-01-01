@@ -53,6 +53,12 @@ impl VfsSessionManager {
         }
     }
 
+    /// How many sessions rmcp holds in memory.
+    #[cfg(test)]
+    pub(super) async fn live_sessions(&self) -> usize {
+        self.inner.sessions.read().await.len()
+    }
+
     pub(crate) async fn contains_session(
         &self,
         id: &str,

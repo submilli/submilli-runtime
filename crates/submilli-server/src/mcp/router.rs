@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use rmcp::transport::common::http_header::HEADER_SESSION_ID;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use submilli_blueprint::Blueprint;
+use submilli_shared::mcp::handshake::missing_session_refusal;
 use tower::ServiceExt;
 
 use crate::app::AppState;
@@ -60,7 +61,7 @@ pub(crate) async fn mcp_handler(
     // any `initialize_session` error to an unlogged HTTP 500, whereas here we can
     // return a logged 400 — and validating against the just-fetched `bp` reflects
     // the latest `apply` even though the cached service predates it.
-    let req = match reject_invalid_variables(&blueprint, &bp, req).await {
+    let req = match check_initialize(&blueprint, &bp, req).await {
         Ok(req) => req,
         Err(response) => return *response,
     };
@@ -111,10 +112,11 @@ pub(crate) async fn mcp_handler(
 }
 
 /// Reject an `initialize` whose `${vars.NAME}` bindings don't satisfy the
-/// blueprint, with a logged 400. Buffering the body (as rmcp does, unbounded)
-/// lets us inspect it and hand the exact bytes onward; a non-`initialize` or
-/// unparseable body passes straight through for rmcp to handle.
-async fn reject_invalid_variables(
+/// blueprint, with a logged 400, and any other message sent without a session,
+/// with a 422. Buffering the body (as rmcp does, unbounded) lets us inspect it
+/// and hand the exact bytes onward; a message for a session or an unparseable
+/// body passes straight through for rmcp to handle.
+async fn check_initialize(
     name: &str,
     blueprint: &Blueprint,
     req: Request,
@@ -133,6 +135,9 @@ async fn reject_invalid_variables(
     if let Some(err) = initialize_binding_error(blueprint, &parts, &bytes) {
         tracing::warn!(blueprint = name, error = %err, "rejecting MCP initialize: invalid bindings");
         return Err(Box::new((StatusCode::BAD_REQUEST, err).into_response()));
+    }
+    if let Some(refusal) = missing_session_refusal(&parts.headers, &bytes) {
+        return Err(Box::new(refusal.into_response()));
     }
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }
@@ -183,4 +188,67 @@ fn get_or_build(state: &AppState, name: &str, blueprint: &Blueprint) -> Arc<McpS
     });
     cache.insert(name.to_string(), service.clone());
     service
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::transport::common::http_header::{EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    async fn post(state: &AppState, session_id: Option<&[u8]>, body: Value) -> StatusCode {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/mcp/test")
+            .header("host", "localhost")
+            .header("content-type", JSON_MIME_TYPE)
+            .header(
+                "accept",
+                format!("{JSON_MIME_TYPE}, {EVENT_STREAM_MIME_TYPE}"),
+            );
+        if let Some(id) = session_id {
+            request = request.header(HEADER_SESSION_ID, id);
+        }
+        crate::app(state.clone())
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn only_an_initialize_opens_a_session() {
+        let state = AppState::new(crate::config::test_config()).await.unwrap();
+        let blueprint = submilli_blueprint::parse("name: test\n").unwrap();
+        state.blueprints().upsert(blueprint.clone()).await.unwrap();
+        let sessions = get_or_build(&state, "test", &blueprint).sessions.clone();
+
+        for body in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
+            json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -1, "message": "x" } }),
+        ] {
+            // rmcp reads a session id that is not text as no session id.
+            for session_id in [None, Some(&b"\xff"[..])] {
+                let status = post(&state, session_id, body.clone()).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+                assert_eq!(sessions.live_sessions().await, 0, "{body}");
+            }
+        }
+
+        let initialize = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" }
+            }
+        });
+        assert_eq!(post(&state, None, initialize).await, StatusCode::OK);
+        assert_eq!(sessions.live_sessions().await, 1);
+    }
 }

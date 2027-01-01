@@ -835,10 +835,8 @@ async fn every_blueprint_issues_session_id() {
 #[tokio::test]
 async fn per_session_rejects_missing_session_id() {
     let h = Harness::new();
-    // A tools/call with no session id under a stateful endpoint is rejected:
-    // rmcp treats the first session-less message as a failed handshake (it
-    // isn't `initialize`) and returns 422 Unprocessable Entity. Either way the
-    // call cannot run without a session.
+    // Only `initialize` may come without a session id, so a tools/call is
+    // refused and cannot run without a session.
     let (status, _, _) = h.post(SESS, tools_call(2, SUM), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

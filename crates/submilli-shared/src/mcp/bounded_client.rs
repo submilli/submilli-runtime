@@ -8,6 +8,7 @@ use futures::{StreamExt, stream::BoxStream};
 use http::{HeaderName, HeaderValue, header::WWW_AUTHENTICATE};
 use interpreter::runtime::McpCallError;
 use interpreter::runtime::mcp::MCP_MAX_RESPONSE_BYTES;
+use interpreter::stdlib::http::describe_error_chain;
 use reqwest::header::ACCEPT;
 use sse_stream::{Sse, SseStream};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -280,6 +281,18 @@ fn apply_custom_headers(
     Ok(builder)
 }
 
+/// reqwest keeps the reason a redirect was refused in the error's source, and
+/// rmcp reports only the error's own text. The URL is left out because its query
+/// may hold a credential, and the message reaches the program.
+fn keep_redirect_reason(error: reqwest::Error) -> StreamableHttpError<reqwest::Error> {
+    if error.is_redirect() {
+        return StreamableHttpError::UnexpectedServerResponse(
+            describe_error_chain(&error.without_url()).into(),
+        );
+    }
+    StreamableHttpError::Client(error)
+}
+
 /// Attempts to parse `body` as a JSON-RPC error message.
 /// Returns `None` if the body is not parseable or is not a `JsonRpcMessage::Error`.
 fn parse_json_rpc_error(body: &str) -> Option<ServerJsonRpcMessage> {
@@ -314,7 +327,7 @@ impl StreamableHttpClient for BoundedClient {
             request_builder = request_builder.bearer_auth(auth_header);
         }
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder.send().await?;
+        let response = request_builder.send().await.map_err(keep_redirect_reason)?;
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
         }
@@ -350,7 +363,7 @@ impl StreamableHttpClient for BoundedClient {
         }
         request_builder = request_builder.header(HEADER_SESSION_ID, session.as_ref());
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder.send().await?;
+        let response = request_builder.send().await.map_err(keep_redirect_reason)?;
 
         // if method no allowed
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
@@ -385,7 +398,11 @@ impl StreamableHttpClient for BoundedClient {
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
-        let response = request.json(&message).send().await?;
+        let response = request
+            .json(&message)
+            .send()
+            .await
+            .map_err(keep_redirect_reason)?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
         {

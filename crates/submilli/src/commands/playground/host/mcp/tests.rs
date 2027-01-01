@@ -238,6 +238,23 @@ async fn tools_list_matches_the_tools_the_server_lists() {
 }
 
 #[tokio::test]
+async fn only_an_initialize_opens_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_in(dir.path(), NO_VFS).await;
+    let sessions = Arc::clone(&h.host.endpoints["fixture"].sessions);
+    for body in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        initialized(),
+    ] {
+        let reply = h.post(body, None).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(sessions.live_sessions().await, 0, "{}", reply.text);
+    }
+    h.handshake().await;
+    assert_eq!(sessions.live_sessions().await, 1);
+}
+
+#[tokio::test]
 async fn meta_variables_win_over_the_variables_header() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness_in(
