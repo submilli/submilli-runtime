@@ -11,6 +11,7 @@ use crate::runtime::host::abi_arg;
 pub(crate) mod engine;
 pub(crate) mod input;
 mod install;
+mod lookaround;
 mod match_all;
 mod output;
 mod replace_callback;
@@ -29,7 +30,7 @@ use crate::runtime::host::{
 use crate::runtime::host_class::{HostClass, STATE_SLOT};
 use crate::runtime::intrinsic_types::intrinsic_types;
 use crate::runtime::prelude::vtable::read_string_units;
-use engine::{ChargedRegex, ExecSnapshot, FlagSet, compile_charged, exec_snapshot};
+use engine::{ChargedRegex, ExecSnapshot, FlagSet, Matcher, compile_charged};
 
 /// Check the store's epoch deadline periodically in long host-side string loops so
 /// an expired `max_execution_time` interrupts promptly instead of waiting for the
@@ -125,42 +126,27 @@ fn uses_last_index(bits: i32) -> bool {
     bits & G_OR_Y != 0
 }
 
-/// Match `input` at `start`, honouring the sticky (`y`) anchoring rule. Returns an
-/// owned snapshot so the borrow on the compiled `regex` ends before any GC
-/// allocation.
+/// Match `input` at `start`, honouring the sticky (`y`) anchoring rule.
 fn exec_at(
     caller: &mut Caller<'_, StoreData>,
     st: &Rooted<StructRef>,
     input: &input::DecodedInput,
     start: usize,
 ) -> wasmtime::Result<Option<ExecSnapshot>> {
-    let extern_ref = match st.field(&mut *caller, 1)? {
-        Val::ExternRef(Some(r)) => r,
-        other => wasmtime::bail!("RegExp: field 1 is {other:?}, not a compiled-regex externref"),
-    };
-    let charged = extern_ref
-        .data(&caller)?
-        .ok_or_else(|| wasmtime::Error::msg("RegExp: compiled regex was reclaimed"))?
-        .downcast_ref::<ChargedRegex>()
-        .ok_or_else(|| wasmtime::Error::msg("RegExp: externref had unexpected payload type"))?;
     let requested = start;
-    let unicode = charged.flags.has(FlagSet::U);
+    let (matcher, flags) = matcher(caller, st)?;
+    let unicode = flags.has(FlagSet::U);
     let Some(start) = input.unit_to_byte(start, unicode) else {
         return Ok(None);
     };
-    let raw = exec_snapshot(&charged.regex, input, start);
-    let sticky = charged.flags.has(FlagSet::Y);
+    let raw = matcher.exec(caller, input, start)?;
     // The bytes the engine scanned: up to the match on a hit, to the end on a
     // miss. Known only afterwards, so a global loop over k matches pays for
     // the input once, not k times.
     let scanned = raw.as_ref().map_or(input.len(), |hit| hit.match_end);
-    fuel::charge(
-        &mut *caller,
-        fuel::REGEX,
-        scanned.saturating_sub(start) as u64,
-    )?;
+    matcher.charge_scan(caller, scanned.saturating_sub(start))?;
     if let Some(hit) = &raw
-        && sticky
+        && flags.has(FlagSet::Y)
         && (hit.match_start != start
             || (!unicode && input.byte_to_unit(hit.match_start)? != requested))
     {
@@ -176,27 +162,19 @@ fn find_at(
     start: usize,
 ) -> wasmtime::Result<Option<(usize, usize)>> {
     let requested = start;
-    let unicode = with_regex(caller, regex, |compiled| compiled.flags.has(FlagSet::U))?;
+    let (matcher, flags) = matcher(caller, regex)?;
+    let unicode = flags.has(FlagSet::U);
     let Some(start) = input.unit_to_byte(start, unicode) else {
         return Ok(None);
     };
-    let (found, sticky) = with_regex(caller, regex, |compiled| {
-        (
-            engine::find(&compiled.regex, input, start),
-            compiled.flags.has(FlagSet::Y),
-        )
-    })?;
+    let found = matcher.find(caller, input, start)?;
     let scanned = found.map_or(input.len(), |(_, end)| end);
-    fuel::charge(
-        &mut *caller,
-        fuel::REGEX,
-        scanned.saturating_sub(start) as u64,
-    )?;
+    matcher.charge_scan(caller, scanned.saturating_sub(start))?;
     let Some((index, end)) = found else {
         return Ok(None);
     };
     let unit = input.byte_to_unit(index)?;
-    if sticky && (index != start || (!unicode && unit != requested)) {
+    if flags.has(FlagSet::Y) && (index != start || (!unicode && unit != requested)) {
         return Ok(None);
     }
     Ok(Some((unit, input.byte_to_unit(end)?)))
@@ -220,13 +198,12 @@ fn write_last_index(
     Ok(())
 }
 
-/// Read the compiled `ChargedRegex` from a `$regex` receiver and run `f` on it.
-/// `f` returns an owned value so the borrow ends before the caller allocates.
-fn with_regex<T>(
+/// The compiled regex of a `$regex` receiver and its flags, shared so that the
+/// borrow ends before the caller charges or allocates.
+fn matcher(
     caller: &mut Caller<'_, StoreData>,
     st: &Rooted<StructRef>,
-    f: impl FnOnce(&ChargedRegex) -> T,
-) -> wasmtime::Result<T> {
+) -> wasmtime::Result<(Matcher, FlagSet)> {
     let extern_ref = match st.field(&mut *caller, 1)? {
         Val::ExternRef(Some(r)) => r,
         other => wasmtime::bail!("RegExp: field 1 is {other:?}, not a compiled-regex externref"),
@@ -236,7 +213,7 @@ fn with_regex<T>(
         .ok_or_else(|| wasmtime::Error::msg("RegExp: compiled regex was reclaimed"))?
         .downcast_ref::<ChargedRegex>()
         .ok_or_else(|| wasmtime::Error::msg("RegExp: externref had unexpected payload type"))?;
-    Ok(f(charged))
+    Ok((charged.matcher.clone(), charged.flags))
 }
 
 // ---------------------------------------------------------------------------
@@ -979,9 +956,9 @@ pub(super) fn string_split(
     } else {
         let regex = state(caller, abi_arg(params, 1)?, "String#split(regex)")?;
         let input = input::read(caller, abi_arg(params, 0)?)?;
-        fuel::charge(&mut *caller, fuel::REGEX, input.len() as u64)?;
-        let regex = with_regex(caller, &regex, |compiled| compiled.regex.clone())?;
-        split_regex_bounded(caller, &mut elements, &regex, &input, cap)?;
+        let (matcher, _) = matcher(caller, &regex)?;
+        matcher.charge_scan(caller, input.len())?;
+        split_regex_bounded(caller, &mut elements, &matcher, &input, cap)?;
     }
     let arr =
         crate::runtime::host::write_submilli_array_struct_precharged(caller, elements.values())?;
@@ -1024,35 +1001,31 @@ fn replace_regex(
     let _inputs = reserve_string_inputs(caller, &[*abi_arg(params, 0)?, *abi_arg(params, 2)?])?;
     let input = input::read(caller, abi_arg(params, 0)?)?;
     let replacement = read_string_units(caller, abi_arg(params, 2)?, replacement_label)?;
-    fuel::charge(&mut *caller, fuel::REGEX, input.len() as u64)?;
-    let (regex, has_named) = with_regex(caller, regex, |compiled| {
-        let regex = compiled.regex.clone();
-        let has_named = regex.capture_names().flatten().next().is_some();
-        (regex, has_named)
-    })?;
-    let out = replace_regex_bounded(caller, &regex, &input, &replacement, all, has_named)?;
+    let (matcher, _) = matcher(caller, regex)?;
+    matcher.charge_scan(caller, input.len())?;
+    let out = replace_regex_bounded(caller, &matcher, &input, &replacement, all)?;
     let result = write_submilli_string_struct_units(caller, out.values())?;
     Ok(Val::AnyRef(Some(result.to_anyref())))
 }
 
 fn replace_regex_bounded(
     caller: &mut Caller<'_, StoreData>,
-    regex: &regex::Regex,
+    matcher: &Matcher,
     input: &input::DecodedInput,
     replacement: &[u16],
     all: bool,
-    has_named: bool,
 ) -> wasmtime::Result<output::Buffer<u16>> {
     let mut output = output::Buffer::new();
     let mut previous = 0;
-    let capture_slots = regex.captures_len() as u64;
+    let has_named = matcher.has_named_groups();
+    let capture_slots = matcher.captures_len() as u64;
     let _captures = crate::runtime::limits::HostBytes::new(
         &caller.data().tenant_limits,
         capture_slots.saturating_mul(128),
     )?;
     let mut position = 0;
     let mut iterations = 0usize;
-    while let Some(hit) = engine::exec_snapshot(regex, input, position) {
+    while let Some(hit) = matcher.exec(caller, input, position)? {
         check_epoch_every(caller, iterations)?;
         iterations = iterations.wrapping_add(1);
         fuel::charge(&mut *caller, fuel::ELEM, capture_slots)?;
@@ -1236,13 +1209,13 @@ fn named_substitution(pattern: &[u16], hit: &ExecSnapshot) -> Substitution {
 fn split_regex_bounded(
     caller: &mut Caller<'_, StoreData>,
     elements: &mut output::Buffer<Val>,
-    regex: &regex::Regex,
+    matcher: &Matcher,
     input: &input::DecodedInput,
     cap: usize,
 ) -> wasmtime::Result<()> {
     let size = input.len();
     if size == 0 {
-        if engine::find(regex, input, 0).is_none() {
+        if matcher.find(caller, input, 0)?.is_none() {
             push_split_part(caller, elements, &[])?;
         }
         return Ok(());
@@ -1253,7 +1226,7 @@ fn split_regex_bounded(
     while position < size {
         check_epoch_every(caller, iterations)?;
         iterations = iterations.wrapping_add(1);
-        let Some(hit) = engine::exec_snapshot(regex, input, position) else {
+        let Some(hit) = matcher.exec(caller, input, position)? else {
             break;
         };
         if hit.match_start >= size {

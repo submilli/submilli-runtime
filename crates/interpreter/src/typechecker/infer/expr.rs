@@ -17080,27 +17080,18 @@ impl Inferer<'_> {
         })
     }
 
-    /// regex literal inference. Runs the JS→regex-crate
-    /// translator (`runtime::prelude::regex::engine::translate_js_pattern`) and the
-    /// underlying `RegexBuilder::new` call at compile time so
-    /// unsupported features (lookarounds, backreferences) and
-    /// malformed patterns surface as `Diagnostic`s with source
-    /// caret, not runtime traps — matches AGENTS.md "LLM-native
-    /// errors" §1 + §3 (always show source context; name the fix).
+    /// regex literal inference. Compiles the pattern with
+    /// `runtime::prelude::regex::engine::build_regex`, as the run will, so
+    /// unsupported features (backreferences) and malformed patterns surface
+    /// as `Diagnostic`s with source caret, not runtime traps — matches
+    /// AGENTS.md "LLM-native errors" §1 + §3 (always show source context;
+    /// name the fix).
     ///
     /// On success the type currently resolves to `Type::Error` as a
     /// placeholder; PR 4 wires the `RegExp` prelude
     /// interface and codegen lowering, at which point this returns
     /// `Type::Named("RegExp")` and a `TypedExprKind::Regex` variant.
     fn infer_regex(&mut self, source: String, flags: String, span: Span) -> (TypedExprKind, Type) {
-        // validator (translator + `RegexBuilder::new`) runs
-        // at compile time, so lookarounds / backreferences /
-        // malformed patterns surface as `Diagnostic`s with source
-        // caret + a self-contained `help:` block explaining the
-        // Submilli subset and the rewrite path. Per AGENTS.md
-        // "LLM-native errors" §1 + §3: the help is enough for an
-        // LLM to fix the regex in one shot without any external
-        // reference.
         use crate::runtime::prelude::regex::engine::TranslateError;
         match crate::runtime::prelude::regex::engine::build_regex(&source, &flags) {
             Ok(_) => (
@@ -17145,32 +17136,6 @@ impl Inferer<'_> {
 fn regex_error_help(e: &crate::runtime::prelude::regex::engine::TranslateError) -> Vec<String> {
     use crate::runtime::prelude::regex::engine::TranslateError as E;
     match e {
-        E::Lookahead => vec![
-            "the Submilli regex engine uses linear-time matching (Rust `regex` crate) \
-             and does not support lookahead. Rewrite by capturing the following text \
-             explicitly and checking it after the match — e.g. instead of \
-             `\\d+(?=px)`, use `(\\d+)px` and read capture group 1."
-                .to_string(),
-            "supported regex features: literal characters, character classes \
-             (`[a-z]`, `[^...]`), `\\d`/`\\w`/`\\s` (ASCII without `u` flag, Unicode \
-             with), anchors (`^`, `$`, `\\b`), alternation (`a|b`), quantifiers \
-             (`*`, `+`, `?`, `{n,m}`), non-capturing groups (`(?:...)`), named \
-             capture groups (`(?<name>...)`), and flags `g`/`i`/`m`/`s`/`u`/`y`."
-                .to_string(),
-        ],
-        E::Lookbehind => vec![
-            "the Submilli regex engine uses linear-time matching (Rust `regex` crate) \
-             and does not support lookbehind. Rewrite to match the prefix as part of \
-             the pattern with a capture group, then use only the capture — e.g. \
-             instead of `(?<=\\$)\\d+`, use `\\$(\\d+)` and read capture group 1."
-                .to_string(),
-            "supported regex features: literal characters, character classes \
-             (`[a-z]`, `[^...]`), `\\d`/`\\w`/`\\s` (ASCII without `u` flag, Unicode \
-             with), anchors (`^`, `$`, `\\b`), alternation (`a|b`), quantifiers \
-             (`*`, `+`, `?`, `{n,m}`), non-capturing groups (`(?:...)`), named \
-             capture groups (`(?<name>...)`), and flags `g`/`i`/`m`/`s`/`u`/`y`."
-                .to_string(),
-        ],
         E::Backreference => vec![
             "the Submilli regex engine does not support backreferences (`\\1`, \
              `\\k<name>`) — they would force exponential-time matching. Restructure \
@@ -17181,6 +17146,7 @@ fn regex_error_help(e: &crate::runtime::prelude::regex::engine::TranslateError) 
             "supported regex features: literal characters, character classes, \
              `\\d`/`\\w`/`\\s`, anchors (`^`, `$`, `\\b`), alternation, quantifiers, \
              non-capturing groups (`(?:...)`), named capture groups (`(?<name>...)`), \
+             lookaheads (`(?=...)`, `(?!...)`), lookbehinds (`(?<=...)`, `(?<!...)`), \
              and flags `g`/`i`/`m`/`s`/`u`/`y`."
                 .to_string(),
         ],
@@ -17198,16 +17164,18 @@ fn regex_error_help(e: &crate::runtime::prelude::regex::engine::TranslateError) 
             "remove the duplicate `{c}` — each flag may appear at most once."
         )],
         E::InvalidPattern(_) => vec![
-            "the message above is from the underlying regex engine (Rust `regex` \
-             crate, linear-time). Common causes: unbalanced parens, malformed \
-             quantifier, unterminated character class."
+            "common causes: unbalanced parens, a malformed quantifier, an \
+             unterminated character class, or a counted repetition that makes the \
+             pattern too large."
                 .to_string(),
             "supported regex features: literal characters, character classes \
              (`[a-z]`, `[^...]`), `\\d`/`\\w`/`\\s` (ASCII without `u` flag, Unicode \
              with), anchors (`^`, `$`, `\\b`), alternation (`a|b`), quantifiers \
              (`*`, `+`, `?`, `{n,m}`), non-capturing groups (`(?:...)`), named \
-             capture groups (`(?<name>...)`), and flags `g`/`i`/`m`/`s`/`u`/`y`. \
-             Lookarounds and backreferences are NOT supported."
+             capture groups (`(?<name>...)`), lookaheads (`(?=...)`, `(?!...)`), \
+             lookbehinds (`(?<=...)`, `(?<!...)`), and flags \
+             `g`/`i`/`m`/`s`/`u`/`y`. \
+             Backreferences are NOT supported."
                 .to_string(),
         ],
     }

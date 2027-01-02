@@ -1,7 +1,0 @@
-// expect-error: lookahead (`(?=...)` / `(?!...)`) is not supported by the Submilli regex engine
-// expect-help: Rewrite by capturing the following text explicitly
-
-function main(): void {
-  const r = /(?=foo)bar/;
-  assert(r !== null, "never reached");
-}

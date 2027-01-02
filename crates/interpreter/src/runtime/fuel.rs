@@ -68,7 +68,8 @@ pub const PARSE: Rate = Rate::per_unit(6);
 pub const ELEM: Rate = Rate::per_unit(10);
 /// Regex matching per byte of haystack. The engine is the `regex` crate: no
 /// backtracking, so the worst case is the program size times the haystack,
-/// and the program size is capped at compile time.
+/// and the program size is capped at compile time. A pattern with a lookaround
+/// charges `SCAN` for each instruction it runs instead.
 pub const REGEX: Rate = Rate::per_unit(8);
 /// Compiling a regex, on top of `PARSE` of its source: the program it
 /// builds is bounded by a size cap, not by the source length.

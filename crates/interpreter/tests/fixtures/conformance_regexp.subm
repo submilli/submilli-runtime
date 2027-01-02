@@ -1,6 +1,6 @@
 // ECMA-262 §22.2 conformance vectors for `RegExp` (the `regex`-crate engine;
-// backreferences and lookbehind are documented engine divergences and are
-// not exercised here — see docs/regex.md).
+// backreferences are a documented engine divergence and are not exercised
+// here — see docs/regex.md; `regex_lookaround.ts` covers lookarounds).
 
 function main(): void {
   const re = new RegExp("(\\d+)-(\\d+)", "");
