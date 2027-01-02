@@ -267,6 +267,7 @@ pub fn reconstruct(
             mangled,
             class_info(&info, mangled)?,
             usage,
+            validator_bodies,
             types,
             next_type_idx,
             imports,
@@ -305,6 +306,7 @@ fn import_statics(
     mangled: &MangledName,
     class: &ClassInfo<'_>,
     usage: &DependencyUsage,
+    validator_bodies: &super::recursive_validators::ValidatorBodies,
     types: &mut TypeSection,
     next_type_idx: &mut u32,
     imports: &mut ImportSection,
@@ -344,6 +346,15 @@ fn import_statics(
             EntityType::Function(sig_idx),
         );
         let idx = next_index(next_func_idx)?;
+        if let Some(metadata) = super::call_arguments::param_metadata(
+            &sig.params,
+            symbols.authored_fn_param_types(&key),
+            Some(validator_bodies),
+        )? {
+            symbols
+                .function_argument_metadata
+                .insert(key.clone(), metadata);
+        }
         symbols.record_imported_fn(
             key,
             idx,

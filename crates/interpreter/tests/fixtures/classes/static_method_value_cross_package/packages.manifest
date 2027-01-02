@@ -1,0 +1,4 @@
+# A static method of another package's class, read as a value, keeps its rest
+# parameter and its defaults (SUB-2958).
+@test/base    lib   -
+main          app   @test/base  root
