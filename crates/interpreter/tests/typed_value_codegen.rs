@@ -1420,20 +1420,25 @@ fn replace_array_constructs(ast: &mut TypedAst, packed: bool) -> usize {
     replaced
 }
 
-/// A read of the global `Array`.
-fn array_global(ast: &mut TypedAst, span: submilli_engine::Span) -> submilli_engine::ExprId {
-    ast.try_push_expr(TypedExpr {
+/// A read of the prelude's constructor value `name`, such as `Array`.
+fn constructor_global(name: &str, span: submilli_engine::Span) -> TypedExpr {
+    TypedExpr {
         kind: TypedExprKind::GlobalRef {
-            mangled: submilli_engine::mangle::prelude("Array"),
+            mangled: submilli_engine::mangle::prelude(name),
             name: Ident {
-                name: "Array".into(),
+                name: name.into(),
                 span,
             },
         },
-        ty: Type::prelude_interface("ArrayConstructor", Vec::new()),
+        ty: Type::prelude_interface(format!("{name}Constructor"), Vec::new()),
         span,
-    })
-    .unwrap()
+    }
+}
+
+/// A read of the global `Array`.
+fn array_global(ast: &mut TypedAst, span: submilli_engine::Span) -> submilli_engine::ExprId {
+    ast.try_push_expr(constructor_global("Array", span))
+        .unwrap()
 }
 
 /// `new receiver(…args)` through the construct signature of the prelude's
@@ -1444,10 +1449,26 @@ fn construct_call(
     args: Vec<submilli_engine::ExprId>,
     span: submilli_engine::Span,
 ) -> TypedExprKind {
+    signature_call(
+        receiver,
+        interface,
+        submilli_engine::Member::ConstructSignature(span),
+        args,
+    )
+}
+
+/// A call of `receiver` through the signature `member` of the prelude's
+/// `interface`.
+fn signature_call(
+    receiver: submilli_engine::ExprId,
+    interface: &str,
+    member: submilli_engine::Member,
+    args: Vec<submilli_engine::ExprId>,
+) -> TypedExprKind {
     TypedExprKind::MethodCall {
         receiver,
         iface: submilli_engine::mangle::prelude(interface),
-        member: submilli_engine::Member::ConstructSignature(span),
+        member,
         args,
         type_predicate: None,
         private_name: None,
@@ -1506,6 +1527,235 @@ fn new_array_builds_an_array_of_its_arguments() {
             "packed: {packed}, called: {called}"
         );
     }
+}
+
+/// JavaScript's error classes, which a program may call without `new`.
+const ERROR_CLASSES: [&str; 6] = [
+    "Error",
+    "RangeError",
+    "TypeError",
+    "SyntaxError",
+    "URIError",
+    "ReferenceError",
+];
+
+/// Writes each `new E(…)` of a JavaScript error class as `E(…)`, and returns
+/// how many there were.
+fn call_errors_without_new(ast: &mut TypedAst) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap();
+        let TypedExprKind::Call { mangled, args, .. } = &expr.kind else {
+            continue;
+        };
+        let Some(class) = ERROR_CLASSES.into_iter().find(|class| {
+            *mangled
+                == submilli_engine::mangle::extend(
+                    &submilli_engine::mangle::prelude(class),
+                    "constructor",
+                )
+        }) else {
+            continue;
+        };
+        let (span, args) = (expr.span, args.clone());
+        let receiver = ast.try_push_expr(constructor_global(class, span)).unwrap();
+        ast.try_expr_mut(id).unwrap().kind = signature_call(
+            receiver,
+            &format!("{class}Constructor"),
+            submilli_engine::Member::CallSignature(span),
+            args,
+        );
+        replaced += 1;
+    }
+    replaced
+}
+
+/// SUB-2953: `E(…)` builds what `new E(…)` does. The expected values are
+/// Node's for the same program.
+#[test]
+fn errors_are_built_without_new() {
+    let source = include_str!("typed_value_sources/error-without-new.ts");
+    for called in [false, true] {
+        assert_eq!(
+            run(source, move |ast| {
+                if called {
+                    assert_eq!(call_errors_without_new(ast), 9);
+                }
+            }),
+            [
+                "Error:x:true:false",
+                "true:true:false",
+                "[]:Error",
+                "TypeError: t:undefined,RangeError: r:1,SyntaxError: s:undefined,\
+                 ReferenceError: f:undefined,URIError: u:undefined",
+                "true:true:false:true",
+                "no key:key:TypeError:true",
+            ]
+            .join("|"),
+            "called: {called}"
+        );
+    }
+}
+
+/// The markers [`replace_held_errors`] replaces. Their bodies never run.
+const HELD_ERROR_MARKERS: &str = r#"
+    function held(name: string): unknown { return name; }
+    function called(C: unknown, message: string): Error { return new Error(message); }
+    function constructed(C: unknown, message: string): Error { return new Error(message); }
+    function spread(C: unknown, args: [string, ErrorOptions]): Error { return new Error(); }
+"#;
+
+/// Replaces each marker of [`HELD_ERROR_MARKERS`], and returns how many there
+/// were. `held("TypeError")` stands for the value `TypeError`. For a `C` typed
+/// `ErrorConstructor`, `called(C, m)` stands for `C(m)`, `constructed(C, m)`
+/// for `new C(m)` and `spread(C, args)` for `new C(...args)`.
+fn replace_held_errors(ast: &mut TypedAst) -> usize {
+    use submilli_engine::Member::{CallSignature, ConstructSignature};
+
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::Call { mangled, args, .. } = expr.kind else {
+            continue;
+        };
+        let span = expr.span;
+        let (member, typed, authored) = match mangled.as_str() {
+            "main#held" => {
+                let name = ast.try_expr(args[0]).unwrap().kind.clone();
+                let TypedExprKind::String(name) = name else {
+                    panic!("a marker takes the class's name");
+                };
+                ast.try_expr_mut(id).unwrap().kind = constructor_global(&name, span).kind;
+                replaced += 1;
+                continue;
+            }
+            "main#called" => (
+                CallSignature(span),
+                vec![args[1]],
+                TypedArrayElement::Value(args[1]),
+            ),
+            "main#constructed" => (
+                ConstructSignature(span),
+                vec![args[1]],
+                TypedArrayElement::Value(args[1]),
+            ),
+            "main#spread" => (
+                ConstructSignature(span),
+                vec![],
+                TypedArrayElement::Spread(args[1]),
+            ),
+            _ => continue,
+        };
+        ast.record_authored_arguments(span, vec![authored]);
+        ast.try_expr_mut(id).unwrap().kind =
+            signature_call(args[0], "ErrorConstructor", member, typed);
+        replaced += 1;
+    }
+    replaced
+}
+
+/// A variable typed `ErrorConstructor` builds the class it holds, called or
+/// constructed. Options that are no object give no cause. The expected values
+/// are Node's.
+#[test]
+fn error_constructors_held_as_values_build_their_own_class() {
+    let source = format!(
+        r#"{HELD_ERROR_MARKERS}
+        function main(): string {{
+            const lines: string[] = [];
+            for (const C of [held("Error"), held("TypeError"), held("URIError")]) {{
+                const a = called(C, "c");
+                const b = constructed(C, "n");
+                const c = spread(C, ["s", {{ cause: 4 }}]);
+                lines.push(`${{String(a)}}:${{String(b)}}:${{String(c)}}:${{String(c.cause)}}`);
+            }}
+            const make = held("RangeError") as (message: string, options: unknown) => Error;
+            lines.push(["a", "b"].map(make).map((e) => String(e) + String("cause" in e)).join(","));
+            const options: unknown[] = [true, "cause", 5n, null, undefined, [1], {{ cause: 5 }}];
+            lines.push(options.map((o) => String(make("o", o).cause)).join(","));
+            lines.push(typeof held("Error") + String(held("Error") === held("Error")));
+            return lines.join("|");
+        }}
+    "#
+    );
+    assert_eq!(
+        run(&source, |ast| assert_eq!(replace_held_errors(ast), 10)),
+        [
+            "Error: c:Error: n:Error: s:4",
+            "TypeError: c:TypeError: n:TypeError: s:4",
+            "URIError: c:URIError: n:URIError: s:4",
+            "RangeError: afalse,RangeError: bfalse",
+            "undefined,undefined,undefined,undefined,undefined,undefined,5",
+            "functiontrue",
+        ]
+        .join("|")
+    );
+}
+
+/// An error built through a held constructor is thrown at the call, not at the
+/// last of its arguments.
+#[test]
+fn an_error_of_a_held_constructor_is_thrown_at_the_call() {
+    for marker in ["called", "constructed"] {
+        let source = format!(
+            "{HELD_ERROR_MARKERS}
+function main(): void {{
+  const C = held(\"RangeError\");
+  throw {marker}(C,
+    \"boom\" + String(1));
+}}"
+        );
+        let error = try_run(&source, RuntimeConfig::default(), |ast| {
+            assert_eq!(replace_held_errors(ast), 2);
+        })
+        .unwrap_err();
+        let (sources, file) = submilli_engine::Sources::single("held.ts", &source).unwrap();
+        let rendered = submilli_engine::render_backtrace(
+            &error,
+            &sources,
+            file,
+            submilli_engine::BacktraceMode::Full,
+        )
+        .unwrap();
+        let line = source[..source.find("  throw ").unwrap()].lines().count() + 1;
+        assert!(
+            rendered.contains(&format!("typed-values.ts:{line}:9)  [thrown here]")),
+            "{marker}: {rendered}"
+        );
+    }
+}
+
+/// Which constructor a variable holds is known only at run time, so the call
+/// graph records no target.
+#[test]
+fn constructing_a_held_error_is_a_dynamic_target() {
+    let source = format!(
+        r#"{HELD_ERROR_MARKERS}
+        function build(C: unknown): Error {{ return constructed(C, "x"); }}
+        function main(): string {{ return String(build(held("TypeError"))); }}
+    "#
+    );
+    let (sources, _) = submilli_engine::Sources::single("held.ts", &source).unwrap();
+    assert_eq!(
+        run(&source, move |ast| {
+            assert_eq!(replace_held_errors(ast), 2);
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let authority = submilli_engine::authority::analyse(
+                &submilli_engine::PackageDeclaration::with_package("main"),
+                ast,
+                &sources,
+                prelude.iter().chain(host).chain(internal),
+            )
+            .unwrap();
+            assert!(authority.edges.iter().any(|edge| {
+                edge.caller == "main#build"
+                    && edge.unresolved
+                    && edge.reason.as_deref() == Some("dynamic constructor target")
+            }));
+        }),
+        "TypeError: x"
+    );
 }
 
 /// Node makes an array of three holes. An array here has none, so the

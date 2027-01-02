@@ -456,6 +456,33 @@ pub(super) fn truthy(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtim
     })
 }
 
+/// Whether `value` is a JavaScript primitive, `null` and `undefined`
+/// included, without reading it.
+pub(super) fn is_primitive(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<bool> {
+    let Val::AnyRef(Some(reference)) = value else {
+        return Ok(true);
+    };
+    let Some(object) = reference.as_struct(&mut *caller)? else {
+        return Ok(false);
+    };
+    let intr = intrinsic_types(&mut *caller)?;
+    for primitive in [
+        &intr.undefined,
+        &intr.boxed_number,
+        &intr.boxed_boolean,
+        &intr.string,
+        &intr.bigint,
+    ] {
+        if object.matches_ty(&*caller, primitive)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_primitive(
     caller: &mut Caller<'_, StoreData>,
     value: &Val,

@@ -173,9 +173,10 @@ fn call_token(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime::R
 }
 
 /// The call token for `new value(…)` through its interface's construct
-/// signature (`__value_construct(value, interface)`). The Object interface
-/// denotes a dynamic construct, so use the constructor interface carried by
-/// the value. Retaining Object when there is no tag defers the TypeError
+/// signature (`__value_construct(value, interface)`). The constructor
+/// interface the value carries decides, because `interface` may be a wider one:
+/// an `ErrorConstructor` can hold `TypeError`. The Object interface denotes a
+/// dynamic construct. Retaining it when there is no tag defers the TypeError
 /// until after argument evaluation because Object has no construct signature.
 fn construct_token(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime::Result<Val> {
     static OBJECT: LazyLock<crate::MangledName> =
@@ -190,14 +191,15 @@ fn construct_token(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
     {
         return write_token(caller, Val::null_any_ref(), "", construct);
     }
-    let mut interface = host::read_string_arg(caller, abi_arg(params, 1)?, "interface")?;
-    if interface == OBJECT.as_str() {
-        if let Some(actual) = live_constructor_interface(caller, value)? {
-            interface = actual;
-        }
+    let interface = if let Some(carried) = carried_constructor_interface(caller, &original)? {
+        carried
     } else {
-        require_receiver(caller, &value)?;
-    }
+        let declared = host::read_string_arg(caller, abi_arg(params, 1)?, "interface")?;
+        if declared != OBJECT.as_str() {
+            require_receiver(caller, &value)?;
+        }
+        declared
+    };
     crate::runtime::fuel::charge(
         &mut *caller,
         crate::runtime::fuel::COPY,
@@ -207,15 +209,17 @@ fn construct_token(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
     write_token(caller, value, key.as_str(), Val::null_any_ref())
 }
 
-fn live_constructor_interface(
+/// The interface of the built-in constructor `original`, the function an
+/// adapter wraps. `None` for any other value.
+fn carried_constructor_interface(
     caller: &mut Caller<'_, StoreData>,
-    value: Val,
+    original: &Val,
 ) -> wasmtime::Result<Option<String>> {
     // Class instance vtables use different slots from closure adapters.
-    if !value::is_callable(caller, &value)? {
+    if !value::is_callable(caller, original)? {
         return Ok(None);
     }
-    let Val::AnyRef(Some(reference)) = super::closure::original(caller, value)? else {
+    let Val::AnyRef(Some(reference)) = original else {
         return Ok(None);
     };
     let Some(object) = reference.as_struct(&mut *caller)? else {

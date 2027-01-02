@@ -151,6 +151,14 @@ pub(crate) fn method_dispatches_live(recv_ty: &Type, iface: &MangledName) -> boo
         || iface == &crate::mangle::prelude("Iterable")
 }
 
+/// Whether `new` through `iface` on anything but the constructor's own name
+/// constructs what the value holds: a variable typed `ErrorConstructor` may
+/// hold `TypeError`.
+pub(crate) fn constructs_live(iface: &MangledName, member: crate::MemberKey<'_>) -> bool {
+    member == crate::MemberKey::Construct
+        && crate::runtime::prelude::error::is_constructor_interface(iface)
+}
+
 /// Whether `iface` is a primitive wrapper interface (`Number`, `Boolean`,
 /// `String`, `BigInt`) reached through a non-primitive receiver (`Number`,
 /// `T extends Number`, or a structural user class, optionally nullable).
