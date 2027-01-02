@@ -160,6 +160,22 @@ function main(): void {
 }
 
 #[test]
+fn a_lookaround_match_past_the_cap_is_not_catchable() {
+    // Each group takes a slot in every thread of the matcher.
+    let src = r#"
+function main(): void {
+  const pattern = new RegExp("(?=x)" + "(a)".repeat(2000));
+  try {
+    pattern.exec("a");
+  } catch (e) {
+    return;
+  }
+}
+"#;
+    assert_cap_ends_the_run(src, 8 * 1024 * 1024);
+}
+
+#[test]
 fn a_file_handle_past_the_cap_is_not_catchable() {
     let src = r#"
 import { lines, writeText } from "submilli:fs";

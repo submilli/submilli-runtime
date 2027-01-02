@@ -4,7 +4,7 @@ Source: `test/built-ins/RegExp/**` (~1900 files) plus the regex-arm
 `String/prototype/{split,replaceAll}` vectors (the other regex-backed String
 methods were ported with the String area). The engine is the Rust `regex`
 crate behind `submilli:regex` (docs/regex.md), so this area carries the
-engine-divergence pins alongside the conformance port: 47 cases under
+engine-divergence pins alongside the conformance port: 68 cases under
 `cases/RegExp/` (1 `expect-error` divergence pin, 9 `expect-fail` known
 gaps) + 7 regex-arm cases under `cases/String/prototype/{split,replaceAll}/`,
 all passing. Representative rejected originals under `rejected/RegExp/`.
@@ -33,6 +33,12 @@ Porting adaptations used throughout (README rules):
   the input's code units).
 - `new String(...)` receivers become plain strings; `__split.constructor`
   checks are dropped.
+
+Lookahead and lookbehind (SUB-2078) are covered by
+`S15.10.2.8_A{1,2}_T*`, `lookahead-quantifier-match-groups`,
+`unicode_restricted_quantifiable_assertion`, `lookBehind/**` and
+`named-groups/lookbehind`. Rows with a backreference are left out, and so are the
+`S15.10.2.8` variants that repeat a ported one with another word.
 
 Writable `lastIndex` is checked by the restored upstream
 `prototype/exec/y-init-lastindex.ts` case. It checks the initial sticky match
@@ -65,7 +71,7 @@ asserting the JS behavior would be a permanent failure by design):
 
 | Pattern | Reason |
 |:--|:--|
-| Lookahead (`S15.10.2.8_A1_T*`, `lookahead-quantifier-match-groups.js`, `unicode_restricted_quantifiable_assertion.js`), lookbehind (`lookBehind/**`, `named-groups/lookbehind.js`), backreferences (`S15.10.2.8_A1_T4`+, `S15.10.2.9_A*`, `S15.10.2.6_A3_T7`+, `multiline-match-done.js`, the `\k<name>` rows of `named-groups/*-references.js` and `duplicate-names-*.js`) | Linear-time engine, by design (docs/regex.md). Compile errors already pinned by the interpreter fixtures `expect_error_regex_{lookahead,negative_lookahead,lookbehind,negative_lookbehind,backreference,named_backref}.subm`. Copied: `rejected/RegExp/S15.10.2.8_A1_T1.js`, `rejected/RegExp/S15.10.2.9_A1_T2.js`, `rejected/RegExp/lookBehind/simple-fixed-length.js`. |
+| Backreferences (`S15.10.2.8_A1_T2`, `S15.10.2.8_A2_T1`, `S15.10.2.9_A*`, `lookBehind/{back-references,back-references-to-captures,do-not-backtrack,mutual-recursive,sliced-strings}.js`, `S15.10.2.6_A3_T7`+, `multiline-match-done.js`, the `\k<name>` rows of `named-groups/*-references.js` and `duplicate-names-*.js`) | Linear-time engine, by design (docs/regex.md). Compile errors already pinned by the interpreter fixtures `expect_error_regex_{backreference,named_backref}.subm`. Copied: `rejected/RegExp/S15.10.2.9_A1_T2.js`. |
 | `prototype/Symbol.{match,matchAll,replace,search,split}/**`, `Symbol.species/**`, `call_with_*` / `from-regexp-like*` (Symbol.match-driven IsRegExp) | Symbol protocol is not user-visible. Copied: `rejected/RegExp/prototype/Symbol.replace/exec-invocation.js`. |
 | `match-indices/**`, the `d`-flag rows of `duplicate-flags.js`, `prototype/hasIndices/**` | `d` flag (hasIndices) deferred (docs/regex.md). Copied: `rejected/RegExp/match-indices/indices-array.js`. |
 | `unicodeSets/**`, `prototype/unicodeSets/**`, `regexp-v-flag` material | `v` flag (ES2024) deferred pending regex-crate support (docs/ecma-262-gaps.md §22). Copied: `rejected/RegExp/unicodeSets/generated/character-class-difference-character.js`. |

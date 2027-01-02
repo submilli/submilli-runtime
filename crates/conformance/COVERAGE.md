@@ -26,7 +26,7 @@ line, a name it declares, or the type `tsc` printed. It is approximate, and
 `COVERAGE_SAMPLE=<feature>` prints what it counted. It shows a feature that
 pruning nearly removed.
 
-Upstream: 5055 TypeScript tests. Suite: 995 TypeScript cases, 716 test262 cases.
+Upstream: 5055 TypeScript tests. Suite: 995 TypeScript cases, 737 test262 cases.
 
 ## Types
 
@@ -206,7 +206,7 @@ Upstream: 5055 TypeScript tests. Suite: 995 TypeScript cases, 716 test262 cases.
 | `Object` statics | §1.6 | done | — | — | — | — | — | — | 51 | 173 |  |
 | `JSON` | §1.6 | done | — | — | — | — | — | — | 26 | 60 |  |
 | `Math` | §1.10 | done | — | — | — | — | — | — | 60 | 234 |  |
-| `RegExp` | §1.7 | done | — | — | — | — | — | — | 47 | 237 |  |
+| `RegExp` | §1.7 | done | — | — | — | — | — | — | 68 | 439 |  |
 | `Temporal` | §1.7 | done | — | — | — | — | — | — | 43 | 306 |  |
 | `PermissionDeniedError` | §1.8 | n/a | — | — | — | — | — | — | — | — | Submilli-specific: capability denials have no upstream counterpart |
 

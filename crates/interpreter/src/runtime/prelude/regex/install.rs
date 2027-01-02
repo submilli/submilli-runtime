@@ -637,7 +637,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 extends: None,
                 implements: Vec::new(),
                 doc: doc(
-                    "/** Compiled regular expression. Lookaround and backreferences are unsupported. Construct one with a literal, `/a+/g`, or `new RegExp(source, flags?)`; `RegExp(…)` without `new` and `RegExp.escape` are on the `RegExp` value. A subclass may override any member, but `test`, `toString` and the string methods (`match`, `replace`, `split`, …) read the regex itself, never an overridden `exec`, `source` or `flags`. */",
+                    "/** Compiled regular expression. Backreferences are unsupported. Construct one with a literal, `/a+/g`, or `new RegExp(source, flags?)`; `RegExp(…)` without `new` and `RegExp.escape` are on the `RegExp` value. A subclass may override any member, but `test`, `toString` and the string methods (`match`, `replace`, `split`, …) read the regex itself, never an overridden `exec`, `source` or `flags`. */",
                 ),
             },
             type_only: false,

@@ -1,4 +1,5 @@
-//! `submilli:regex` host module — JS-style regexes via the `regex` crate.
+//! `submilli:regex` host module — JS-style regexes via the `regex` crate, and
+//! via `super::lookaround` for a pattern with a lookahead or a lookbehind.
 //!
 //! `$RegExpMatch` sits outside the `$Object` rec group: wasmtime's host API
 //! can't build rec-group types; consumer-side declarations unify via WasmGC
@@ -9,6 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex::{Regex, RegexBuilder};
 
+use super::input::DecodedInput;
+use super::lookaround::{self, Host, LookaroundKind, LookaroundNames, LookaroundRegex};
+use crate::runtime::fuel;
 use crate::runtime::limits::MemoryCapExceeded;
 
 // Per-pattern NFA size cap; prevents a single tenant from exhausting memory with one regex.
@@ -16,8 +20,6 @@ const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranslateError {
-    Lookahead,
-    Lookbehind,
     Backreference,
     InvalidFlag(char),
     DuplicateFlag(char),
@@ -27,12 +29,6 @@ pub enum TranslateError {
 impl std::fmt::Display for TranslateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Lookahead => f.write_str(
-                "lookahead (`(?=...)` / `(?!...)`) is not supported by the Submilli regex engine",
-            ),
-            Self::Lookbehind => f.write_str(
-                "lookbehind (`(?<=...)` / `(?<!...)`) is not supported by the Submilli regex engine",
-            ),
             Self::Backreference => f.write_str(
                 "backreferences (`\\1`, `\\2`, `\\k<name>`) are not supported by the Submilli regex engine",
             ),
@@ -78,11 +74,14 @@ impl FlagSet {
 pub struct TranslatedRegex {
     pub pattern: String,
     pub flags: FlagSet,
+    /// Each lookaround is a named group in `pattern`.
+    lookarounds: LookaroundNames,
 }
 
 pub fn translate_js_pattern(pattern: &str, flags: &str) -> Result<TranslatedRegex, TranslateError> {
     let flag_set = parse_flags(flags)?;
     let mut translated = String::with_capacity(pattern.len());
+    let mut lookarounds = LookaroundNames::new();
 
     let mut chars = pattern.chars();
     let mut in_class = false;
@@ -116,14 +115,13 @@ pub fn translate_js_pattern(pattern: &str, flags: &str) -> Result<TranslatedRege
                 translated.push(c);
             }
             '(' if !in_class => {
-                let rest = chars.as_str();
-                if rest.starts_with("?=") || rest.starts_with("?!") {
-                    return Err(TranslateError::Lookahead);
-                }
-                if rest.starts_with("?<=") || rest.starts_with("?<!") {
-                    return Err(TranslateError::Lookbehind);
-                }
                 translated.push(c);
+                if let Some((kind, body)) = lookaround_body(chars.as_str()) {
+                    let name = lookaround::group_name(lookarounds.len());
+                    translated.push_str(&format!("?P<{name}>"));
+                    lookarounds.insert(name, kind);
+                    chars = body.chars();
+                }
             }
             _ => translated.push(c),
         }
@@ -132,6 +130,23 @@ pub fn translate_js_pattern(pattern: &str, flags: &str) -> Result<TranslatedRege
     Ok(TranslatedRegex {
         pattern: translated,
         flags: flag_set,
+        lookarounds,
+    })
+}
+
+/// The lookaround a `(` opens, given what follows it, and the text from its
+/// body on.
+fn lookaround_body(after_paren: &str) -> Option<(LookaroundKind, &str)> {
+    [
+        ("?=", false, false),
+        ("?!", false, true),
+        ("?<=", true, false),
+        ("?<!", true, true),
+    ]
+    .into_iter()
+    .find_map(|(opening, behind, negative)| {
+        let body = after_paren.strip_prefix(opening)?;
+        Some((LookaroundKind { behind, negative }, body))
     })
 }
 
@@ -192,8 +207,28 @@ fn parse_flags(flags: &str) -> Result<FlagSet, TranslateError> {
     Ok(set)
 }
 
-pub fn build_regex(pattern: &str, flags: &str) -> Result<(Regex, FlagSet), TranslateError> {
+/// What runs a compiled pattern. It is shared, so that a match can charge the
+/// store it was read from: a clone of a `Regex` would also lose its caches.
+#[derive(Debug, Clone)]
+pub(crate) enum Matcher {
+    Plain(Arc<Regex>),
+    Lookaround(Arc<LookaroundRegex>),
+}
+
+pub(crate) fn build_regex(
+    pattern: &str,
+    flags: &str,
+) -> Result<(Matcher, FlagSet), TranslateError> {
     let translated = translate_js_pattern(pattern, flags)?;
+    if !translated.lookarounds.is_empty() {
+        let regex = LookaroundRegex::new(
+            &translated.pattern,
+            translated.flags,
+            &translated.lookarounds,
+            REGEX_SIZE_LIMIT,
+        )?;
+        return Ok((Matcher::Lookaround(Arc::new(regex)), translated.flags));
+    }
     let mut builder = RegexBuilder::new(&translated.pattern);
     builder
         .case_insensitive(translated.flags.has(FlagSet::I))
@@ -203,23 +238,23 @@ pub fn build_regex(pattern: &str, flags: &str) -> Result<(Regex, FlagSet), Trans
     let regex = builder
         .build()
         .map_err(|e| TranslateError::InvalidPattern(e.to_string()))?;
-    Ok((regex, translated.flags))
+    Ok((Matcher::Plain(Arc::new(regex)), translated.flags))
 }
 
 /// Externref payload for a compiled regex. Charges memory against `TenantLimits`
 /// at creation; `Drop` releases the bytes when wasmtime GC reclaims the externref.
 #[derive(Debug)]
 pub struct ChargedRegex {
-    pub regex: Regex,
+    pub(crate) matcher: Matcher,
     pub flags: FlagSet,
     bytes: u64,
     host_attached: Arc<AtomicU64>,
 }
 
 impl ChargedRegex {
-    fn new(regex: Regex, flags: FlagSet, bytes: u64, host_attached: Arc<AtomicU64>) -> Self {
+    fn new(matcher: Matcher, flags: FlagSet, bytes: u64, host_attached: Arc<AtomicU64>) -> Self {
         Self {
-            regex,
+            matcher,
             flags,
             bytes,
             host_attached,
@@ -247,13 +282,13 @@ pub fn compile_charged(
     source: &str,
     flags: &str,
 ) -> Result<ChargedRegex, RegexCompileError> {
-    let (regex, flag_set) = build_regex(source, flags).map_err(RegexCompileError::Syntax)?;
-    let bytes = estimate_regex_bytes(source);
+    let (matcher, flag_set) = build_regex(source, flags).map_err(RegexCompileError::Syntax)?;
+    let bytes = estimate_regex_bytes(source).saturating_add(matcher.lookaround_bytes());
     limits
         .charge_host_bytes(bytes)
         .map_err(RegexCompileError::Memory)?;
     Ok(ChargedRegex::new(
-        regex,
+        matcher,
         flag_set,
         bytes,
         limits.host_attached_counter(),
@@ -285,23 +320,85 @@ impl std::fmt::Display for RegexCompileError {
 
 impl std::error::Error for RegexCompileError {}
 
-/// Match boundaries only: boolean tests/search do not materialize captures.
-pub(crate) fn find(regex: &Regex, input: &str, start: usize) -> Option<(usize, usize)> {
-    if start > input.len() || !input.is_char_boundary(start) {
-        return None;
+impl Matcher {
+    /// What the lookaround matcher takes on top of the estimate for the pattern.
+    fn lookaround_bytes(&self) -> u64 {
+        match self {
+            Self::Plain(_) => 0,
+            Self::Lookaround(regex) => regex.size() as u64,
+        }
     }
+
+    /// The capturing groups, with the whole match as group 0.
+    pub(super) fn captures_len(&self) -> usize {
+        match self {
+            Self::Plain(regex) => regex.captures_len(),
+            Self::Lookaround(regex) => regex.captures_len(),
+        }
+    }
+
+    pub(super) fn has_named_groups(&self) -> bool {
+        match self {
+            Self::Plain(regex) => regex.capture_names().flatten().next().is_some(),
+            Self::Lookaround(regex) => regex.has_named_groups(),
+        }
+    }
+
+    /// Charge for the bytes a search reads. Matching lookarounds charges for
+    /// its own steps as it runs, so there is nothing to add.
+    pub(super) fn charge_scan(&self, host: &mut dyn Host, bytes: usize) -> wasmtime::Result<()> {
+        match self {
+            Self::Plain(_) => host.charge(fuel::REGEX, bytes as u64),
+            Self::Lookaround(_) => Ok(()),
+        }
+    }
+
+    /// The bounds of the first match at or after `start`, a byte offset. Boolean tests/search do not materialize captures.
+    pub(super) fn find(
+        &self,
+        host: &mut dyn Host,
+        input: &DecodedInput,
+        start: usize,
+    ) -> wasmtime::Result<Option<(usize, usize)>> {
+        if !input.is_char_boundary(start) {
+            return Ok(None);
+        }
+        match self {
+            Self::Plain(regex) => Ok(find(regex, input, start)),
+            Self::Lookaround(regex) => {
+                let positions = input.lookaround_positions(host, regex)?;
+                regex.find(host, input, &positions, start)
+            }
+        }
+    }
+
+    /// Run a single match at `start`, a byte offset.
+    pub(super) fn exec(
+        &self,
+        host: &mut dyn Host,
+        input: &DecodedInput,
+        start: usize,
+    ) -> wasmtime::Result<Option<ExecSnapshot>> {
+        if !input.is_char_boundary(start) {
+            return Ok(None);
+        }
+        match self {
+            Self::Plain(regex) => Ok(exec_snapshot(regex, input, start)),
+            Self::Lookaround(regex) => {
+                let positions = input.lookaround_positions(host, regex)?;
+                regex.exec(host, input, &positions, start)
+            }
+        }
+    }
+}
+
+fn find(regex: &Regex, input: &str, start: usize) -> Option<(usize, usize)> {
     regex
         .find_at(input, start)
         .map(|found| (found.start(), found.end()))
 }
 
-/// Run a single match at `last_index`, returning an owned snapshot so the borrow
-/// on `regex` ends before any GC-mutating allocation. Shared by the Wasm-era
-/// `submilli:regex.exec` host fn and the Rust `prelude::regex` methods.
-pub(crate) fn exec_snapshot(regex: &Regex, input: &str, last_index: usize) -> Option<ExecSnapshot> {
-    if last_index > input.len() || !input.is_char_boundary(last_index) {
-        return None;
-    }
+fn exec_snapshot(regex: &Regex, input: &str, last_index: usize) -> Option<ExecSnapshot> {
     let m = regex.captures_at(input, last_index)?;
     let full = m.get(0)?;
     let numbered: Vec<Option<(usize, usize)>> = m
@@ -339,6 +436,13 @@ pub(crate) struct ExecSnapshot {
 mod tests {
     use super::*;
     use crate::runtime::limits::TenantLimits;
+
+    fn build_plain(pattern: &str, flags: &str) -> (Arc<Regex>, FlagSet) {
+        match build_regex(pattern, flags).expect("builds") {
+            (Matcher::Plain(regex), flags) => (regex, flags),
+            (Matcher::Lookaround(_), _) => panic!("{pattern} has no lookaround"),
+        }
+    }
 
     #[test]
     fn boolean_matches_skip_capture_materialization() {
@@ -404,7 +508,7 @@ mod tests {
     fn build_regex_space_class_matches_the_js_set() {
         for flags in ["", "u"] {
             for pattern in ["^\\s$", "^[\\s]$", "^[a\\s]$"] {
-                let (re, _) = build_regex(pattern, flags).expect("builds");
+                let (re, _) = build_plain(pattern, flags);
                 for c in JS_SPACES {
                     assert!(re.is_match(&c.to_string()), "{pattern}/{flags} on {c:?}");
                 }
@@ -417,7 +521,7 @@ mod tests {
 
     #[test]
     fn build_regex_negated_space_class_is_the_complement() {
-        let (re, _) = build_regex("^[a\\S]$", "").expect("builds");
+        let (re, _) = build_plain("^[a\\S]$", "");
         assert!(re.is_match("a"));
         assert!(re.is_match("\u{85}"));
         assert!(!re.is_match(" "));
@@ -426,40 +530,32 @@ mod tests {
 
     #[test]
     fn build_regex_word_boundary_is_ascii() {
-        let (re, _) = build_regex("\\bx", "u").expect("builds");
+        let (re, _) = build_plain("\\bx", "u");
         assert!(re.is_match("\u{E9}x"));
         assert!(!re.is_match("ax"));
     }
 
     #[test]
-    fn translate_rejects_lookahead() {
+    fn translate_names_a_group_for_each_lookaround() {
+        let t =
+            translate_js_pattern("(?=a)(?!b)(?<=c)(?<!d)(?<e>f)[(?=g]", "").expect("translates");
         assert_eq!(
-            translate_js_pattern("(?=foo)bar", ""),
-            Err(TranslateError::Lookahead)
+            t.pattern,
+            "(?P<look.0>a)(?P<look.1>b)(?P<look.2>c)(?P<look.3>d)(?<e>f)[(?=g]"
         );
-    }
-
-    #[test]
-    fn translate_rejects_negative_lookahead() {
+        let kinds: Vec<_> = t
+            .lookarounds
+            .iter()
+            .map(|(name, k)| (name.as_str(), k.behind, k.negative))
+            .collect();
         assert_eq!(
-            translate_js_pattern("(?!foo)", ""),
-            Err(TranslateError::Lookahead)
-        );
-    }
-
-    #[test]
-    fn translate_rejects_lookbehind() {
-        assert_eq!(
-            translate_js_pattern("(?<=foo)bar", ""),
-            Err(TranslateError::Lookbehind)
-        );
-    }
-
-    #[test]
-    fn translate_rejects_negative_lookbehind() {
-        assert_eq!(
-            translate_js_pattern("(?<!foo)", ""),
-            Err(TranslateError::Lookbehind)
+            kinds,
+            [
+                ("look.0", false, false),
+                ("look.1", false, true),
+                ("look.2", true, false),
+                ("look.3", true, true)
+            ]
         );
     }
 
@@ -535,7 +631,7 @@ mod tests {
 
     #[test]
     fn build_regex_passes_through_case_insensitive() {
-        let (re, flags) = build_regex("foo", "i").expect("builds");
+        let (re, flags) = build_plain("foo", "i");
         assert!(flags.has(FlagSet::I));
         assert!(re.is_match("FOO"));
         assert!(re.is_match("foo"));
@@ -544,7 +640,7 @@ mod tests {
     #[test]
     fn build_regex_digit_class_is_ascii_even_with_u() {
         for flags in ["", "u"] {
-            let (re, _) = build_regex("\\d+", flags).expect("builds");
+            let (re, _) = build_plain("\\d+", flags);
             assert!(!re.is_match("\u{0660}"));
             assert!(re.is_match("7"));
         }
@@ -566,6 +662,14 @@ mod tests {
         let _c1 = compile_charged(&limits, "abc", "").expect("compiles");
         let _c2 = compile_charged(&limits, "xyz", "").expect("compiles");
         assert!(limits.host_attached_bytes() >= 2 * estimate_regex_bytes("abc"));
+    }
+
+    #[test]
+    fn compile_charges_the_programs_of_a_lookaround_pattern() {
+        let limits = TenantLimits::new(10 * 1024 * 1024);
+        let pattern = "(?=a)a{10000}";
+        let _compiled = compile_charged(&limits, pattern, "").expect("compiles");
+        assert!(limits.host_attached_bytes() > estimate_regex_bytes(pattern) + 10_000);
     }
 
     #[test]
@@ -624,10 +728,10 @@ mod tests {
     #[test]
     fn compile_propagates_syntax_error() {
         let limits = TenantLimits::new(10 * 1024 * 1024);
-        let err = compile_charged(&limits, "(?=foo)", "").expect_err("lookahead rejects");
+        let err = compile_charged(&limits, "(a)\\1", "").expect_err("backreference rejects");
         match err {
-            RegexCompileError::Syntax(TranslateError::Lookahead) => {}
-            other => panic!("expected Syntax(Lookahead), got {other}"),
+            RegexCompileError::Syntax(TranslateError::Backreference) => {}
+            other => panic!("expected Syntax(Backreference), got {other}"),
         }
         assert_eq!(limits.host_attached_bytes(), 0);
     }

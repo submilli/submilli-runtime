@@ -117,8 +117,8 @@ These limits are fixed. No setting changes them.
 | Object nesting, when compared, hashed, or serialized | 128 levels. A cycle reaches it too | `RangeError` |
 | A compiled regular expression | 1,048,576 bytes | `SyntaxError` |
 
-Regular expressions match in linear time and support no backreferences or
-lookaround. A pattern with either throws `SyntaxError`.
+Regular expressions match in linear time and support no backreferences. A
+pattern with one throws `SyntaxError`.
 
 ### `submilli:fs`
 

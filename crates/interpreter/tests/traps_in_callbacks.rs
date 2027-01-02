@@ -279,14 +279,35 @@ fn string_split_and_replace_respect_an_expired_epoch_deadline() {
     use submilli_engine::runtime::{StoreData, Vfs, dispatch_main_async, install_runtime_async};
     use wasmtime::{Linker, Module, UpdateDeadline};
 
+    // `main` has ~10 gates before the host call, so interrupting on check #25
+    // always fires inside `split`/`replaceAll`. `main` reaches #100 only through
+    // the checks inside the lookaround search.
+    const IN_STRING_LOOP: usize = 25;
+    const IN_LOOKAROUND_SEARCH: usize = 100;
     let cases = [
-        r#"const s = "a,".repeat(20000); try { s.split(","); } catch (e) { }"#,
-        r#"const s = "a,".repeat(20000); try { s.split(/,/); } catch (e) { }"#,
-        r#"const s = "a,".repeat(20000); try { s.replaceAll(",", ";"); } catch (e) { }"#,
-        r#"const s = "a,".repeat(20000); try { s.replaceAll(/,/g, ";"); } catch (e) { }"#,
+        (
+            IN_STRING_LOOP,
+            r#"const s = "a,".repeat(20000); try { s.split(","); } catch (e) { }"#,
+        ),
+        (
+            IN_STRING_LOOP,
+            r#"const s = "a,".repeat(20000); try { s.split(/,/); } catch (e) { }"#,
+        ),
+        (
+            IN_STRING_LOOP,
+            r#"const s = "a,".repeat(20000); try { s.replaceAll(",", ";"); } catch (e) { }"#,
+        ),
+        (
+            IN_STRING_LOOP,
+            r#"const s = "a,".repeat(20000); try { s.replaceAll(/,/g, ";"); } catch (e) { }"#,
+        ),
+        (
+            IN_LOOKAROUND_SEARCH,
+            r#"const s = "a".repeat(200000); try { /(?!b)c/.test(s); } catch (e) { }"#,
+        ),
     ];
 
-    for body in cases {
+    for (interrupting_check, body) in cases {
         let source = format!("function main(): void {{ {body} }}\n");
         let compiled = compile_script(&source, "test.ts", submilli_engine::FileId(0), &[], &[])
             .unwrap_or_else(|diagnostics| panic!("compile failed: {diagnostics:#?}"));
@@ -319,13 +340,12 @@ fn string_split_and_replace_respect_an_expired_epoch_deadline() {
         let err = pollster::block_on(async {
             install_runtime_async(&mut linker, &mut store).await?;
             let instance = linker.instantiate_async(&mut store, &module).await?;
-            // Arm the epoch right before `main`; `main` has ~10 gates before the host
-            // call, so interrupting on check #25 always fires inside `split`/`replaceAll`.
-            baseline.store(25, Ordering::Relaxed);
+            // Arm the epoch right before `main`.
+            baseline.store(interrupting_check, Ordering::Relaxed);
             store.set_epoch_deadline(0);
             dispatch_main_async(&mut store, &instance).await
         })
-        .expect_err("expired epoch must interrupt long string split/replace");
+        .expect_err("expired epoch must interrupt a long host loop");
         assert_eq!(
             err.downcast_ref::<Trap>(),
             Some(&Trap::Interrupt),
@@ -333,7 +353,7 @@ fn string_split_and_replace_respect_an_expired_epoch_deadline() {
         );
         assert_eq!(
             checks.load(Ordering::Relaxed),
-            25,
+            interrupting_check,
             "case `{body}` should stop right on the interrupting epoch check"
         );
     }

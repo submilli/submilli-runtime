@@ -1,10 +1,11 @@
 //! One rooted input per store: repeated exec/test calls reuse the UTF-8 view.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use wasmtime::{Caller, Global, GlobalType, HeapType, Mutability, RefType, Rooted, Val, ValType};
 
+use super::lookaround::{Host, LookaroundRegex, Positions, PositionsCache};
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::host::{fatal_host_error, read_code_units, type_error};
@@ -22,6 +23,9 @@ pub(super) struct DecodedInput {
     /// The input's code units, kept only when it has a lone surrogate: `text`
     /// holds U+FFFD there, so slices must come from the units.
     lone_surrogate_units: Option<Vec<u16>>,
+    /// A panic while this is locked ends the run, so access panics on
+    /// poisoning.
+    lookarounds: Mutex<PositionsCache>,
     _charge: InputBytes,
 }
 
@@ -72,6 +76,22 @@ impl DecodedInput {
             .get(start..end)
             .map(<[u16]>::to_vec)
             .ok_or_else(|| fatal_host_error("RegExp: invalid unit span"))
+    }
+
+    /// Where the lookarounds of `regex` hold in this input.
+    pub(super) fn lookaround_positions(
+        &self,
+        host: &mut dyn Host,
+        regex: &Arc<LookaroundRegex>,
+    ) -> wasmtime::Result<Arc<Positions>> {
+        let mut cache = self.lookarounds.lock().expect("no run survives a panic");
+        if let Some(positions) = cache.get(regex) {
+            return Ok(positions);
+        }
+        cache.make_room();
+        let positions = Arc::new(regex.positions(host, &self.text)?);
+        cache.insert(regex, Arc::clone(&positions));
+        Ok(positions)
     }
 
     pub(super) fn advance(&self, unit: usize, unicode: bool) -> wasmtime::Result<usize> {
@@ -211,6 +231,7 @@ fn decode(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<D
         text,
         offsets,
         lone_surrogate_units,
+        lookarounds: Mutex::default(),
         _charge: charge,
     })
 }

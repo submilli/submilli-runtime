@@ -6,7 +6,7 @@
 
 use wasmtime::{Caller, Rooted, StructRef, Val};
 
-use super::{FlagSet, flag_bits, input, input_units, with_regex};
+use super::{FlagSet, flag_bits, input, input_units, matcher};
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::host::{write_boxed_number_struct, write_submilli_string_struct_units};
@@ -100,16 +100,12 @@ fn regex_matches(
 ) -> wasmtime::Result<(Vec<Found>, bool)> {
     let all = all || flag_bits(caller, regex)? & FlagSet::G.bits() as i32 != 0;
     let decoded = input::read(caller, receiver)?;
-    fuel::charge(&mut *caller, fuel::REGEX, decoded.len() as u64)?;
-    let (compiled, has_named) = with_regex(caller, regex, |compiled| {
-        let regex = compiled.regex.clone();
-        let has_named = regex.capture_names().flatten().next().is_some();
-        (regex, has_named)
-    })?;
+    let (matcher, _) = matcher(caller, regex)?;
+    matcher.charge_scan(caller, decoded.len())?;
     let mut found = Vec::new();
     let mut position = 0;
-    while let Some(hit) = super::engine::exec_snapshot(&compiled, &decoded, position) {
-        fuel::charge(&mut *caller, fuel::ELEM, compiled.captures_len() as u64)?;
+    while let Some(hit) = matcher.exec(caller, &decoded, position)? {
+        fuel::charge(&mut *caller, fuel::ELEM, matcher.captures_len() as u64)?;
         let mut captures = Vec::new();
         for slot in &hit.numbered {
             captures.push(capture_units(caller, &decoded, *slot)?);
@@ -136,7 +132,7 @@ fn regex_matches(
             break;
         }
     }
-    Ok((found, has_named))
+    Ok((found, matcher.has_named_groups()))
 }
 
 fn capture_units(

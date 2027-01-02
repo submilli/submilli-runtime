@@ -76,6 +76,11 @@ impl HostBytes {
             bytes,
         })
     }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     pub(crate) fn grow(
         &mut self,
         limits: &TenantLimits,

@@ -37,7 +37,7 @@ Namespaces: JSON, Math, Temporal
 | `Record<K, V>` | Type | String-keyed objects ([Language](/docs/reference/language#recordstring-v-for-runtime-keys)) |
 | `Partial`, `Required`, `Readonly`, `Pick`, `Omit`, `Exclude`, `Extract`, `NonNullable`, `Parameters`, `ReturnType`, `NoInfer` | Type | TypeScript's utility types, over concrete types and type parameters |
 | `Uppercase`, `Lowercase`, `Capitalize`, `Uncapitalize` | Type | String literal case mappings |
-| `RegExp` | Type | Regular expressions, without lookaround or backreferences |
+| `RegExp` | Type | Regular expressions, without backreferences |
 | `Uint8Array` | Type | Byte arrays, with hex and base64 conversion |
 | `TextEncoder`, `TextDecoder` | Type | UTF-8 encoding and decoding |
 | `Error` | Error class | The base error class. `throw` takes `Error` and its subclasses |
