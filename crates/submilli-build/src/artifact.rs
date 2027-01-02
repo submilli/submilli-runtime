@@ -45,7 +45,7 @@ use crate::CapabilitySchema;
 // v24: package declarations carry private names, abstract members, type parameter defaults, `this` predicates, static accessors, type-only exports, and escaped mangled segments.
 // v25: package declarations carry declared-abstract classes, inherited statics, and whether a static reads `this`.
 // v26: package declarations carry whether a value is exported only as a type.
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 28;
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 29;
 
 const WASM_FILE: &str = "pkg.wasm";
 const CAPABILITIES_FILE: &str = "capabilities.yaml";

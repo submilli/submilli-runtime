@@ -1,6 +1,6 @@
 {
   "name": "submilli",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "description": "Skills for adopting Submilli: build packages and blueprints, connect coding agents to the governed TypeScript runtime, and review packages for authority-confinement mistakes.",
   "author": {
     "name": "Submilli",
