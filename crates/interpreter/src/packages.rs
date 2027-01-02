@@ -1101,10 +1101,14 @@ fn indent_block(body: &str, pad: &str) -> String {
 
 fn builtin_package_declaration() -> PackageDeclaration {
     let mut defs = prelude_package_declaration();
-    // Declared for front ends. The checker rejects `Date`, `new Array(…)` and
-    // `Array(…)`, so agents and editors are not offered them.
+    // Declared for front ends. The checker rejects `Date`, `new Array(…)`,
+    // `Array(…)` and `Error(…)`, so agents and editors are not offered them.
     defs.values.remove("Date");
     defs.types.remove("DateConstructor");
+    defs.values
+        .retain(|name, _| !crate::runtime::prelude::error::declares_constructor_value(name));
+    defs.types
+        .retain(|name, _| !crate::runtime::prelude::error::declares_constructor_interface(name));
     if let Some(TypeSymbol {
         kind: TypeKind::Interface {
             call, construct, ..
@@ -4371,6 +4375,8 @@ mod tests {
         // Plumbing and flattened namespace members stay out of the catalog.
         for hidden in [
             "ArrayConstructor",
+            "ErrorConstructor",
+            "TypeErrorConstructor",
             "Console",
             "Iterator",
             "Temporal#Instant",

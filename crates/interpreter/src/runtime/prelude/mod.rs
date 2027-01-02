@@ -115,6 +115,7 @@ pub fn package_declaration() -> PackageDeclaration {
     boolean::declare(&mut defs);
     math::declare(&mut defs);
     date::declare(&mut defs);
+    error::declare(&mut defs);
     uint8array::declare(&mut defs);
     textcodec::declare(&mut defs);
     bigint::declare(&mut defs);

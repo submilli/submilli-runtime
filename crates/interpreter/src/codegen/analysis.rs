@@ -961,8 +961,7 @@ impl CodegenAnalysis {
             } => {
                 self.walk_expr(ta, *receiver)?;
                 if (args.is_empty()
-                    || (member.is_call_signature()
-                        && !self.is_static_value_binding(ta, *receiver)?)
+                    || self.runs_signature_live(ta, *receiver, iface, member)?
                     || method_dispatches_live(ta, *receiver, iface)?)
                     && let Some(authored) = ta.authored_call_arguments(expr.span)
                 {
@@ -984,8 +983,7 @@ impl CodegenAnalysis {
             } => {
                 self.walk_expr(ta, *receiver)?;
                 if (args.is_empty()
-                    || (member.is_call_signature()
-                        && !self.is_static_value_binding(ta, *receiver)?)
+                    || self.runs_signature_live(ta, *receiver, iface, member)?
                     || method_dispatches_live(ta, *receiver, iface)?)
                     && let Some(authored) = ta.authored_call_arguments(expr.span)
                 {
@@ -1819,12 +1817,13 @@ impl CodegenAnalysis {
             self.extra_field_names.push(name.name.clone());
         }
         // A signature of anything but a prelude binding goes through the live
-        // value; a call signature casts the callee and its result.
+        // value; a call or an error constructor casts the callee and its
+        // result.
         if member.as_named().is_none() && !self.is_static_value_binding(ta, receiver)? {
             self.note_live_member_call(crate::codegen::function_emitter::expr::live_member_helper(
                 member.key(),
             ));
-            if member.is_call_signature() {
+            if self.runs_signature_live(ta, receiver, iface, member)? {
                 self.note_cast(receiver_ty, Some(receiver_ty))?;
                 if !ret.is_void() && !matches!(ret.lowered(), Type::Unknown) {
                     self.note_cast(ret, Some(ret))?;
@@ -2170,6 +2169,20 @@ impl CodegenAnalysis {
             self.string_pool.intern_text(tag);
         }
         Ok(())
+    }
+
+    /// Whether codegen runs this signature through the value the receiver
+    /// holds, rather than the host function of a prelude binding.
+    fn runs_signature_live(
+        &self,
+        ta: &TypedAst,
+        receiver: ExprId,
+        iface: &crate::MangledName,
+        member: &crate::Member,
+    ) -> Result<bool, crate::compiler_error::CompilerFailure> {
+        Ok((member.is_call_signature()
+            || crate::codegen::runtime_values::constructs_live(iface, member.key()))
+            && !self.is_static_value_binding(ta, receiver)?)
     }
 
     fn is_static_value_binding(

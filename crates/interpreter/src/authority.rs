@@ -2439,7 +2439,8 @@ impl<'b> CallVisitor<'_, 'b> {
     /// A call of an interface member: a named method, or a signature. A
     /// signature of a prelude or host binding (`Number(x)`, `new Map()`) runs
     /// its host function. Other call signatures run the closure the callee
-    /// holds. A construct signature on Object selects a constructor at runtime.
+    /// holds. A construct signature on Object, or on an error constructor,
+    /// selects a constructor at runtime.
     fn member_call(
         &mut self,
         receiver: ExprId,
@@ -2469,7 +2470,8 @@ impl<'b> CallVisitor<'_, 'b> {
                 self.builder.add_edge(self.caller, target, span)
             }
             crate::Member::ConstructSignature(_)
-                if *iface == crate::mangle::prelude("Object")
+                if (*iface == crate::mangle::prelude("Object")
+                    || crate::runtime::prelude::error::is_constructor_interface(iface))
                     && !self.builder.is_static_value_binding(receiver)? =>
             {
                 self.builder

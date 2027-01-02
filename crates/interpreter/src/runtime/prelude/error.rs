@@ -83,6 +83,17 @@ impl BuiltinErrorClass {
         Self::NoAnswer,
     ];
 
+    /// JavaScript's own error classes, which a program may also call without
+    /// `new`. The rest are Submilli's, and need `new` as a program's classes do.
+    const CALLABLE: [Self; 6] = [
+        Self::Error,
+        Self::Range,
+        Self::Type,
+        Self::Syntax,
+        Self::Uri,
+        Self::Reference,
+    ];
+
     pub(crate) fn name_text(self) -> &'static str {
         match self {
             Self::Error => "Error",
@@ -201,6 +212,51 @@ fn tag_name() -> crate::MangledName {
 
 fn class_key(class: BuiltinErrorClass, member: &str) -> crate::MangledName {
     crate::mangle::extend(&crate::mangle::prelude(class.name_text()), member)
+}
+
+/// `TypeErrorConstructor`, the interface of the value `TypeError`.
+fn constructor_interface(class: BuiltinErrorClass) -> String {
+    format!("{}Constructor", class.name_text())
+}
+
+/// Whether `name` is an error class that is also declared as a constructor
+/// value, which only front ends read.
+pub(crate) fn declares_constructor_value(name: &str) -> bool {
+    BuiltinErrorClass::CALLABLE
+        .iter()
+        .any(|class| class.name_text() == name)
+}
+
+/// Whether `name` is the interface of such a value.
+pub(crate) fn declares_constructor_interface(name: &str) -> bool {
+    BuiltinErrorClass::CALLABLE
+        .iter()
+        .any(|class| constructor_interface(*class) == name)
+}
+
+/// Whether `interface` types one of these values. Any of the six may be held
+/// in a variable typed by another's interface, because their shapes are equal:
+/// an `ErrorConstructor` can hold `TypeError`.
+pub(crate) fn is_constructor_interface(interface: &crate::MangledName) -> bool {
+    BuiltinErrorClass::CALLABLE
+        .iter()
+        .any(|class| *interface == crate::mangle::prelude(&constructor_interface(*class)))
+}
+
+/// The host functions behind `new E(…)` and `E(…)` of the value `E`.
+fn constructor_signature_keys(class: BuiltinErrorClass) -> [crate::MangledName; 2] {
+    let interface = crate::mangle::prelude(&constructor_interface(class));
+    [
+        crate::mangle::construct_signature(&interface),
+        crate::mangle::call_signature(&interface),
+    ]
+}
+
+fn constructor_is_error_key(class: BuiltinErrorClass) -> crate::MangledName {
+    crate::mangle::extend(
+        &crate::mangle::prelude(&constructor_interface(class)),
+        "isError",
+    )
 }
 
 /// The `(rec $Subclass_vtable $Subclass)` pair shared by every built-in
@@ -600,44 +656,36 @@ pub(crate) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     // The allocating constructors declare the concrete `(ref $Error)` /
     // `(ref $Subclass)` results — import checking is by exact canonical
     // type, and consumers derive the concrete class type for each.
-    register_host_fn_async(
-        linker,
-        MODULE_NAME,
-        class_key(BuiltinErrorClass::Error, "constructor"),
-        FuncType::new(
-            &engine,
-            ctor_params(BuiltinErrorClass::Error, &string_ref, &nullable_object),
-            [error_ref.clone()],
-        ),
-        |caller, params, results| {
-            Box::pin(async move {
-                *abi_result(results, 0)? =
-                    construct_with_arguments(caller, BuiltinErrorClass::Error, params).await?;
-                Ok(())
-            })
-        },
-    )?;
-
     let (_, subclass_ty) = build_error_subclass_types(&engine, &intr)?;
     let subclass_ref = ValType::Ref(RefType::new(false, HeapType::ConcreteStruct(subclass_ty)));
-    for class in BuiltinErrorClass::SUBCLASSES {
-        register_host_fn_async(
-            linker,
-            MODULE_NAME,
-            class_key(class, "constructor"),
-            FuncType::new(
-                &engine,
-                ctor_params(class, &string_ref, &nullable_object),
-                [subclass_ref.clone()],
-            ),
-            move |caller, params, results| {
-                Box::pin(async move {
-                    *abi_result(results, 0)? =
-                        construct_with_arguments(caller, class, params).await?;
-                    Ok(())
-                })
-            },
-        )?;
+    for class in std::iter::once(BuiltinErrorClass::Error).chain(BuiltinErrorClass::SUBCLASSES) {
+        let instance = match class {
+            BuiltinErrorClass::Error => &error_ref,
+            _ => &subclass_ref,
+        };
+        let mut keys = vec![class_key(class, "constructor")];
+        if BuiltinErrorClass::CALLABLE.contains(&class) {
+            keys.extend(constructor_signature_keys(class));
+        }
+        for key in keys {
+            register_host_fn_async(
+                linker,
+                MODULE_NAME,
+                key,
+                FuncType::new(
+                    &engine,
+                    ctor_params(class, &string_ref, &nullable_object),
+                    [instance.clone()],
+                ),
+                move |caller, params, results| {
+                    Box::pin(async move {
+                        *abi_result(results, 0)? =
+                            construct_with_arguments(caller, class, params).await?;
+                        Ok(())
+                    })
+                },
+            )?;
+        }
     }
 
     // Self-first ctor-init: `super(message)` from a user `class MyError extends
@@ -691,18 +739,25 @@ pub(crate) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         )?;
     }
 
-    let class_vtable = intr.class_vtable.clone();
-    register_host_fn(
-        linker,
-        MODULE_NAME,
-        crate::mangle::static_member(&crate::mangle::prelude("Error"), "isError"),
-        FuncType::new(&engine, [nullable_object.clone()], [ValType::I32]),
-        move |caller, params, results| {
-            *abi_result(results, 0)? =
-                Val::I32(is_error(caller, abi_arg(params, 0)?, &class_vtable)? as i32);
-            Ok(())
-        },
-    )?;
+    let is_error_keys = std::iter::once(crate::mangle::static_member(
+        &crate::mangle::prelude("Error"),
+        "isError",
+    ))
+    .chain(BuiltinErrorClass::CALLABLE.map(constructor_is_error_key));
+    for key in is_error_keys {
+        let class_vtable = intr.class_vtable.clone();
+        register_host_fn(
+            linker,
+            MODULE_NAME,
+            key,
+            FuncType::new(&engine, [nullable_object.clone()], [ValType::I32]),
+            move |caller, params, results| {
+                *abi_result(results, 0)? =
+                    Val::I32(is_error(caller, abi_arg(params, 0)?, &class_vtable)? as i32);
+                Ok(())
+            },
+        )?;
+    }
 
     Ok(())
 }
@@ -758,12 +813,13 @@ async fn constructor_arguments<'a>(
 }
 
 /// `options.cause` when the options have a `cause` property; a getter runs,
-/// as JavaScript reads the option.
+/// as JavaScript reads the option. Options that are no object give no cause:
+/// `Error` held as a callback may be passed an index.
 async fn cause_option(
     caller: &mut Caller<'_, StoreData>,
     options: &Val,
 ) -> wasmtime::Result<Cause> {
-    if super::undefined::is_nullish(caller, options)?
+    if super::value::is_primitive(caller, options)?
         || !super::object::has_property(caller, options, "cause")?
     {
         return Cause::none(caller);
@@ -1029,8 +1085,11 @@ fn payload_units(
 #[allow(clippy::too_many_lines)]
 pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     use crate::runtime::prelude::declaration::doc;
-    use crate::{MethodSig, Param, Span, Type, TypeKind, TypeSymbol};
+    use crate::{Param, Span, Type, TypeKind, TypeSymbol};
     use std::collections::BTreeMap;
+    for class in BuiltinErrorClass::CALLABLE {
+        declare_constructor(defs, class);
+    }
     defs.types.insert(
         "Error".to_string(),
         TypeSymbol {
@@ -1099,30 +1158,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 accessors: Vec::new(),
                 constructor: message_and_options_params(),
                 constructor_visibility: crate::Visibility::Public,
-                statics: BTreeMap::from([(
-                    "isError".to_string(),
-                    MethodSig { overloads: Vec::new(),
-                        optional: false,
-                        generics: Default::default(),
-                        params: vec![Param::with_default(
-                            "value", Type::Unknown, crate::DefaultValue::Undefined,
-                        )],
-                        ret: Type::Boolean,
-                        predicate: Some(crate::TypePredicate {
-                            parameter_index: 0,
-                            asserted_type: Type::prelude_error_class(),
-                            kind: crate::PredicateKind::Guard,
-                            subject: crate::PredicateSubject::Parameter,
-                        }),
-                        doc: doc(
-                            "/**\n * Returns `true` when `value` is an `Error` instance (including subclasses). The static-typed true branch narrows `value` to `Error`.\n * @param value The value to test.\n */",
-                        ),
-                        private_name: false,
-                        abstract_member: false,
-                        inherited_from: None,
-                        reads_this: false,
-                    },
-                )]),
+                statics: BTreeMap::from([("isError".to_string(), is_error_signature())]),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
                 static_accessors: Vec::new(),
@@ -1554,6 +1590,137 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             type_only: false,
         },
     );
+}
+
+/// The value `E` of an error class, typed by its `EConstructor`, as in
+/// TypeScript's library: the class can't say that `E(…)` constructs without
+/// `new`. Front ends read it. The engine's checker resolves `E` as the class,
+/// and refuses the call.
+fn declare_constructor(defs: &mut crate::PackageDeclaration, class: BuiltinErrorClass) {
+    use crate::runtime::prelude::declaration::doc;
+    use crate::{Span, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
+
+    let name = class.name_text();
+    let interface = constructor_interface(class);
+    let signature = |text: &str| crate::MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: Default::default(),
+        params: message_and_options_params(),
+        ret: Type::prelude_class(name, Vec::new()),
+        predicate: None,
+        doc: doc(text),
+        private_name: false,
+        abstract_member: false,
+        inherited_from: None,
+        reads_this: false,
+    };
+    // TypeScript also declares `(message?: string)`, which accepts
+    // `messages.map(Error)`. A front end lets a function stand for an
+    // interface of one call signature only, so with a second one a checked
+    // read, such as `byKind[kind]` of a record of these values, would throw.
+    let call = signature(&format!(
+        "/** Construct a `{name}`, as `new {name}(message, options)` does. */"
+    ));
+    let extends = match class {
+        BuiltinErrorClass::Error => Vec::new(),
+        _ => vec![Type::prelude_interface(
+            constructor_interface(BuiltinErrorClass::Error),
+            Vec::new(),
+        )],
+    };
+    defs.types.insert(
+        interface.clone(),
+        TypeSymbol {
+            name: interface.clone(),
+            mangled_name: crate::mangle::prelude(&interface),
+            declaration_span: Span::at(crate::FileId::PRELUDE),
+            kind: TypeKind::Interface {
+                extends,
+                generics: Default::default(),
+                methods: std::collections::BTreeMap::from([(
+                    "isError".to_string(),
+                    is_error_signature(),
+                )]),
+                call: Some(call),
+                construct: Some(signature(&format!("/** Construct a `{name}`. */"))),
+                properties: Default::default(),
+                index: None,
+                more_indexes: Vec::new(),
+                dispatch: crate::Dispatch::Static,
+                doc: doc(&format!("/** Constructor object for `{name}`. */")),
+            },
+            type_only: false,
+        },
+    );
+    defs.values.insert(
+        name.to_string(),
+        ValueSymbol {
+            name: name.to_string(),
+            mangled_name: crate::mangle::prelude(name),
+            declaration_span: Span::at(crate::FileId::PRELUDE),
+            kind: ValueKind::Const {
+                ty: Type::prelude_interface(interface, Vec::new()),
+                doc: doc(&format!("/** The `{name}` constructor. */")),
+            },
+            type_only: false,
+        },
+    );
+}
+
+fn is_error_signature() -> crate::MethodSig {
+    crate::MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: Default::default(),
+        params: is_error_params(),
+        ret: crate::Type::Boolean,
+        predicate: Some(crate::TypePredicate {
+            parameter_index: 0,
+            asserted_type: crate::Type::prelude_error_class(),
+            kind: crate::PredicateKind::Guard,
+            subject: crate::PredicateSubject::Parameter,
+        }),
+        doc: crate::runtime::prelude::declaration::doc(
+            "/**\n * Returns `true` when `value` is an `Error` instance (including subclasses). The static-typed true branch narrows `value` to `Error`.\n * @param value The value to test.\n */",
+        ),
+        private_name: false,
+        abstract_member: false,
+        inherited_from: None,
+        reads_this: false,
+    }
+}
+
+fn is_error_params() -> Vec<crate::Param> {
+    vec![crate::Param::with_default(
+        "value",
+        crate::Type::Unknown,
+        crate::DefaultValue::Undefined,
+    )]
+}
+
+/// Value symbols of the constructor interfaces' host functions.
+pub(super) fn declare(defs: &mut crate::PackageDeclaration) {
+    use crate::runtime::prelude::declare_method;
+    for class in BuiltinErrorClass::CALLABLE {
+        let name = class.name_text();
+        for key in constructor_signature_keys(class) {
+            declare_method(
+                defs,
+                name,
+                key,
+                message_and_options_params(),
+                crate::Type::prelude_class(name, Vec::new()),
+            );
+        }
+        declare_method(
+            defs,
+            "isError",
+            constructor_is_error_key(class),
+            is_error_params(),
+            crate::Type::Boolean,
+        );
+    }
 }
 
 /// `NoAnswerError.reason`: why a question got no answer.

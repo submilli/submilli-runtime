@@ -3750,6 +3750,7 @@ fn emit_chain_operation(
             &name.name,
             CallArguments::Authored(args),
             type_args,
+            Some(*span),
         )?;
         emit_live_member_return_cast(emitter, ctx, result_ty)?;
         return Ok(());
@@ -3769,7 +3770,15 @@ fn emit_chain_operation(
                     .ta
                     .authored_call_arguments(*span)
                     .map_or(CallArguments::Typed(args), CallArguments::Authored);
-                emit_live_method_call(emitter, ctx, iface, &name.name, args, type_args)?;
+                emit_live_method_call(
+                    emitter,
+                    ctx,
+                    iface,
+                    &name.name,
+                    args,
+                    type_args,
+                    Some(*span),
+                )?;
                 let authored_ret = check_ty.unwrap_or(result_ty);
                 if let Some(checked) = predicate_return_check_shape(
                     iface,
@@ -3881,6 +3890,7 @@ struct CallSignatureSite<'a> {
     type_args: &'a [Type],
     call_receiver: Option<u32>,
     result_ty: &'a Type,
+    span: Option<crate::Span>,
 }
 
 fn emit_call_signature_on_stack(
@@ -3896,6 +3906,7 @@ fn emit_call_signature_on_stack(
         site.args,
         site.type_args,
         site.call_receiver,
+        site.span,
     )?;
     emit_live_member_return_cast(emitter, ctx, site.result_ty)
 }
@@ -3933,15 +3944,18 @@ fn emit_live_member_call(
     member: crate::MemberKey<'_>,
     args: CallArguments<'_>,
     type_args: &[Type],
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     match member {
         crate::MemberKey::Named(name) => {
-            emit_live_method_call(emitter, ctx, iface, name, args, type_args)
+            emit_live_method_call(emitter, ctx, iface, name, args, type_args, call_span)
         }
         crate::MemberKey::Call => {
-            emit_live_call_signature(emitter, ctx, iface, args, type_args, None)
+            emit_live_call_signature(emitter, ctx, iface, args, type_args, None, call_span)
         }
-        crate::MemberKey::Construct => emit_live_construct_signature(emitter, ctx, iface, args),
+        crate::MemberKey::Construct => {
+            emit_live_construct_signature(emitter, ctx, iface, args, call_span)
+        }
     }
 }
 
@@ -3954,6 +3968,7 @@ fn emit_live_method_call(
     name: &str,
     args: CallArguments<'_>,
     type_args: &[Type],
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     super::emit_const_string_by_text(emitter, ctx, name)?;
     super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
@@ -3961,7 +3976,7 @@ fn emit_live_method_call(
     if !type_args.is_empty() {
         crate::codegen::generic_binding::emit_rebind_member_token(emitter, ctx, type_args)?;
     }
-    emit_live_invoke(emitter, ctx, args)
+    emit_live_invoke(emitter, ctx, args, call_span)
 }
 
 /// Calls the live value on the stack through its call signature
@@ -3973,6 +3988,7 @@ fn emit_live_call_signature(
     args: CallArguments<'_>,
     type_args: &[Type],
     call_receiver: Option<u32>,
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
     if let Some(slot) = call_receiver {
@@ -3998,7 +4014,7 @@ fn emit_live_call_signature(
     if !type_args.is_empty() {
         crate::codegen::generic_binding::emit_rebind_member_token(emitter, ctx, type_args)?;
     }
-    emit_live_invoke(emitter, ctx, args)
+    emit_live_invoke(emitter, ctx, args, call_span)
 }
 
 /// Constructs through the construct signature of the live value on the stack
@@ -4008,10 +4024,11 @@ fn emit_live_construct_signature(
     ctx: &CodegenCtx,
     iface: &crate::MangledName,
     args: CallArguments<'_>,
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
     emit_live_helper_call(emitter, ctx, "__value_construct")?;
-    emit_live_invoke(emitter, ctx, args)
+    emit_live_invoke(emitter, ctx, args, call_span)
 }
 
 fn emit_live_helper_call(
@@ -4032,6 +4049,7 @@ fn emit_live_invoke(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     args: CallArguments<'_>,
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let intr = ctx
         .symbols
@@ -4069,6 +4087,11 @@ fn emit_live_invoke(
             crate::codegen::internal_failure("argument array too large")
         })?));
         emitter.instruction(Instruction::StructNew(intr.array));
+    }
+    // The arguments recorded their own positions; an error the call throws is
+    // at the call.
+    if let Some(span) = call_span {
+        emitter.record_span(span);
     }
     emit_live_helper_call(emitter, ctx, "__value_invoke")
 }
@@ -4610,6 +4633,7 @@ fn emit_chain_access(
                         type_args,
                         call_receiver,
                         result_ty,
+                        span: Some(*span),
                     },
                 );
             }
@@ -7452,10 +7476,19 @@ fn emit_method_call_at(
                     type_args,
                     call_receiver,
                     result_ty: call_ret_ty,
+                    span: call_span,
                 },
             );
         }
         emit_receiver(emitter, ctx, receiver)?;
+        if crate::codegen::runtime_values::constructs_live(iface, member) {
+            let args = call_span
+                .and_then(|span| ctx.ta.authored_call_arguments(span))
+                .map_or(CallArguments::Typed(args), CallArguments::Authored);
+            cast::emit_box(emitter, ctx, &recv_ty)?;
+            emit_live_construct_signature(emitter, ctx, iface, args, call_span)?;
+            return emit_live_member_return_cast(emitter, ctx, call_ret_ty);
+        }
         // A string's or a number's method takes the receiver in its own
         // representation, not as the reference a bare alias reference keeps.
         recv_ty = super::cast::emit_alias_reference_as_body(emitter, ctx, &recv_ty)?;
@@ -7534,7 +7567,7 @@ fn emit_method_call_with_receiver_on_stack(
             .and_then(|span| ctx.ta.authored_call_arguments(span))
             .map_or(CallArguments::Typed(args), CallArguments::Authored);
         cast::emit_box(emitter, ctx, recv_ty)?;
-        emit_live_member_call(emitter, ctx, iface, member, live_args, type_args)?;
+        emit_live_member_call(emitter, ctx, iface, member, live_args, type_args, call_span)?;
         if let Some(checked) = predicate_return_check_shape(iface, member, recv_ty, authored_ret) {
             return crate::codegen::cast_check::emit_shape_cast_on_stack_as(
                 emitter,
@@ -7667,7 +7700,7 @@ fn emit_method_call_with_receiver_on_stack(
             .and_then(|span| ctx.ta.authored_call_arguments(span))
             .map_or(CallArguments::Typed(args), CallArguments::Authored);
         cast::emit_box(emitter, ctx, recv_ty)?;
-        emit_live_member_call(emitter, ctx, iface, member, live_args, type_args)?;
+        emit_live_member_call(emitter, ctx, iface, member, live_args, type_args, call_span)?;
         return emit_live_member_return_cast(emitter, ctx, call_ret_ty);
     };
     // Class method: check for a shadowing own data property first (e.g. a

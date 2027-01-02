@@ -543,6 +543,7 @@ mod tests {
                 "Console",
                 "DateConstructor",
                 "Error",
+                "ErrorConstructor",
                 "ErrorOptions",
                 "Exclude",
                 "Extract",
@@ -571,10 +572,12 @@ mod tests {
                 "Pick",
                 "QuotaExceededError",
                 "RangeError",
+                "RangeErrorConstructor",
                 "Readonly",
                 "ReadonlyMap",
                 "ReadonlySet",
                 "ReferenceError",
+                "ReferenceErrorConstructor",
                 "RegExp",
                 "RegExpConstructor",
                 "RegExpExecArray",
@@ -585,6 +588,7 @@ mod tests {
                 "String",
                 "StringConstructor",
                 "SyntaxError",
+                "SyntaxErrorConstructor",
                 "Temporal#Duration",
                 "Temporal#DurationCompareOptions",
                 "Temporal#DurationConstructor",
@@ -629,7 +633,9 @@ mod tests {
                 "TextEncoderConstructor",
                 "TimeoutError",
                 "TypeError",
+                "TypeErrorConstructor",
                 "URIError",
+                "URIErrorConstructor",
                 "Uint8Array",
                 "Uint8ArrayConstructor",
                 "Uncapitalize",
@@ -710,15 +716,21 @@ mod tests {
                 "BigInt",
                 "Boolean",
                 "Date",
+                "Error",
                 "Infinity",
                 "JSON",
                 "NaN",
                 "Number",
                 "Object",
+                "RangeError",
+                "ReferenceError",
                 "RegExp",
                 "String",
+                "SyntaxError",
                 "TextDecoder",
                 "TextEncoder",
+                "TypeError",
+                "URIError",
                 "Uint8Array",
                 "assert",
                 "console",
@@ -910,6 +922,63 @@ mod tests {
             panic!("merged BigIntConstructor");
         };
         assert!(methods.contains_key("fromString"));
+    }
+
+    /// TypeScript's own form: the class's name is also a value of an interface
+    /// with both signatures. Submilli's error classes need `new`.
+    #[test]
+    fn prelude_declares_error_classes_as_callable_constructor_values() {
+        let defs = prelude_package_declaration();
+        for name in [
+            "Error",
+            "RangeError",
+            "TypeError",
+            "SyntaxError",
+            "URIError",
+            "ReferenceError",
+        ] {
+            let interface = format!("{name}Constructor");
+            assert!(matches!(defs.types[name].kind, TypeKind::Class { .. }));
+            assert!(
+                matches!(
+                    &defs.values[name].kind,
+                    ValueKind::Const { ty, .. }
+                        if *ty == Type::prelude_interface(interface.clone(), vec![])
+                ),
+                "{name}"
+            );
+            let TypeKind::Interface {
+                call: Some(call),
+                construct: Some(construct),
+                methods,
+                extends,
+                dispatch,
+                ..
+            } = &defs.types[&interface].kind
+            else {
+                panic!("{interface} has both signatures");
+            };
+            assert_eq!(*dispatch, crate::Dispatch::Static);
+            assert!(methods["isError"].predicate.is_some());
+            assert_eq!(extends.is_empty(), name == "Error");
+            assert_eq!(construct.params, call.params);
+            assert!(call.params.iter().all(|param| param.optional));
+            for signature in [call, construct] {
+                assert_eq!(signature.ret, Type::prelude_class(name, vec![]));
+                // A second signature would make a front end's run-time test of
+                // the interface refuse every function.
+                assert!(signature.overloads.is_empty());
+            }
+        }
+        for name in [
+            "TimeoutError",
+            "MissingValueError",
+            "QuotaExceededError",
+            "PermissionDeniedError",
+            "NoAnswerError",
+        ] {
+            assert!(!defs.values.contains_key(name), "{name}");
+        }
     }
 
     #[test]
