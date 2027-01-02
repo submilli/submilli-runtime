@@ -174,7 +174,7 @@ operation's payload, including operations that take only an id. An
 operation that comments on an issue fetches the issue, reads its team,
 and checks `{ teamId, issueId }`. Then one rule,
 `teamId == ${vars.teamId}`, holds across every operation. An
-operation that leaves the scope out is the way around it.
+operation that omits the scope can bypass the rule.
 
 Add facts the caller didn't pass. `applyCredit` takes a customer and an
 amount. Whether the customer is premium is a fact about the account, so

@@ -12,7 +12,7 @@ Two readers decide how to use the Package, and neither reads its source.
 The person who chooses, installs, and grants it, or their coding agent,
 reads the Package's readme. The model reads the declarations and
 `docs/readme.md` through its documentation tool, seconds before it writes
-a program nobody reviews. What each file leaves out, that reader guesses.
+a program nobody reviews. Readers must guess what their file leaves out.
 
 This guide shows you how to document a Package for both readers. The
 example is Pied Piper's billing Package. Substitute your operations and your
